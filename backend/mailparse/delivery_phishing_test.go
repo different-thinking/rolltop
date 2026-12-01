@@ -301,3 +301,46 @@ func TestMessageLinksKeepsLinkHostsNotResources(t *testing.T) {
 		t.Error("running out of host slots has to say the list is incomplete")
 	}
 }
+
+// A link the scan cannot read is a link the sender check cannot refuse, so
+// the spellings a browser follows anyway either count or make the list
+// incomplete.
+func TestMessageLinksDoesNotLoseLinksToSpelling(t *testing.T) {
+	var upper messageLinks
+	upper.add(`<a href="https://x.example/">home</a><a href="HTTPS://bucket.s3.amazonaws.com/p.html">go</a>`)
+	if !containsString(upper.hosts, "bucket.s3.amazonaws.com") {
+		t.Errorf("an upper-case scheme was not read: %v", upper.hosts)
+	}
+	for _, markup := range []string{
+		`<a href="//bucket.s3.amazonaws.com/p.html">go</a>`,
+		`<a href='https&#58;//bucket.s3.amazonaws.com/p.html'>go</a>`,
+		`<a HREF = "https&colon;//bucket.s3.amazonaws.com/p.html">go</a>`,
+	} {
+		var links messageLinks
+		links.add(`<a href="https://x.example/">home</a>` + markup)
+		if !links.hostsIncomplete {
+			t.Errorf("%s: a hidden href has to make the host list incomplete", markup)
+		}
+	}
+	var plain messageLinks
+	plain.add(`<a href="https://x.example/?a=1&amp;b=2">x</a><a href="#top">top</a><a href="mailto:a@x.example">m</a>`)
+	if plain.hostsIncomplete {
+		t.Error("ordinary hrefs were read as hidden ones")
+	}
+
+	var spaced messageLinks
+	spaced.add(`<img src = "https://d1.cloudfront.net/logo.png"><a href="https://shop.example/">x</a>`)
+	spaced.add("Besuchen Sie https://www.shop.example, um mehr zu sehen.")
+	if strings.Join(spaced.hosts, ",") != "shop.example" {
+		t.Errorf("hosts = %v, want only shop.example", spaced.hosts)
+	}
+
+	// The plain part must not spend the HTML part's candidate budget.
+	var budget messageLinks
+	budget.add(strings.Repeat("https://text.example/a ", maxDeliveryLinkCandidates-10))
+	budget.add(strings.Repeat(`<a href="https://html.example/b">b</a>`, 20) +
+		`<a href="https://nolp.dhl.de/nextt-online-public/set_identcodes.do?idc=00340434212345678901">t</a>`)
+	if len(budget.delivery) != 1 {
+		t.Errorf("the HTML part's tracking link was lost to the text part's URLs: %v", budget.delivery)
+	}
+}

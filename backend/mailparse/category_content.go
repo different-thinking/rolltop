@@ -126,7 +126,17 @@ const (
 // rather than parsed: an href's value is a URL wherever it sits, and a real
 // parse of a marketing mail's DOM would cost more than every rule that reads
 // the result.
-var urlRE = regexp.MustCompile(`https?://[^\s"'<>)\]]+`)
+//
+// The scheme is matched in any case because a browser follows "HTTPS://" as
+// readily as "https://", and a link the scan cannot see is a link the sender
+// check cannot refuse.
+var urlRE = regexp.MustCompile(`(?i:https?)://[^\s"'<>)\]]+`)
+
+// hiddenHrefRE finds an href a browser follows but urlRE cannot read: one
+// relative to the scheme ("//host/page") or one whose scheme is written with a
+// character reference ("https&#58;//", "https&colon;//"). A message carrying
+// one has links the host list does not name, so the list is incomplete.
+var hiddenHrefRE = regexp.MustCompile(`(?i)href\s*=\s*["']?\s*(?://|[a-z]*&(?:#|colon))`)
 
 // messageLinks is what one walk over a message's text keeps of its URLs: the
 // carrier tracking links (DeliveryLinks) and the hosts its links point at
@@ -136,9 +146,6 @@ type messageLinks struct {
 	delivery        []string
 	hosts           []string
 	hostsIncomplete bool
-	// candidates counts the URLs examined across every piece of text, so a
-	// message split into many parts is bounded as a whole.
-	candidates int
 }
 
 // add reads one piece of text for links. HTML entities are undone first: a
@@ -149,7 +156,10 @@ func (l *messageLinks) add(text string) {
 		text = text[:maxDeliveryLinkScanBytes]
 		l.hostsIncomplete = true
 	}
-	if !strings.Contains(text, "http") {
+	if hiddenHrefRE.MatchString(text) {
+		l.hostsIncomplete = true
+	}
+	if !strings.Contains(text, "://") {
 		return
 	}
 	// The matches are walked one at a time rather than collected. A marketing
@@ -159,8 +169,11 @@ func (l *messageLinks) add(text string) {
 	// DeliveryLinks exists to avoid. Slicing the match keeps the substring
 	// pointing into the text; only a link that is kept, or one carrying an
 	// entity, allocates.
-	for offset := 0; offset < len(text); l.candidates++ {
-		if l.candidates >= maxDeliveryLinkCandidates {
+	// The candidate budget is per piece of text, as it always was: the plain
+	// part of a message must not spend the budget its HTML part's carrier link
+	// is found with.
+	for offset, seen := 0, 0; offset < len(text); seen++ {
+		if seen >= maxDeliveryLinkCandidates {
 			l.hostsIncomplete = true
 			break
 		}
@@ -191,6 +204,9 @@ func (l *messageLinks) add(text string) {
 }
 
 func (l *messageLinks) addHost(host string) {
+	// Plain text ends a sentence on a link: "https://shop.de, um ..." is the
+	// host shop.de.
+	host = strings.TrimRight(host, ".,;:!?")
 	if host == "" || containsString(l.hosts, host) {
 		return
 	}
@@ -212,7 +228,12 @@ func linkIsResource(text string, start int) bool {
 	if from < 0 {
 		from = 0
 	}
-	before := strings.ToLower(strings.TrimRight(text[from:start], `"' `))
+	// Whitespace is allowed on both sides of the "=": `src = "..."` is an
+	// image too.
+	before := strings.ToLower(strings.TrimRight(text[from:start], "\"' \t\r\n"))
+	if strings.HasSuffix(before, "=") {
+		before = strings.TrimRight(strings.TrimSuffix(before, "="), " \t\r\n") + "="
+	}
 	return strings.HasSuffix(before, "src=") || strings.HasSuffix(before, "srcset=") ||
 		strings.HasSuffix(before, "background=") || strings.HasSuffix(before, "url(")
 }
