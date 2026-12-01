@@ -545,8 +545,8 @@ func TestShipmentsIgnoreMailInJunk(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	real := shipmentTestMessage(t, ctx, db, user, account, inbox, 2, "Ihr Paket kommt", date)
-	if err := db.ReplaceMessageShipments(ctx, user.ID, real.ID, date.Unix(), []mailparse.DeliveryNotice{
+	genuine := shipmentTestMessage(t, ctx, db, user, account, inbox, 2, "Ihr Paket kommt", date)
+	if err := db.ReplaceMessageShipments(ctx, user.ID, genuine.ID, date.Unix(), []mailparse.DeliveryNotice{
 		{Carrier: "dhl", TrackingNumber: "00340434212345678901", ExpectedDate: "2026-09-03", Status: mailparse.DeliveryAnnounced},
 	}); err != nil {
 		t.Fatal(err)
@@ -566,14 +566,14 @@ func TestShipmentsIgnoreMailInJunk(t *testing.T) {
 	if expected.Count != 1 || expected.Carrier != "dhl" {
 		t.Errorf("want only the real parcel expected, got %+v", expected)
 	}
-	found, err := db.ShipmentsForMessages(ctx, user.ID, []int64{phish.ID, real.ID})
+	found, err := db.ShipmentsForMessages(ctx, user.ID, []int64{phish.ID, genuine.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := found[phish.ID]; ok {
 		t.Errorf("the junk message still carries a parcel: %+v", found[phish.ID])
 	}
-	if _, ok := found[real.ID]; !ok {
+	if _, ok := found[genuine.ID]; !ok {
 		t.Error("the real message lost its parcel")
 	}
 }

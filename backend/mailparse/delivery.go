@@ -11,7 +11,9 @@
 // Two things follow from where the numbers come from. A tracking number turns up
 // in mail the carrier never sent: a shop's dispatch confirmation carries it, and
 // that mail is the earliest warning a reader gets. So the sender is a hint here,
-// never a gate. And a bare number is not evidence of anything -- an order number,
+// never a gate -- with one exception: a message that speaks *as* a carrier
+// (impersonatesCarrier) has to come from that carrier or carry its own tracking
+// link, because that voice from anybody else is a fake delivery notice. And a bare number is not evidence of anything -- an order number,
 // an invoice number and a phone number are all digits -- so a number is only
 // taken when something around it says what it is: a carrier's own tracking link,
 // a label naming it, or a shape only one carrier issues.
@@ -299,7 +301,10 @@ func ExtractDeliveryNotices(content CategoryContent, from string, sent time.Time
 	// Links first: a carrier's own tracking URL says both things at once, and
 	// says them without depending on how the sender worded anything.
 	linkCarrier := ""
-	trackedByLink := false
+	// trackedBy is the carriers whose own tracking link gave a number. Only
+	// those are exempt from the impersonation test below: a real link of one
+	// carrier says nothing about a message speaking as another.
+	trackedBy := make(map[string]bool, 2)
 	for _, link := range content.DeliveryLinks {
 		carrier := carrierForLink(link)
 		if carrier == nil {
@@ -310,7 +315,7 @@ func ExtractDeliveryNotices(content CategoryContent, from string, sent time.Time
 		}
 		if number := trackingNumberFromLink(link, *carrier); number != "" {
 			add(carrier.Key, number)
-			trackedByLink = true
+			trackedBy[carrier.Key] = true
 		}
 	}
 	// Shapes only one carrier issues need no label around them.
@@ -370,7 +375,7 @@ func ExtractDeliveryNotices(content CategoryContent, from string, sent time.Time
 	// message that speaks *as* a carrier -- signs as its team, or calls the
 	// parcel "your DPD parcel" in its subject -- and was neither sent by that
 	// carrier nor links its tracking page for a number is impersonating it.
-	if impersonatesCarrier(content.Subject, text, senderCarrier, trackedByLink) {
+	if impersonatesCarrier(content.Subject, text, senderCarrier, trackedBy) {
 		return nil
 	}
 
@@ -445,17 +450,15 @@ func labelledAsSomethingElse(text string, at int) bool {
 // mit DPD" and signs as itself; only the carrier, or somebody pretending to be
 // it, signs as the carrier's team or calls the parcel "Ihre DPD Sendung" in a
 // subject line. So the test is narrow -- that voice, from a sender that is not
-// the carrier it names -- and a message that carries the carrier's own tracking
-// link with a number in it is let through, because that is the one thing a shop
-// relaying the carrier's notice includes and a phishing page has no use for.
-func impersonatesCarrier(subject, text, senderCarrier string, trackedByLink bool) bool {
-	if trackedByLink {
-		return false
-	}
+// the carrier it names -- and a message that carries that carrier's own
+// tracking link with a number in it is let through, because that is the one
+// thing a shop relaying the carrier's notice includes and a phishing page has no
+// use for. Another carrier's link exempts nothing.
+func impersonatesCarrier(subject, text, senderCarrier string, trackedBy map[string]bool) bool {
 	lowerSubject := strings.ToLower(subject)
 	lowerText := strings.ToLower(text)
 	for _, carrier := range deliveryCarriers {
-		if carrier.Key == senderCarrier {
+		if carrier.Key == senderCarrier || trackedBy[carrier.Key] {
 			continue
 		}
 		voice := carrierVoiceREs[carrier.Key]
@@ -494,7 +497,9 @@ func buildCarrierVoiceREs() map[string]carrierVoice {
 		out[carrier.Key] = carrierVoice{
 			subject: regexp.MustCompile(`\b(?:ihr|ihre|ihrer|ihres|ihrem|dein|deine|deiner|deines|deinem|your)\s+` + name +
 				`[\s-]*(?:sendung|paket|lieferung|zustellung|shipment|parcel|package|delivery)`),
-			signature: regexp.MustCompile(`\b(?:ihr|dein|euer|your|the)\s+` + name + `[\s-]*team`),
+			// "The UPS team will contact you" is a shop describing the carrier,
+			// not signing as it, so only the possessives count.
+			signature: regexp.MustCompile(`\b(?:ihr|dein|euer|your)\s+` + name + `[\s-]*team`),
 		}
 	}
 	return out

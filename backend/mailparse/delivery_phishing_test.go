@@ -94,6 +94,13 @@ func TestCarrierImpersonationVoices(t *testing.T) {
 			Subject: "Zustellung fehlgeschlagen",
 			Text:    "Sendungsnummer: 12345678901234. Bitte bestaetigen Sie Ihre Adresse. Ihr Hermes-Team",
 		}},
+		{"another carrier's real link exempts nothing", CategoryContent{
+			Subject: "Zustellung fehlgeschlagen",
+			Text:    "Sendungsnummer: 01234567890123. Neuen Termin vereinbaren. Ihr DPD Team",
+			DeliveryLinks: []string{
+				"https://nolp.dhl.de/nextt-online-public/set_identcodes.do?idc=00340434212345678901",
+			},
+		}},
 		{"english signature", CategoryContent{
 			Subject: "Delivery attempt failed",
 			Text:    "Tracking number: 1Z999AA10123456784. Pay the redelivery fee here. Your UPS Team",
@@ -125,6 +132,15 @@ func TestCarrierImpersonationVoices(t *testing.T) {
 	}
 	if got := ExtractDeliveryNotices(relayed, "versand@beispielshop.de", sent); len(got) != 1 {
 		t.Errorf("a shop relaying the carrier's link: got %+v, want one parcel", got)
+	}
+
+	// A shop describing the carrier is not signing as it.
+	described := CategoryContent{
+		Subject: "Your order has shipped",
+		Text:    "Tracking number: 1Z999AA10123456784. The UPS team will contact you to arrange delivery.",
+	}
+	if got := ExtractDeliveryNotices(described, "orders@shop.example", sent); len(got) != 1 {
+		t.Errorf("a shop describing the carrier: got %+v, want one parcel", got)
 	}
 
 	// A shop that names the carrier in its own voice is untouched.
