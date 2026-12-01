@@ -35,8 +35,9 @@ import (
 // written for stays unread until the next one arrives.
 //
 // 3: mail a receiving server marked as spam, and mail that speaks as a carrier
-// it was not sent by, name no parcel. The bump is what takes the fake delivery
-// notices already read off the list.
+// it was not sent by, name no parcel -- unless, for a carrier named only in the
+// subject, the message's links vouch for its sender. The bump is what takes the
+// fake delivery notices already read off the list.
 const DeliveryVersion = 3
 
 // DeliveryBackfillLimit bounds one backfill pass and is the batch size the

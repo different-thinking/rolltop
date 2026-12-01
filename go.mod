@@ -10,6 +10,7 @@ require (
 	github.com/pemistahl/lingua-go v1.4.0
 	go.etcd.io/bbolt v1.4.0
 	golang.org/x/crypto v0.52.0
+	golang.org/x/net v0.54.0
 	golang.org/x/text v0.37.0
 )
 

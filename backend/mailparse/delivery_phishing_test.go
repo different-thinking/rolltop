@@ -1,6 +1,7 @@
 package mailparse
 
 import (
+	"fmt"
 	"net/mail"
 	"strings"
 	"testing"
@@ -179,5 +180,124 @@ func TestSpamVerdict(t *testing.T) {
 	}
 	if SpamVerdict(nil) {
 		t.Error("a nil header is no verdict")
+	}
+}
+
+// shopDispatchHTML is a shop's dispatch mail as the shipping-update services
+// write it: the carrier in the subject, the tracking link behind the shop's own
+// click tracker, pictures on a CDN, and the usual footer links.
+const shopDispatchHTML = "From: Beispielshop <versand@beispielshop.de>\r\n" +
+	"Date: Thu, 03 Sep 2026 09:12:00 +0200\r\n" +
+	"Subject: Ihre DHL Sendung ist unterwegs\r\n" +
+	"MIME-Version: 1.0\r\n" +
+	"Content-Type: text/html; charset=UTF-8\r\n" +
+	"\r\n" +
+	`<html><body>` +
+	`<img src="https://d1abcdef.cloudfront.net/logo.png" alt="Beispielshop">` +
+	`<p>Ihre Bestellung 4711 ist unterwegs. Sendungsnummer: 00340434212345678901</p>` +
+	`<a href="https://click.beispielshop.de/r/abc123?u=track">Sendung verfolgen</a>` +
+	`<a href="https://www.beispielshop.de/konto">Mein Konto</a>` +
+	`<a href="https://www.facebook.com/beispielshop">Facebook</a>` +
+	`<div style="background:url(https://storage.googleapis.com/bucket/bg.png)"></div>` +
+	`<p>Dein Beispielshop-Team</p>` +
+	`</body></html>` + "\r\n"
+
+// A shop may call the parcel "Ihre DHL Sendung" when its links stay home: its
+// own site, its own click tracker. Pictures on cloud storage are not links.
+func TestSubjectVoiceIsBelievedWhenTheLinksStayWithTheSender(t *testing.T) {
+	parsed, err := Parse([]byte(shopDispatchHTML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	notice := onlyNotice(t, parsed.Deliveries)
+	if notice.Carrier != "dhl" || notice.TrackingNumber != "00340434212345678901" {
+		t.Errorf("got %+v", notice)
+	}
+	// The backfill has to reach the same answer, or the next version bump
+	// takes the parcel away again.
+	scanned, _, err := DeliveryNoticesReaderScan(strings.NewReader(shopDispatchHTML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scanned) != 1 || scanned[0] != notice {
+		t.Errorf("the backfill read %+v, the fetch path %+v", scanned, notice)
+	}
+}
+
+// The real fake, HTML part and all, without its signature line and without a
+// spam verdict: the subject alone speaks as DPD, and the button leads to a
+// storage bucket.
+func TestSubjectVoiceIsRefusedWhenTheLinksLeave(t *testing.T) {
+	raw := "From: Info <cs@seisendo.example.jp>\r\n" +
+		"Date: Thu, 19 Nov 2026 15:11:54 +0000\r\n" +
+		"Subject: Zustellinformation zu Ihrer DPD Sendung [Ref. 86274970]\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: text/html; charset=UTF-8\r\n" +
+		"\r\n" +
+		`<p>Sendungsnummer: 98168999926808372</p>` +
+		`<p>Bitte vereinbaren Sie einen neuen Zustelltermin.</p>` +
+		`<a href="https://idl30u6sv3fyh.s3.eu-west-1.amazonaws.com/fz4ryyy4.html">Neue Zustellung vereinbaren</a>` + "\r\n"
+	parsed, err := Parse([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Deliveries) != 0 {
+		t.Errorf("a notice linking a storage bucket produced parcels: %+v", parsed.Deliveries)
+	}
+}
+
+func TestLinksVouchForSender(t *testing.T) {
+	cases := []struct {
+		name       string
+		from       string
+		hosts      []string
+		incomplete bool
+		want       bool
+	}{
+		{"own site and click tracker", "versand@beispielshop.de", []string{"click.beispielshop.de", "beispielshop.de", "facebook.com"}, false, true},
+		{"multi-part public suffix", "orders@shop.co.uk", []string{"email.shop.co.uk"}, false, true},
+		{"shipping notifier", "versand@beispielshop.de", []string{"beispielshop.parcellab.com"}, false, true},
+		{"shopify's default sender", "store+123@t.shopifyemail.com", []string{"beispiel.myshopify.com", "shop.app"}, false, true},
+		{"no links", "versand@beispielshop.de", nil, false, false},
+		{"links read incompletely", "versand@beispielshop.de", []string{"beispielshop.de"}, true, false},
+		{"only foreign links", "versand@beispielshop.de", []string{"example.org"}, false, false},
+		{"storage bucket", "cs@seisendo.example.jp", []string{"idl30u6sv3fyh.s3.eu-west-1.amazonaws.com"}, false, false},
+		{"home plus a short link", "versand@beispielshop.de", []string{"beispielshop.de", "bit.ly"}, false, false},
+		{"home plus an IP address", "versand@beispielshop.de", []string{"beispielshop.de", "203.0.113.7"}, false, false},
+		{"sender dressed up as a carrier", "info@dhl-paket-info.com", []string{"dhl-paket-info.com"}, false, false},
+		{"link dressed up as a carrier", "versand@beispielshop.de", []string{"beispielshop.de", "dpdzustellung.de"}, false, false},
+		{"a stranger under the same public suffix", "a@one.github.io", []string{"two.github.io"}, false, false},
+		{"the carrier's own site is no lookalike", "versand@beispielshop.de", []string{"beispielshop.de", "dhl.de"}, false, true},
+		{"ups only as a whole word", "versand@startupshop.de", []string{"startupshop.de"}, false, true},
+	}
+	for _, tc := range cases {
+		if got := linksVouchForSender(tc.from, tc.hosts, tc.incomplete); got != tc.want {
+			t.Errorf("%s: linksVouchForSender = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestMessageLinksKeepsLinkHostsNotResources(t *testing.T) {
+	var links messageLinks
+	links.add(`<img src="https://cdn.example.net/a.png"><img srcset='https://img.example.net/b.png 2x'>` +
+		`<td background="https://bg.example.net/c.png"></td><div style="background: url(https://css.example.net/d.png)"></div>` +
+		`<a href="https://WWW.Shop.example/x">x</a><a href='https://click.shop.example/y'>y</a>`)
+	links.add("Plain text: https://www.shop.example/z and https://other.example/q")
+	var content CategoryContent
+	links.fill(&content)
+	want := []string{"shop.example", "click.shop.example", "other.example"}
+	if strings.Join(content.LinkHosts, ",") != strings.Join(want, ",") {
+		t.Errorf("hosts = %v, want %v", content.LinkHosts, want)
+	}
+	if content.LinkHostsIncomplete {
+		t.Error("a short message's links were all read")
+	}
+
+	var many messageLinks
+	for i := 0; i < maxLinkHosts+1; i++ {
+		many.add(fmt.Sprintf(`<a href="https://host%d.example/">`, i))
+	}
+	if !many.hostsIncomplete {
+		t.Error("running out of host slots has to say the list is incomplete")
 	}
 }
