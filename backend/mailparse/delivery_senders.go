@@ -112,11 +112,18 @@ func carrierLookalike(host string) bool {
 	tokens := strings.FieldsFunc(label, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z')
 	})
+	// A name may be split across the separators a domain is written with --
+	// "fed-ex-tracking", "deutsche-post-info" -- so it is looked for at the start
+	// of each token with the tokens after it run together, not inside one token.
+	runs := make([]string, len(tokens))
+	for i := range tokens {
+		runs[i] = strings.Join(tokens[i:], "")
+	}
 	for _, carrier := range deliveryCarriers {
 		for _, name := range carrierNames[carrier.Key] {
 			name = strings.ReplaceAll(name, " ", "")
-			for _, token := range tokens {
-				if token == name || (name != "ups" && strings.HasPrefix(token, name)) {
+			for i, token := range tokens {
+				if token == name || (name != "ups" && strings.HasPrefix(runs[i], name)) {
 					return true
 				}
 			}

@@ -266,6 +266,8 @@ func TestLinksVouchForSender(t *testing.T) {
 		{"home plus an IP address", "versand@beispielshop.de", []string{"beispielshop.de", "203.0.113.7"}, false, false},
 		{"sender dressed up as a carrier", "info@dhl-paket-info.com", []string{"dhl-paket-info.com"}, false, false},
 		{"link dressed up as a carrier", "versand@beispielshop.de", []string{"beispielshop.de", "dpdzustellung.de"}, false, false},
+		{"carrier name split by hyphens", "versand@beispielshop.de", []string{"beispielshop.de", "fed-ex-tracking.com"}, false, false},
+		{"two-word carrier name split by hyphens", "info@deutsche-post-info.com", []string{"deutsche-post-info.com"}, false, false},
 		{"a stranger under the same public suffix", "a@one.github.io", []string{"two.github.io"}, false, false},
 		{"the carrier's own site is no lookalike", "versand@beispielshop.de", []string{"beispielshop.de", "dhl.de"}, false, true},
 		{"ups only as a whole word", "versand@startupshop.de", []string{"startupshop.de"}, false, true},
