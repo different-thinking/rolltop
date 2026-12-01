@@ -158,6 +158,11 @@ type ParsedMessage struct {
 	// paperwork. Reading it back later means re-opening the raw message, which
 	// is what the backfill has to do for mail stored before categories.
 	Category string
+	// MarkedSpam records that a server on the way in judged the message to be
+	// spam (SpamVerdict). It decides nothing about where the message is filed
+	// -- that is the server's and the reader's -- only what Rolltop is willing
+	// to read out of it as a fact about the reader's life.
+	MarkedSpam bool
 	// Deliveries are the parcels the message talks about, extracted while it is
 	// open for the same reason the category is: the alternative is re-opening
 	// the raw message, and blob retention means most of a mailbox no longer has
@@ -200,6 +205,7 @@ func Parse(raw []byte) (ParsedMessage, error) {
 	// What the walk collects can only refine it, in categorize below.
 	parsed.Category = Categorize(msg.Header, parsed.From)
 	parsed.HasAutocryptHeader = strings.TrimSpace(msg.Header.Get("Autocrypt")) != ""
+	parsed.MarkedSpam = SpamVerdict(msg.Header)
 	// The message's own date is kept in the zone it was written in as well as
 	// in UTC. "Arrives tomorrow" is relative to the sender's day, and a message
 	// written just after midnight in another zone resolves to the wrong day when

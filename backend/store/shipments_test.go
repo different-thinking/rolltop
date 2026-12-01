@@ -524,3 +524,56 @@ func TestSetShipmentManualStatusKeepsAnUndatedParcelVisible(t *testing.T) {
 		t.Errorf("undo left %q", reverted.EffectiveStatus())
 	}
 }
+
+// Mail in a Junk folder is no evidence of a parcel. Reporting a fake delivery
+// notice as spam has to take the parcel it invented off every read, while a
+// parcel another, legitimate message also names stays.
+func TestShipmentsIgnoreMailInJunk(t *testing.T) {
+	db, ctx, user, account, inbox := shipmentTestSetup(t, "parcel-junk@example.test")
+	junk := arrivalTestMailbox(t, ctx, db, user, account, "Junk", 43)
+	handle, err := db.dataDB(ctx, user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handle.ExecContext(ctx, `UPDATE mailboxes SET role = 'junk' WHERE user_id = ? AND id = ?`, user.ID, junk.ID); err != nil {
+		t.Fatal(err)
+	}
+	date := time.Date(2026, 9, 3, 9, 0, 0, 0, time.UTC)
+	phish := shipmentTestMessage(t, ctx, db, user, account, junk, 1, "Ihre DPD Sendung", date)
+	if err := db.ReplaceMessageShipments(ctx, user.ID, phish.ID, date.Unix(), []mailparse.DeliveryNotice{
+		{Carrier: "dpd", TrackingNumber: "98168999926808372", ExpectedDate: "2026-09-03", Status: mailparse.DeliveryAnnounced},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	real := shipmentTestMessage(t, ctx, db, user, account, inbox, 2, "Ihr Paket kommt", date)
+	if err := db.ReplaceMessageShipments(ctx, user.ID, real.ID, date.Unix(), []mailparse.DeliveryNotice{
+		{Carrier: "dhl", TrackingNumber: "00340434212345678901", ExpectedDate: "2026-09-03", Status: mailparse.DeliveryAnnounced},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	shipments, err := db.ListShipments(ctx, user.ID, "2026-09-03")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(shipments) != 1 || shipments[0].Carrier != "dhl" {
+		t.Fatalf("want only the real parcel listed, got %+v", shipments)
+	}
+	expected, err := db.ShipmentsExpectedOn(ctx, user.ID, "2026-09-03")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if expected.Count != 1 || expected.Carrier != "dhl" {
+		t.Errorf("want only the real parcel expected, got %+v", expected)
+	}
+	found, err := db.ShipmentsForMessages(ctx, user.ID, []int64{phish.ID, real.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := found[phish.ID]; ok {
+		t.Errorf("the junk message still carries a parcel: %+v", found[phish.ID])
+	}
+	if _, ok := found[real.ID]; !ok {
+		t.Error("the real message lost its parcel")
+	}
+}

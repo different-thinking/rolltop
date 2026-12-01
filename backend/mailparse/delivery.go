@@ -238,6 +238,12 @@ func DeliveryLinkCandidate(rawURL string) bool {
 // what lets the backfill get the same answer out of a week-old mail that the
 // fetch path got at the time.
 func ExtractDeliveryNotices(content CategoryContent, from string, sent time.Time) []DeliveryNotice {
+	// Mail the receiving server called spam names no parcel. "Your parcel could
+	// not be delivered" is the commonest phishing lure there is, and a list of
+	// parcels that carries one beside the real ones vouches for it.
+	if content.MarkedSpam {
+		return nil
+	}
 	text := deliveryText(content)
 	if text == "" && len(content.DeliveryLinks) == 0 {
 		return nil
@@ -293,6 +299,7 @@ func ExtractDeliveryNotices(content CategoryContent, from string, sent time.Time
 	// Links first: a carrier's own tracking URL says both things at once, and
 	// says them without depending on how the sender worded anything.
 	linkCarrier := ""
+	trackedByLink := false
 	for _, link := range content.DeliveryLinks {
 		carrier := carrierForLink(link)
 		if carrier == nil {
@@ -303,6 +310,7 @@ func ExtractDeliveryNotices(content CategoryContent, from string, sent time.Time
 		}
 		if number := trackingNumberFromLink(link, *carrier); number != "" {
 			add(carrier.Key, number)
+			trackedByLink = true
 		}
 	}
 	// Shapes only one carrier issues need no label around them.
@@ -356,6 +364,13 @@ func ExtractDeliveryNotices(content CategoryContent, from string, sent time.Time
 		break
 	}
 	if len(found) == 0 {
+		return nil
+	}
+	// Only now, with a number in hand, is it worth asking who is talking. A
+	// message that speaks *as* a carrier -- signs as its team, or calls the
+	// parcel "your DPD parcel" in its subject -- and was neither sent by that
+	// carrier nor links its tracking page for a number is impersonating it.
+	if impersonatesCarrier(content.Subject, text, senderCarrier, trackedByLink) {
 		return nil
 	}
 
@@ -416,6 +431,73 @@ func labelledAsSomethingElse(text string, at int) bool {
 		from = 0
 	}
 	return competingLabelRE.MatchString(text[from:at])
+}
+
+// impersonatesCarrier reports a message that speaks as a carrier it was not
+// sent by. It is the shape of the fake delivery notice: "Zustellinformation zu
+// Ihrer DPD Sendung", signed "Ihr DPD Team", from a hijacked web host on the
+// other side of the world, with a "Sendungsnummer" and a button to a page that
+// asks for a card number.
+//
+// The sender stays a hint everywhere else in this file, because a shop's
+// dispatch mail is the earliest notice of a parcel and it never comes from the
+// carrier. What separates the two is voice, not topic: a shop writes "versendet
+// mit DPD" and signs as itself; only the carrier, or somebody pretending to be
+// it, signs as the carrier's team or calls the parcel "Ihre DPD Sendung" in a
+// subject line. So the test is narrow -- that voice, from a sender that is not
+// the carrier it names -- and a message that carries the carrier's own tracking
+// link with a number in it is let through, because that is the one thing a shop
+// relaying the carrier's notice includes and a phishing page has no use for.
+func impersonatesCarrier(subject, text, senderCarrier string, trackedByLink bool) bool {
+	if trackedByLink {
+		return false
+	}
+	lowerSubject := strings.ToLower(subject)
+	lowerText := strings.ToLower(text)
+	for _, carrier := range deliveryCarriers {
+		if carrier.Key == senderCarrier {
+			continue
+		}
+		voice := carrierVoiceREs[carrier.Key]
+		if voice.subject.MatchString(lowerSubject) || voice.signature.MatchString(lowerText) {
+			return true
+		}
+	}
+	return false
+}
+
+// carrierVoice is how a message talks when it claims to be a carrier.
+type carrierVoice struct {
+	// subject matches "Ihre DPD Sendung", "Ihr DHL-Paket", "your UPS package".
+	subject *regexp.Regexp
+	// signature matches "Ihr DPD Team", "Dein Hermes-Team", "Your FedEx team".
+	// It has no word boundary after "team" on purpose: the phishing this exists
+	// for pads its text with digits ("Ihr DPD Team83688926") to throw off
+	// filters, and a digit is a word character.
+	signature *regexp.Regexp
+}
+
+var carrierVoiceREs = buildCarrierVoiceREs()
+
+func buildCarrierVoiceREs() map[string]carrierVoice {
+	out := make(map[string]carrierVoice, len(deliveryCarriers))
+	for _, carrier := range deliveryCarriers {
+		names := carrierNames[carrier.Key]
+		if len(names) == 0 {
+			names = []string{carrier.Key}
+		}
+		quoted := make([]string, 0, len(names))
+		for _, name := range names {
+			quoted = append(quoted, strings.ReplaceAll(regexp.QuoteMeta(name), " ", `\s+`))
+		}
+		name := `(?:` + strings.Join(quoted, "|") + `)`
+		out[carrier.Key] = carrierVoice{
+			subject: regexp.MustCompile(`\b(?:ihr|ihre|ihrer|ihres|ihrem|dein|deine|deiner|deines|deinem|your)\s+` + name +
+				`[\s-]*(?:sendung|paket|lieferung|zustellung|shipment|parcel|package|delivery)`),
+			signature: regexp.MustCompile(`\b(?:ihr|dein|euer|your|the)\s+` + name + `[\s-]*team`),
+		}
+	}
+	return out
 }
 
 // competingLabelWindow is how far back a claim on the number can stand. Long

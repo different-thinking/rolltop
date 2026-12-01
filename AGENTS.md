@@ -595,6 +595,18 @@ site and in review.
   match. The sender is a hint for *whose* number it is and never a gate on
   whether to look: the earliest notice of a parcel is the shop's dispatch mail,
   not the carrier's.
+- **A parcel list vouches for what is on it, so spam names no parcel.** "Your
+  parcel could not be delivered" is the commonest phishing lure there is, and a
+  fake notice listed beside the real parcels looks like one of them. Three gates
+  keep it off, and all three stay. A message the receiving server marked as spam
+  (`mailparse.SpamVerdict`: only a *yes* is read, so a forged header can take
+  mail out but never vouch for it) yields nothing. A message that speaks *as* a
+  carrier, signing as its team or calling the parcel "Ihre DPD Sendung" in the
+  subject, yields nothing unless that carrier sent it or it carries the
+  carrier's own tracking link with a number (`impersonatesCarrier`). A shop's
+  dispatch mail is untouched by this because it speaks in the shop's voice. And
+  a message in a Junk folder counts as no evidence in any shipment read, so
+  Report spam takes the parcel off the list without waiting for a re-read.
 - **The reader outranks the classifier here too.** `shipments.manual_status`
   holds what the reader said about a parcel, beside what the mail said rather
   than over it: a parcel that arrived without the carrier ever reporting it, and

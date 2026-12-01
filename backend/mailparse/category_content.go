@@ -34,6 +34,11 @@ type CategoryContent struct {
 	// Everything else a message links to is dropped where it is found, so a
 	// marketing mail's hundred links never reach a caller or the heap.
 	DeliveryLinks []string
+	// MarkedSpam is the receiving server's spam verdict (SpamVerdict). The
+	// extractors that turn mail into facts -- a parcel on its way -- refuse a
+	// message carrying it, because a fake delivery notice is the commonest
+	// phishing there is and listing it beside real parcels vouches for it.
+	MarkedSpam bool
 }
 
 // CategoryFile is one attachment as content classification sees it: what it
@@ -148,7 +153,7 @@ func appendDeliveryLinks(dst []string, text string) []string {
 // reads. Parsing has decoded all of it anyway, so the fetch path pays nothing
 // for content classification beyond this copy.
 func (p ParsedMessage) CategoryContent() CategoryContent {
-	content := CategoryContent{Subject: p.Subject, Text: limitCategoryText(p.Text)}
+	content := CategoryContent{Subject: p.Subject, Text: limitCategoryText(p.Text), MarkedSpam: p.MarkedSpam}
 	// Links are read from the markup, not from the indexed text: stripping HTML
 	// keeps what a reader sees and throws away every href, which is exactly
 	// where a carrier's tracking link lives.
@@ -218,7 +223,9 @@ func scanMessageContent(r io.Reader, budget int64, collectDocuments bool) (mail.
 	scan := &categoryScan{subject: strings.TrimSpace(subject), collectDocuments: collectDocuments}
 	scan.walk(textproto.MIMEHeader(msg.Header), msg.Body, 0)
 	complete := counted.n < budget && !scan.droppedFile
-	return msg.Header, scan.content(), scan.docs, complete, nil
+	content := scan.content()
+	content.MarkedSpam = SpamVerdict(msg.Header)
+	return msg.Header, content, scan.docs, complete, nil
 }
 
 // countingReader reports how much of the message the scan actually pulled, which

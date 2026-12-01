@@ -33,7 +33,11 @@ import (
 // and prints it under a heading rather than a label, so a bare number in the
 // sender's own shape counts now. Without the bump the very mail that rule was
 // written for stays unread until the next one arrives.
-const DeliveryVersion = 2
+//
+// 3: mail a receiving server marked as spam, and mail that speaks as a carrier
+// it was not sent by, name no parcel. The bump is what takes the fake delivery
+// notices already read off the list.
+const DeliveryVersion = 3
 
 // DeliveryBackfillLimit bounds one backfill pass and is the batch size the
 // worker uses. It matches the category backfill's, because the two do the same
@@ -308,10 +312,16 @@ func (s *Store) attachShipmentMessages(ctx context.Context, userID int64, shipme
 		ids = append(ids, item.ID)
 		placeholders = append(placeholders, "?")
 	}
+	// Mail in a Junk folder is no evidence of a parcel: the server or the
+	// reader has said it is spam, and a fake delivery notice is the commonest
+	// spam there is. Leaving it out here is what takes a parcel only junk named
+	// off the list -- the caller drops a parcel with no message left -- so
+	// Report spam on a phishing notice removes the parcel it invented.
 	rows, err := db.QueryContext(ctx, `SELECT sm.shipment_id, m.id, m.mailbox_id, m.subject, m.from_addr, m.date_unix
 		FROM shipment_messages sm
 		JOIN messages m ON m.id = sm.message_id AND m.user_id = sm.user_id
-		WHERE sm.user_id = ? AND sm.shipment_id IN (`+strings.Join(placeholders, ", ")+`)
+		JOIN mailboxes mb ON mb.id = m.mailbox_id AND mb.user_id = m.user_id
+		WHERE sm.user_id = ? AND mb.role <> 'junk' AND sm.shipment_id IN (`+strings.Join(placeholders, ", ")+`)
 		ORDER BY m.date_unix DESC, m.id DESC`, ids...)
 	if err != nil {
 		return err
@@ -361,7 +371,10 @@ func (s *Store) ShipmentsExpectedOn(ctx context.Context, userID int64, today str
 	rows, err := db.QueryContext(ctx, `SELECT s.carrier
 		FROM shipments s
 		WHERE s.user_id = ? AND s.expected_date = ? AND s.status <> 'delivered' AND s.manual_status = ''
-			AND EXISTS (SELECT 1 FROM shipment_messages sm WHERE sm.user_id = s.user_id AND sm.shipment_id = s.id)
+			AND EXISTS (SELECT 1 FROM shipment_messages sm
+				JOIN messages m ON m.id = sm.message_id AND m.user_id = sm.user_id
+				JOIN mailboxes mb ON mb.id = m.mailbox_id AND mb.user_id = m.user_id
+				WHERE sm.user_id = s.user_id AND sm.shipment_id = s.id AND mb.role <> 'junk')
 		ORDER BY s.id
 		LIMIT ?`, userID, today, maxCountedExpectedShipments)
 	if err != nil {
@@ -547,7 +560,9 @@ func (s *Store) ShipmentsForMessages(ctx context.Context, userID int64, messageI
 			CASE WHEN s.manual_status = 'delivered' THEN 'delivered' ELSE s.status END AS effective_status
 		FROM shipment_messages sm
 		JOIN shipments s ON s.id = sm.shipment_id AND s.user_id = sm.user_id
-		WHERE sm.user_id = ? AND s.manual_status <> 'dismissed'
+		JOIN messages m ON m.id = sm.message_id AND m.user_id = sm.user_id
+		JOIN mailboxes mb ON mb.id = m.mailbox_id AND mb.user_id = m.user_id
+		WHERE sm.user_id = ? AND s.manual_status <> 'dismissed' AND mb.role <> 'junk'
 			AND sm.message_id IN (`+strings.Join(placeholders, ", ")+`)
 		ORDER BY sm.message_id,
 			CASE WHEN s.manual_status = 'delivered' OR s.status = 'delivered' THEN 1 ELSE 0 END,
