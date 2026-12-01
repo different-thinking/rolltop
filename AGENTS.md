@@ -595,6 +595,28 @@ site and in review.
   match. The sender is a hint for *whose* number it is and never a gate on
   whether to look: the earliest notice of a parcel is the shop's dispatch mail,
   not the carrier's.
+- **A parcel list vouches for what is on it, so spam names no parcel.** "Your
+  parcel could not be delivered" is the commonest phishing lure there is, and a
+  fake notice listed beside the real parcels looks like one of them. Three gates
+  keep it off, and all three stay. A message the receiving server marked as spam
+  (`mailparse.SpamVerdict`: only a *yes* is read, so a forged header can take
+  mail out but never vouch for it) yields nothing. A message that signs as a
+  carrier's team yields nothing unless that carrier sent it or it carries that
+  carrier's own tracking link with a number (`impersonatesCarrier`; another
+  carrier's link exempts nothing). A subject line that calls the parcel "Ihre
+  DHL Sendung" is weaker evidence, because shops and the services they hire
+  write exactly that behind their own click tracker: it is believed when the
+  message's links vouch for its sender (`linksVouchForSender`) -- at least one
+  leads to the sender's registered site (public suffix list) or to a
+  shipping-notification service (`shippingNotifierHosts`), and none leads to an
+  anonymous host, a short link, an IP address or a domain dressed up as a
+  carrier. Only links count, never an image's `src`, because shops host their
+  pictures where phishing pages live; keep generic newsletter click trackers off
+  the notifier list for the same reason. The backfill reads links as far into
+  the markup as the fetch path does, or a version bump would take back a parcel
+  the fetch path accepted. And
+  a message in a Junk folder counts as no evidence in any shipment read, so
+  Report spam takes the parcel off the list without waiting for a re-read.
 - **The reader outranks the classifier here too.** `shipments.manual_status`
   holds what the reader said about a parcel, beside what the mail said rather
   than over it: a parcel that arrived without the carrier ever reporting it, and

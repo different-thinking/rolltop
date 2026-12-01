@@ -34,6 +34,23 @@ type CategoryContent struct {
 	// Everything else a message links to is dropped where it is found, so a
 	// marketing mail's hundred links never reach a caller or the heap.
 	DeliveryLinks []string
+	// MarkedSpam is the receiving server's spam verdict (SpamVerdict). The
+	// extractors that turn mail into facts -- a parcel on its way -- refuse a
+	// message carrying it, because a fake delivery notice is the commonest
+	// phishing there is and listing it beside real parcels vouches for it.
+	MarkedSpam bool
+	// LinkHosts are the distinct hosts the message's links point at, without
+	// "www." -- every URL in plain text, and in markup every URL that is not a
+	// resource (an image's src, a background). They answer one question: where
+	// a message that speaks in a carrier's voice sends the reader. A shop's
+	// mail sends them home, a fake one sends them to a page the sender rented
+	// somewhere else. Resources are left out because a shop hosts its pictures
+	// on the same cloud storage a phishing page lives on.
+	LinkHosts []string
+	// LinkHostsIncomplete records that LinkHosts stopped before the message's
+	// links did -- the host or candidate bound, or the markup budget -- so the
+	// list cannot prove a message links *nowhere* suspicious.
+	LinkHostsIncomplete bool
 }
 
 // CategoryFile is one attachment as content classification sees it: what it
@@ -83,6 +100,11 @@ const (
 	// carrier; without this the scan pays for every one of them on every message
 	// fetched. A carrier's own link is not the five hundredth in a message.
 	maxDeliveryLinkCandidates = 200
+	// maxLinkHosts bounds how many distinct link hosts one message records. A
+	// shop's dispatch mail links its own site, its click tracker, a few social
+	// networks and an app store; past this the message is not one whose links
+	// can vouch for anything.
+	maxLinkHosts = 24
 	// maxInvoiceScanBytes is the invoice reader's own budget, and it is eight
 	// times the classification one because it is spending it on something else.
 	// Classification reads a stored message to learn a filename and stops; the
@@ -104,17 +126,41 @@ const (
 // rather than parsed: an href's value is a URL wherever it sits, and a real
 // parse of a marketing mail's DOM would cost more than every rule that reads
 // the result.
-var urlRE = regexp.MustCompile(`https?://[^\s"'<>)\]]+`)
+//
+// The scheme is matched in any case because a browser follows "HTTPS://" as
+// readily as "https://", and a link the scan cannot see is a link the sender
+// check cannot refuse.
+var urlRE = regexp.MustCompile(`(?i:https?)://[^\s"'<>)\]]+`)
 
-// appendDeliveryLinks adds the tracking links one piece of text carries. HTML
-// entities are undone first: a query string is written "?a=1&amp;b=2" in
-// markup, and the carrier's parcel number is routinely the parameter after it.
-func appendDeliveryLinks(dst []string, text string) []string {
+// hiddenHrefRE finds an href a browser follows but urlRE cannot read: one
+// relative to the scheme ("//host/page") or one whose scheme is written with a
+// character reference ("https&#58;//", "https&colon;//"). A message carrying
+// one has links the host list does not name, so the list is incomplete.
+var hiddenHrefRE = regexp.MustCompile(`(?i)href\s*=\s*["']?\s*(?://|[a-z]*&(?:#|colon))`)
+
+// messageLinks is what one walk over a message's text keeps of its URLs: the
+// carrier tracking links (DeliveryLinks) and the hosts its links point at
+// (LinkHosts). Both come out of one pass over the URLs, because the pass is
+// what costs.
+type messageLinks struct {
+	delivery        []string
+	hosts           []string
+	hostsIncomplete bool
+}
+
+// add reads one piece of text for links. HTML entities are undone first: a
+// query string is written "?a=1&amp;b=2" in markup, and the carrier's parcel
+// number is routinely the parameter after it.
+func (l *messageLinks) add(text string) {
 	if len(text) > maxDeliveryLinkScanBytes {
 		text = text[:maxDeliveryLinkScanBytes]
+		l.hostsIncomplete = true
 	}
-	if !strings.Contains(text, "http") {
-		return dst
+	if hiddenHrefRE.MatchString(text) {
+		l.hostsIncomplete = true
+	}
+	if !strings.Contains(text, "://") {
+		return
 	}
 	// The matches are walked one at a time rather than collected. A marketing
 	// mail carries hundreds of links and all but a handful are dropped by the
@@ -123,36 +169,93 @@ func appendDeliveryLinks(dst []string, text string) []string {
 	// DeliveryLinks exists to avoid. Slicing the match keeps the substring
 	// pointing into the text; only a link that is kept, or one carrying an
 	// entity, allocates.
-	for offset, seen := 0, 0; offset < len(text) && len(dst) < maxDeliveryLinks && seen < maxDeliveryLinkCandidates; seen++ {
+	// The candidate budget is per piece of text, as it always was: the plain
+	// part of a message must not spend the budget its HTML part's carrier link
+	// is found with.
+	for offset, seen := 0, 0; offset < len(text); seen++ {
+		if seen >= maxDeliveryLinkCandidates {
+			l.hostsIncomplete = true
+			break
+		}
 		match := urlRE.FindStringIndex(text[offset:])
 		if match == nil {
 			break
 		}
-		candidate := text[offset+match[0] : offset+match[1]]
+		start := offset + match[0]
+		candidate := text[start : offset+match[1]]
 		offset += match[1]
+		if !linkIsResource(text, start) {
+			l.addHost(linkHost(candidate))
+		}
+		if len(l.delivery) >= maxDeliveryLinks {
+			continue
+		}
 		if !strings.Contains(candidate, "&amp;") && !DeliveryLinkCandidate(candidate) {
 			// The host decides, and an entity cannot appear in one, so an
 			// unescaped candidate is rejected before it is unescaped.
 			continue
 		}
 		candidate = strings.TrimRight(html.UnescapeString(candidate), ".,;:")
-		if !DeliveryLinkCandidate(candidate) || containsString(dst, candidate) {
+		if !DeliveryLinkCandidate(candidate) || containsString(l.delivery, candidate) {
 			continue
 		}
-		dst = append(dst, candidate)
+		l.delivery = append(l.delivery, candidate)
 	}
-	return dst
+}
+
+func (l *messageLinks) addHost(host string) {
+	// Plain text ends a sentence on a link: "https://shop.de, um ..." is the
+	// host shop.de.
+	host = strings.TrimRight(host, ".,;:!?")
+	if host == "" || containsString(l.hosts, host) {
+		return
+	}
+	if len(l.hosts) >= maxLinkHosts {
+		l.hostsIncomplete = true
+		return
+	}
+	// Cloned because linkHost hands back a slice of the message text when the
+	// host is already lower case, and keeping it would keep the whole text.
+	l.hosts = append(l.hosts, strings.Clone(host))
+}
+
+// linkIsResource reports whether the URL starting at start is something the
+// markup loads rather than somewhere it sends the reader: the value of a src,
+// srcset or background attribute, or of a CSS url(). RE2 has no lookbehind, so
+// the few bytes in front of the URL are read instead.
+func linkIsResource(text string, start int) bool {
+	from := start - 12
+	if from < 0 {
+		from = 0
+	}
+	// Whitespace is allowed on both sides of the "=": `src = "..."` is an
+	// image too.
+	before := strings.ToLower(strings.TrimRight(text[from:start], "\"' \t\r\n"))
+	if strings.HasSuffix(before, "=") {
+		before = strings.TrimRight(strings.TrimSuffix(before, "="), " \t\r\n") + "="
+	}
+	return strings.HasSuffix(before, "src=") || strings.HasSuffix(before, "srcset=") ||
+		strings.HasSuffix(before, "background=") || strings.HasSuffix(before, "url(")
+}
+
+func (l *messageLinks) fill(content *CategoryContent) {
+	content.DeliveryLinks = l.delivery
+	content.LinkHosts = l.hosts
+	content.LinkHostsIncomplete = l.hostsIncomplete
 }
 
 // CategoryContent reduces an already-parsed message to what classification
 // reads. Parsing has decoded all of it anyway, so the fetch path pays nothing
 // for content classification beyond this copy.
 func (p ParsedMessage) CategoryContent() CategoryContent {
-	content := CategoryContent{Subject: p.Subject, Text: limitCategoryText(p.Text)}
+	content := CategoryContent{Subject: p.Subject, Text: limitCategoryText(p.Text), MarkedSpam: p.MarkedSpam}
 	// Links are read from the markup, not from the indexed text: stripping HTML
 	// keeps what a reader sees and throws away every href, which is exactly
 	// where a carrier's tracking link lives.
-	content.DeliveryLinks = appendDeliveryLinks(appendDeliveryLinks(nil, p.Text), p.HTML)
+	var links messageLinks
+	links.add(p.Text)
+	links.add(p.HTML)
+	links.fill(&content)
 	// A message that is only HTML still says what it is; the indexed text is
 	// empty for it, so the markup is stripped here the way display does it.
 	if strings.TrimSpace(content.Text) == "" && strings.TrimSpace(p.HTML) != "" {
@@ -218,7 +321,9 @@ func scanMessageContent(r io.Reader, budget int64, collectDocuments bool) (mail.
 	scan := &categoryScan{subject: strings.TrimSpace(subject), collectDocuments: collectDocuments}
 	scan.walk(textproto.MIMEHeader(msg.Header), msg.Body, 0)
 	complete := counted.n < budget && !scan.droppedFile
-	return msg.Header, scan.content(), scan.docs, complete, nil
+	content := scan.content()
+	content.MarkedSpam = SpamVerdict(msg.Header)
+	return msg.Header, content, scan.docs, complete, nil
 }
 
 // countingReader reports how much of the message the scan actually pulled, which
@@ -239,7 +344,7 @@ type categoryScan struct {
 	subject string
 	text    strings.Builder
 	files   []CategoryFile
-	links   []string
+	links   messageLinks
 	// droppedFile records that the message carried more attachments than the
 	// scan keeps names for, which is the other way it can miss the one file
 	// that would have named the message.
@@ -251,7 +356,9 @@ type categoryScan struct {
 }
 
 func (s *categoryScan) content() CategoryContent {
-	return CategoryContent{Subject: s.subject, Text: s.text.String(), Files: s.files, DeliveryLinks: s.links}
+	content := CategoryContent{Subject: s.subject, Text: s.text.String(), Files: s.files}
+	s.links.fill(&content)
+	return content
 }
 
 // walk descends one MIME part. Errors are absorbed rather than propagated: a
@@ -299,18 +406,31 @@ func (s *categoryScan) walk(header textproto.MIMEHeader, body io.Reader, depth i
 	}
 	switch lowerMediaType {
 	case "text/plain", "text/html":
+		// The links are read further than the classification text is. The
+		// fetch path searches up to maxDeliveryLinkScanBytes of markup for them,
+		// and the backfill has to see the same links or it re-reads a message
+		// into a different answer -- the shop whose links vouch for it on
+		// arrival would lose its parcel on the next version bump. The text
+		// classification reads is cut from the same bytes exactly as before.
+		decoded, err := io.ReadAll(io.LimitReader(decodeTransfer(header, body), maxDeliveryLinkScanBytes+1))
+		if err != nil && !isTolerableEOF(err) && len(decoded) == 0 {
+			return
+		}
+		if len(decoded) > maxDeliveryLinkScanBytes {
+			decoded = decoded[:maxDeliveryLinkScanBytes]
+			s.links.hostsIncomplete = true
+		}
+		// Taken before the markup is stripped, for the same reason the fetch
+		// path reads them out of the raw HTML.
+		s.links.add(decodeTextBytes(decoded, params["charset"]))
 		remaining := maxCategoryContentText - s.text.Len()
 		if remaining <= 0 {
 			return
 		}
-		decoded, err := io.ReadAll(io.LimitReader(decodeTransfer(header, body), int64(remaining)))
-		if err != nil && !isTolerableEOF(err) && len(decoded) == 0 {
-			return
+		if len(decoded) > remaining {
+			decoded = decoded[:remaining]
 		}
 		text := decodeTextBytes(decoded, params["charset"])
-		// The links are taken before the markup is stripped, for the same
-		// reason the fetch path reads them out of the raw HTML.
-		s.links = appendDeliveryLinks(s.links, text)
 		if lowerMediaType == "text/html" {
 			text = stripHTML(text)
 		}
