@@ -239,6 +239,19 @@ func TestMigrationMarksMailTheAuditSaysWasForwarded(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `UPDATE plugin_mail_filter_rules SET updated_at = ? WHERE id = ?`, time.Now().UTC().Add(time.Hour).Unix(), edited.ID); err != nil {
 		t.Fatal(err)
 	}
+	// A rule whose actions are not JSON, with an audit row claiming a forward,
+	// must neither fail the backfill nor be marked from it.
+	var broken int64
+	now := time.Now().UTC().Unix()
+	if err := db.QueryRowContext(ctx, `INSERT INTO plugin_mail_filter_rules (user_id, name, query, enabled, scope_mode, actions_json, position, created_at, updated_at)
+		VALUES (?, 'broken', 'from:x', 1, 'all_accounts', '', 0, ?, ?) RETURNING id`, user.ID, now-3600, now-3600).Scan(&broken); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO plugin_mail_filter_evaluations
+		(user_id, rule_id, message_id, account_id, mailbox_id, phase, status, matched, evaluated_at, actions_json, created_at)
+		VALUES (?, ?, 7501, ?, ?, 'inbound', 'matched', 1, ?, '{"forward":"ok"}', ?)`, user.ID, broken, account.ID, inbox.ID, now, now); err != nil {
+		t.Fatal(err)
+	}
 	raw, err := os.ReadFile(filepath.Join("..", "migrations", "user", "004_forward_marks.sql"))
 	if err != nil {
 		t.Fatal(err)

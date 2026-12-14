@@ -31,9 +31,16 @@ CREATE INDEX IF NOT EXISTS idx_plugin_mail_filter_forwards_header
 INSERT INTO plugin_mail_filter_forwards
   (user_id, rule_id, rule_name, account_id, message_id, message_id_header, content_sha, forwarded_to, forwarded_at)
 SELECT e.user_id, r.id, r.name, m.account_id, m.id, m.message_id_header, COALESCE(b.sha256, ''),
-  r.actions_json::jsonb ->> 'forward_to', e.evaluated_at
+  r.forward_to, e.evaluated_at
 FROM plugin_mail_filter_evaluations e
-JOIN plugin_mail_filter_rules r ON r.id = e.rule_id AND r.user_id = e.user_id
+-- The rule's address is read from its actions only where they are a JSON
+-- object. A CASE is what keeps the cast from running on a value that is not,
+-- because PostgreSQL may evaluate a WHERE clause's terms in any order.
+JOIN (
+  SELECT id, user_id, name, updated_at,
+    COALESCE(CASE WHEN actions_json LIKE '{%}' THEN actions_json::jsonb ->> 'forward_to' END, '') AS forward_to
+  FROM plugin_mail_filter_rules
+) r ON r.id = e.rule_id AND r.user_id = e.user_id
 JOIN messages m ON m.id = e.message_id AND m.user_id = e.user_id
 LEFT JOIN blobs b ON b.id = m.blob_id AND b.user_id = m.user_id
 -- The audit's result is matched as the text json.Marshal writes for it rather
@@ -41,4 +48,4 @@ LEFT JOIN blobs b ON b.id = m.blob_id AND b.user_id = m.user_id
 -- with it the start of the server.
 WHERE e.actions_json LIKE '%"forward":"ok"%'
   AND r.updated_at <= e.evaluated_at
-  AND COALESCE(r.actions_json::jsonb ->> 'forward_to', '') <> '';
+  AND r.forward_to <> '';
