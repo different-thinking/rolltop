@@ -253,3 +253,36 @@ func TestMigrationMarksMailTheAuditSaysWasForwarded(t *testing.T) {
 		t.Fatalf("marks = %v, want only the unedited rule's forward marked", marks)
 	}
 }
+
+// A rule deleted after it forwarded mail is still named on that mail, as it was
+// called, and says it is gone rather than reading as a rule still in settings.
+func TestForwardMarkSaysWhenItsRuleWasDeleted(t *testing.T) {
+	st := openFilterStore(t)
+	db := st.DB()
+	ctx := context.Background()
+	user, account, inbox := mailFilterFixture(t, st, "forward-deleted-rule@example.test")
+	host := &fakeFilterHost{store: st, matches: map[string]bool{"from:shop@example.test": true}}
+	rule := insertRule(t, db, user.ID, "from:shop@example.test", Actions{ForwardTo: "books@example.test"})
+	insertMessageCopy(t, st, db, user.ID, account.ID, inbox.ID, 7601, "<gone-rule@shop.example>", "digest-gone")
+	msg := storedMessage(user.ID, account.ID, inbox.ID, 7601, time.Now().UTC())
+	if _, err := evaluateRule(ctx, host, db, rule, &msg, inboundPass(), 0); err != nil {
+		t.Fatal(err)
+	}
+	if marks := forwardAnnotationsFor(t, host, user.ID, 7601); len(marks[7601]) != 1 || strings.Contains(marks[7601][0], "deleted") {
+		t.Fatalf("marks = %v, want a live rule named without a deletion note", marks)
+	}
+	if err := deleteRule(ctx, db, user.ID, rule.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := (&mailFiltersBackend{}).MessageAnnotations(ctx, host, user.ID, []int64{7601})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got[7601]) != 1 {
+		t.Fatalf("annotations = %v, want the mark kept after its rule is deleted", got)
+	}
+	mark := got[7601][0]
+	if !strings.Contains(mark.Summary, rule.Name) || !strings.Contains(mark.Summary, "since deleted") || mark.Metadata["rule_deleted"] != "true" {
+		t.Fatalf("mark = %+v, want the old rule named and said to be deleted", mark)
+	}
+}

@@ -69,18 +69,28 @@ func (*mailFiltersBackend) MessageAnnotations(ctx context.Context, host plugins.
 type forwardMark struct {
 	ID          int64
 	RuleName    string
+	RuleDeleted bool
 	ForwardedTo string
 	ForwardedAt int64
 }
 
 func (m forwardMark) annotation() plugins.MessageAnnotation {
-	by := "by a filter that has since been deleted"
+	// The rule is named as it was when it forwarded the mail: a reader looking
+	// at mail forwarded months ago recognises the name they gave it, and a rule
+	// deleted since says so rather than reading as one still in their settings.
+	by := "by a filter"
 	if m.RuleName != "" {
-		by = fmt.Sprintf("by the filter “%s”", m.RuleName)
+		by = fmt.Sprintf("by the filter \u201c%s\u201d", m.RuleName)
+	}
+	if m.RuleDeleted {
+		by += ", since deleted"
 	}
 	metadata := map[string]string{
 		"forwarded_to": m.ForwardedTo,
 		"rule_name":    m.RuleName,
+	}
+	if m.RuleDeleted {
+		metadata["rule_deleted"] = "true"
 	}
 	if m.ForwardedAt > 0 {
 		metadata["forwarded_at"] = time.Unix(m.ForwardedAt, 0).UTC().Format(time.RFC3339)
@@ -117,7 +127,7 @@ func forwardMarks(ctx context.Context, db *sql.DB, userID int64, messageIDs []in
 		for _, id := range chunk {
 			args = append(args, id)
 		}
-		rows, err := db.QueryContext(ctx, `SELECT hit.message_id, f.id, COALESCE(r.name, f.rule_name), f.forwarded_to, f.forwarded_at
+		rows, err := db.QueryContext(ctx, `SELECT hit.message_id, f.id, COALESCE(r.name, f.rule_name), r.id IS NULL, f.forwarded_to, f.forwarded_at
 			FROM (
 				SELECT m.id AS message_id, f.id AS forward_id
 				FROM messages m
@@ -142,7 +152,7 @@ func forwardMarks(ctx context.Context, db *sql.DB, userID int64, messageIDs []in
 		for rows.Next() {
 			var messageID int64
 			var mark forwardMark
-			if err := rows.Scan(&messageID, &mark.ID, &mark.RuleName, &mark.ForwardedTo, &mark.ForwardedAt); err != nil {
+			if err := rows.Scan(&messageID, &mark.ID, &mark.RuleName, &mark.RuleDeleted, &mark.ForwardedTo, &mark.ForwardedAt); err != nil {
 				_ = rows.Close()
 				return nil, err
 			}

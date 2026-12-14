@@ -36,6 +36,9 @@ FROM plugin_mail_filter_evaluations e
 JOIN plugin_mail_filter_rules r ON r.id = e.rule_id AND r.user_id = e.user_id
 JOIN messages m ON m.id = e.message_id AND m.user_id = e.user_id
 LEFT JOIN blobs b ON b.id = m.blob_id AND b.user_id = m.user_id
-WHERE e.actions_json::jsonb ->> 'forward' = 'ok'
+-- The audit's result is matched as the text json.Marshal writes for it rather
+-- than cast: one row that is not JSON would otherwise fail this migration and
+-- with it the start of the server.
+WHERE e.actions_json LIKE '%"forward":"ok"%'
   AND r.updated_at <= e.evaluated_at
   AND COALESCE(r.actions_json::jsonb ->> 'forward_to', '') <> '';

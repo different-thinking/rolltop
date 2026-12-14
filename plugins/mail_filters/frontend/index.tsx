@@ -208,6 +208,7 @@ const forwardAnnotationKind = "filter-forward";
 type ForwardMark = {
   to: string;
   rule: string;
+  ruleDeleted: boolean;
   at: string;
   summary: string;
 };
@@ -224,6 +225,7 @@ function forwardMarks(annotations: readonly MessageAnnotation[]): ForwardMark[] 
     .map((annotation) => ({
       to: (annotation.metadata?.forwarded_to || "").trim(),
       rule: (annotation.metadata?.rule_name || "").trim(),
+      ruleDeleted: annotation.metadata?.rule_deleted === "true",
       at: validTimestamp(annotation.metadata?.forwarded_at),
       summary: annotation.summary
     }))
@@ -250,7 +252,8 @@ function ForwardedMessageDetails({ annotations, datePrefs }: RuntimeMessageDetai
           <dt>forwarded by filter</dt>
           <dd>
             to {mark.to}
-            {mark.rule ? <> by &ldquo;{mark.rule}&rdquo;</> : " by a filter since deleted"}
+            {mark.rule ? <> by &ldquo;{mark.rule}&rdquo;</> : " by a filter"}
+            {mark.ruleDeleted ? " (since deleted)" : null}
             {mark.at ? <> &middot; <time dateTime={mark.at}>{displayDateTime(mark.at, datePrefs)}</time></> : null}
           </dd>
         </Fragment>
@@ -652,6 +655,9 @@ export function MailFilterSettings({ csrf, user, mailboxes, location, navigate, 
             <div className="mail-filter-forward-filing">
               <p className="muted">
                 The forwarded mail itself stays where it arrived, so it keeps showing in the Inbox, marked as forwarded. Archive it as well and it is only in All Mail.
+                {draft.actions.forward_new_only
+                  ? " Archiving applies to everything this filter matches: Backfill archives and marks read the matching mail already in the mailbox too, although it does not forward it."
+                  : null}
               </p>
               <button
                 className="secondary"
@@ -659,7 +665,7 @@ export function MailFilterSettings({ csrf, user, mailboxes, location, navigate, 
                 onClick={() => setAction({ move_role: "archive", move_mailbox_id: 0, mark_read: true })}
               >
                 <Icon name="archive" />
-                Archive and mark read after forwarding
+                Archive and mark read what this filter matches
               </button>
             </div>
           ) : null}
