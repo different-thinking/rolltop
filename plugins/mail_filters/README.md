@@ -69,6 +69,20 @@ sent nothing. Mail that arrived while the rule was running and then waited on
 `older_than:` is still forwarded when its wait is released -- the waiting row
 carries the pass it was written in for exactly that reason.
 
+Mail a rule forwarded is marked as forwarded -- a "Forwarded" chip on the list
+row and the open message, and a line in the message details naming the address
+and the rule (`forwards.go`, served as a `filter-forward` message annotation).
+The mark is read from the plugin's own record (`plugin_mail_filter_forwards`),
+never from a header: `X-Rolltop-Forwarded-By` is on the copy that left, and
+anything a sender can write proves nothing. The record keeps the message's
+account, Message-ID and blob digest beside its row id, because the rule that
+most wants the mark -- forward, then archive -- replaces the row in the same
+pass, and a Message-ID alone would let any later mail reusing it wear the mark.
+It outlives the thirty-day audit for as long as a copy of the mail is left.
+The mark hides nothing: forwarded is not the same as dealt with, so taking the
+mail out of the Inbox is the rule's own Archive, which the editor offers beside
+a forward that has no destination.
+
 A move names its destination in one of two ways, and never both:
 
 - **Delete** (`move_role: "trash"`) and **Archive** (`move_role: "archive"`) are

@@ -837,6 +837,11 @@ func applyActions(ctx context.Context, host plugins.StoredMessageHost, db *sql.D
 			return mustJSON(results), false, statusFailed, err.Error()
 		}
 		results["forward"] = "ok"
+		// The mark is what the reader sees on the mail afterwards, not part of
+		// what the rule did: the forward has left, and failing the row over a
+		// record it could not write would claim the opposite. A missing record
+		// costs the mark and nothing else.
+		_ = recordForward(ctx, db, rule, *msg, time.Now())
 	case strings.TrimSpace(rule.Actions.ForwardTo) != "":
 		// The rule forwards new mail only and this message was already in the
 		// mailbox. Recording the skip is the point: the audit otherwise shows a
@@ -1116,11 +1121,15 @@ func runScheduled(ctx context.Context, host plugins.StoredMessageHost, db *sql.D
 // A wait is a promise to act on a message, so once the message is gone the row
 // can never resolve -- runScheduled joins `messages` and finds nothing -- and
 // the retention sweep skips waits by design, which left them in the pending
-// queue for good, sorted to the front by a due date long past.
+// queue for good, sorted to the front by a due date long past. The record of a
+// forward goes on the same pass once no copy of its message is left to mark.
 func purgeOldEvaluations(ctx context.Context, db *sql.DB, userID int64) error {
 	cutoff := time.Now().UTC().Add(-retentionWindow).Unix()
 	if _, err := db.ExecContext(ctx, `DELETE FROM plugin_mail_filter_evaluations
 		WHERE user_id = ? AND status <> ? AND evaluated_at > 0 AND evaluated_at < ?`, userID, statusScheduled, cutoff); err != nil {
+		return err
+	}
+	if err := purgeForwardsOfGoneMail(ctx, db, userID, cutoff); err != nil {
 		return err
 	}
 	_, err := db.ExecContext(ctx, `DELETE FROM plugin_mail_filter_evaluations e

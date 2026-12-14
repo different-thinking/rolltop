@@ -179,3 +179,51 @@
 .mail-filter-forward-scope input[type="checkbox"] {
   width: auto;
 }
+
+/* The mark a forward leaves on the mail it forwarded. It is information, not a
+   warning, so it stays in the neutral colours rather than the spam badge's
+   bands, and it does not grey the row: grey is what the list says about mail
+   that has been read. */
+.mail-filter-forwarded-badge {
+  align-items: center;
+  background: color-mix(in srgb, var(--muted) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--muted) 35%, transparent);
+  border-radius: 999px;
+  color: var(--muted);
+  display: inline-flex;
+  font-size: .72rem;
+  font-weight: 600;
+  gap: .25rem;
+  line-height: 1;
+  margin-inline: .3rem;
+  padding: .28rem .45rem;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.mail-filter-forwarded-badge .icon { height: .9rem; width: .9rem; }
+
+.mail-filter-forward-filing { display: grid; gap: .5rem; justify-items: start; }
+.mail-filter-forward-filing p { margin: 0; }
+
+/* A list row is tight, so on a narrow screen the mark keeps its icon and the
+   words stay for a screen reader and the tooltip, as the other row markers do. */
+@media (max-width: 900px) {
+  .message-row .mail-filter-forwarded-badge {
+    flex: none;
+    margin-inline: .35rem 0;
+    padding: .2rem;
+  }
+
+  .message-row .mail-filter-forwarded-badge-label {
+    border: 0;
+    clip-path: inset(50%);
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    padding: 0;
+    position: absolute;
+    white-space: nowrap;
+    width: 1px;
+  }
+}
