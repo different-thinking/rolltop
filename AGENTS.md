@@ -1682,6 +1682,16 @@ site and in review.
   while the rule was running and then waited on `older_than:` is still mail this
   rule saw arrive. An origin that cannot be read as an arrival counts as a
   backfill, because the conservative answer is the one that does not forward.
+- **Mail a filter forwarded is marked, never hidden** (`plugins/mail_filters/backend/forwards.go`,
+  the `filter-forward` annotation). Forwarded is not dealt with, so the mark
+  adds a chip and a details line and takes nothing out of a list; a reader who
+  wants the mail out of the Inbox gives the rule its own Archive, which the
+  editor offers beside a forward without a destination. The mark is answered
+  from `plugin_mail_filter_forwards`, written only after a forward went out,
+  never from a header a sender could write. A record matches its own row, or
+  the row a move created for it by account, Message-ID **and** blob digest --
+  forward-then-archive replaces the row in the same pass, and the Message-ID is
+  the sender's to choose.
 
 ## Checks
 

@@ -1,13 +1,13 @@
 // File overview: Runtime frontend settings view for the mail filters plugin.
 
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import type { FormEvent, MouseEvent } from "react";
 import type { DatePrefs, LocationState, Toast } from "../../../frontend/src/appTypes";
 import { Icon } from "../../../frontend/src/components/Icon";
 import { SettingsEmpty, SettingsError, SettingsLoading, SettingsPage } from "../../../frontend/src/features/settings/SettingsUI";
 import { displayDateTime } from "../../../frontend/src/lib/format";
-import type { AccountSettingsRuntimePlugin, RuntimeMessageQuickActionContext } from "../../../frontend/src/plugins/runtime";
-import type { Mailbox, ThreadMessage, User } from "../../../frontend/src/types";
+import type { AccountSettingsRuntimePlugin, RuntimeMessageDetailsContext, RuntimeMessageQuickActionContext } from "../../../frontend/src/plugins/runtime";
+import type { Mailbox, Message, MessageAnnotation, ThreadMessage, User } from "../../../frontend/src/types";
 import "./styles.css";
 
 // A destination is either relative to the message's own account -- Trash or
@@ -197,6 +197,66 @@ function ageDays(value: string) {
   const amount = Number(match[1]);
   const perUnit: Record<string, number> = { d: 1, w: 7, m: 30, y: 365 };
   return amount * (perUnit[match[2]] || 0);
+}
+
+// The mark a forward leaves on the mail it forwarded. The server answers it
+// from its own record of the forward, never from a header on the message, so a
+// row only wears it when a rule of this reader really sent it on.
+const pluginID = "mail_filters";
+const forwardAnnotationKind = "filter-forward";
+
+type ForwardMark = {
+  to: string;
+  rule: string;
+  at: string;
+  summary: string;
+};
+
+function validTimestamp(value: unknown): string {
+  if (typeof value !== "string" || !value.trim()) return "";
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? "" : parsed.toISOString();
+}
+
+function forwardMarks(annotations: readonly MessageAnnotation[]): ForwardMark[] {
+  return annotations
+    .filter((annotation) => annotation.plugin_id === pluginID && annotation.kind === forwardAnnotationKind)
+    .map((annotation) => ({
+      to: (annotation.metadata?.forwarded_to || "").trim(),
+      rule: (annotation.metadata?.rule_name || "").trim(),
+      at: validTimestamp(annotation.metadata?.forwarded_at),
+      summary: annotation.summary
+    }))
+    .filter((mark) => mark.to !== "");
+}
+
+function ForwardedBadge({ marks }: { marks: ForwardMark[] }) {
+  const summary = marks.map((mark) => mark.summary).join("\n");
+  return (
+    <span className="mail-filter-forwarded-badge" title={summary} aria-label={`Forwarded. ${summary}`}>
+      <Icon name="forward" />
+      <span className="mail-filter-forwarded-badge-label">Forwarded</span>
+    </span>
+  );
+}
+
+function ForwardedMessageDetails({ annotations, datePrefs }: RuntimeMessageDetailsContext) {
+  const marks = forwardMarks(annotations);
+  if (marks.length === 0) return null;
+  return (
+    <>
+      {marks.map((mark, index) => (
+        <Fragment key={`${mark.rule}-${mark.to}-${index}`}>
+          <dt>forwarded by filter</dt>
+          <dd>
+            to {mark.to}
+            {mark.rule ? <> by &ldquo;{mark.rule}&rdquo;</> : " by a filter since deleted"}
+            {mark.at ? <> &middot; <time dateTime={mark.at}>{displayDateTime(mark.at, datePrefs)}</time></> : null}
+          </dd>
+        </Fragment>
+      ))}
+    </>
+  );
 }
 
 // The destination select carries one value for what are two fields on the
@@ -584,6 +644,25 @@ export function MailFilterSettings({ csrf, user, mailboxes, location, navigate, 
                 : "Everything this filter matches is forwarded, the mail already in the mailbox included, the next time you press Backfill. Your provider keeps its own copy of every forward, so a walk over years of mail puts all of them back in your lists."}
             </p>
           ) : null}
+          {draft.actions.forward_to.trim() && !destinationValue(draft.actions) ? (
+            // A forward leaves the original where it arrived, which for most
+            // rules is the Inbox. Archiving it afterwards is the reader's call --
+            // forwarded is not the same as done with -- so it is offered here,
+            // in the place the rule is written, and never assumed.
+            <div className="mail-filter-forward-filing">
+              <p className="muted">
+                The forwarded mail itself stays where it arrived, so it keeps showing in the Inbox, marked as forwarded. Archive it as well and it is only in All Mail.
+              </p>
+              <button
+                className="secondary"
+                type="button"
+                onClick={() => setAction({ move_role: "archive", move_mailbox_id: 0, mark_read: true })}
+              >
+                <Icon name="archive" />
+                Archive and mark read after forwarding
+              </button>
+            </div>
+          ) : null}
           {destinationMissing ? (
             <p className="error-text">
               This filter moves mail into a folder this account no longer has, so every move it makes fails. Choose another destination.
@@ -949,5 +1028,14 @@ export default {
       </>
     );
   },
-  renderMessageActionPanels: (context: MessageActionContext) => <MessageFilterEvaluationsPanel {...context} />
+  renderMessageActionPanels: (context: MessageActionContext) => <MessageFilterEvaluationsPanel {...context} />,
+  // A list row and an open message both say that a rule forwarded the mail.
+  // The mark adds to the row; it hides nothing and moves nothing, because
+  // forwarding is not the same as being done with it -- a rule that should
+  // take the mail out of the Inbox says so with its own Archive.
+  renderMessageAnnotations: ({ annotations }: { location: "message-list" | "thread"; message: Message; annotations: MessageAnnotation[] }) => {
+    const marks = forwardMarks(annotations);
+    return marks.length > 0 ? <ForwardedBadge marks={marks} /> : null;
+  },
+  renderMessageDetails: (context: RuntimeMessageDetailsContext) => <ForwardedMessageDetails {...context} />
 } satisfies AccountSettingsRuntimePlugin;
