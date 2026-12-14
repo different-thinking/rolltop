@@ -123,3 +123,112 @@ func TestForwardRecordsItsMessageIDForTheSendingAccount(t *testing.T) {
 		t.Fatal("the id was recorded for the forwarded message's account, which never sees the copy")
 	}
 }
+
+// A rule that forwards invoices to an accounting address forwards the invoice,
+// and the invoice is the PDF. The forward used to send the text alone, so the
+// recipient got a message announcing a document it did not carry.
+func TestForwardCarriesTheMessagesAttachments(t *testing.T) {
+	ctx := context.Background()
+	fixture := newMoveTestFixture(t)
+	fixture.service.Blobs = blob.New(t.TempDir())
+	raw := []byte("From: \"Studio\" <studio@example.test>\r\n" +
+		"To: reader@example.test\r\n" +
+		"Subject: Your receipt #2809\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: multipart/mixed; boundary=\"outer\"\r\n" +
+		"\r\n" +
+		"--outer\r\n" +
+		"Content-Type: multipart/related; boundary=\"rel\"\r\n" +
+		"\r\n" +
+		"--rel\r\n" +
+		"Content-Type: text/html; charset=utf-8\r\n" +
+		"\r\n" +
+		"<p>Thanks for your payment.</p><img src=\"cid:logo@studio\">\r\n" +
+		"--rel\r\n" +
+		"Content-Type: image/png\r\n" +
+		"Content-ID: <logo@studio>\r\n" +
+		"Content-Disposition: inline\r\n" +
+		"Content-Transfer-Encoding: base64\r\n" +
+		"\r\n" +
+		"iVBORw0KGgo=\r\n" +
+		"--rel--\r\n" +
+		"--outer\r\n" +
+		"Content-Type: application/pdf; name=\"Invoice-0013.pdf\"\r\n" +
+		"Content-Disposition: attachment; filename=\"Invoice-0013.pdf\"\r\n" +
+		"Content-Transfer-Encoding: base64\r\n" +
+		"\r\n" +
+		"JVBERi0xLjQK\r\n" +
+		"--outer--\r\n")
+	message := storeRawForMessage(t, ctx, fixture, fixture.service.Blobs, fixture.message, raw)
+	sender := forwardFixtureSender(t, ctx, fixture)
+
+	if err := fixture.service.ForwardMessage(ctx, fixture.userID, message.ID, "books@example.test", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(sender.sent) != 1 {
+		t.Fatalf("sent %d messages, want 1", len(sender.sent))
+	}
+	var pdf, logo *smtpclient.Attachment
+	for i := range sender.sent[0].Attachments {
+		att := &sender.sent[0].Attachments[i]
+		switch {
+		case att.Filename == "Invoice-0013.pdf":
+			pdf = att
+		case att.ContentID == "logo@studio":
+			logo = att
+		}
+	}
+	if pdf == nil {
+		t.Fatalf("the forward left the invoice behind: %+v", sender.sent[0].Attachments)
+	}
+	if pdf.Inline || pdf.ContentType != "application/pdf" || string(pdf.Data) != "%PDF-1.4\n" {
+		t.Fatalf("invoice attachment = %+v, want the original PDF as a regular attachment", pdf)
+	}
+	if logo == nil || !logo.Inline {
+		t.Fatalf("the inline image the forwarded HTML refers to was not carried inline: %+v", logo)
+	}
+}
+
+// A message that cannot be taken apart still has its files in it, so it travels
+// whole rather than as the stored preview alone.
+func TestForwardOfAnUnparseableMessageCarriesItWhole(t *testing.T) {
+	ctx := context.Background()
+	fixture := newMoveTestFixture(t)
+	fixture.service.Blobs = blob.New(t.TempDir())
+	raw := []byte("this is not an RFC 822 message")
+	message := storeRawForMessage(t, ctx, fixture, fixture.service.Blobs, fixture.message, raw)
+	sender := forwardFixtureSender(t, ctx, fixture)
+
+	if err := fixture.service.ForwardMessage(ctx, fixture.userID, message.ID, "books@example.test", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(sender.sent) != 1 || len(sender.sent[0].Attachments) != 1 {
+		t.Fatalf("sent = %+v, want one forward carrying the original", sender.sent)
+	}
+	att := sender.sent[0].Attachments[0]
+	if att.ContentType != "message/rfc822" || string(att.Data) != string(raw) {
+		t.Fatalf("attachment = %+v, want the original message as message/rfc822", att)
+	}
+}
+
+func forwardFixtureSender(t *testing.T, ctx context.Context, fixture moveTestFixture) *forwardTestSender {
+	t.Helper()
+	smtpAccount, err := fixture.store.CreateSMTPAccount(ctx, store.SMTPAccount{
+		UserID: fixture.userID, Label: "Outgoing", Host: "smtp.example.test", Port: 587,
+		Username: "move-hook@example.test", EncryptedPassword: "encrypted-test-value", UseTLS: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.store.CreateMailIdentityForUser(ctx, fixture.userID, store.MailIdentity{
+		Email: "move-hook@example.test", DisplayName: "Move Hook",
+		IMAPAccountID: fixture.account.ID, SMTPAccountID: smtpAccount.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sender := &forwardTestSender{store: fixture.store, userID: fixture.userID, accountID: fixture.account.ID}
+	fixture.service.Sender = sender
+	return sender
+}
