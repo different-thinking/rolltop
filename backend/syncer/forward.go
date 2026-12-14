@@ -19,9 +19,15 @@ import (
 	"rolltop/backend/store"
 )
 
-// ForwardMessage sends a simple inline forward of one stored message through
-// the user's configured SMTP identity. It intentionally does not append to Sent;
-// filter audit rows are the durable record for automatic forwards.
+// maxForwardAttachmentBytes bounds what one automatic forward carries. It is
+// the composer's own limit, so a rule can forward whatever the reader could
+// have forwarded by hand.
+const maxForwardAttachmentBytes int64 = 80 << 20
+
+// ForwardMessage sends an inline forward of one stored message, attachments
+// included, through the user's configured SMTP identity. It intentionally does
+// not append to Sent; filter audit rows are the durable record for automatic
+// forwards.
 func (s *Service) ForwardMessage(ctx context.Context, userID, messageID int64, to string, headers []plugins.MailHeader) error {
 	if s == nil || s.Sender == nil {
 		return errors.New("SMTP sending is not configured")
@@ -57,6 +63,10 @@ func (s *Service) ForwardMessage(ctx context.Context, userID, messageID int64, t
 		bodyText = parsed.Text
 		bodyHTML = parsed.HTML
 	}
+	attachments, err := forwardAttachments(msg, raw, parsed, parseErr)
+	if err != nil {
+		return err
+	}
 	subject := strings.TrimSpace(msg.Subject)
 	if subject == "" {
 		subject = "(no subject)"
@@ -73,6 +83,7 @@ func (s *Service) ForwardMessage(ctx context.Context, userID, messageID int64, t
 		MessageID:    smtpclient.NewMessageID(identity.Email),
 		Date:         time.Now(),
 		ExtraHeaders: mailHeaders(headers),
+		Attachments:  attachments,
 	}
 	envelope := store.MailAccount{
 		UserID:                smtpAccount.UserID,
@@ -104,6 +115,81 @@ func (s *Service) ForwardMessage(ctx context.Context, userID, messageID int64, t
 	}
 	_, err = s.Sender.Send(ctx, envelope, out)
 	return err
+}
+
+// forwardAttachments carries the forwarded message's files along with its body.
+// A forward without them is not the message: the mail a rule forwards to an
+// accounting address is an invoice, and the invoice is the PDF, not the text
+// announcing it. Inline parts keep their Content-ID so the images the forwarded
+// HTML refers to by cid: still resolve.
+//
+// A message that will not parse still has its files somewhere in the raw bytes,
+// so it goes along whole as a message/rfc822 attachment rather than as the
+// stored preview alone. A forward that would exceed the limit fails rather than
+// leaving some of its files behind: a partial forward reads as complete to the
+// person receiving it.
+func forwardAttachments(msg store.MessageRecord, raw []byte, parsed mailparse.ParsedMessage, parseErr error) ([]smtpclient.Attachment, error) {
+	if parseErr != nil {
+		if len(raw) == 0 {
+			return nil, nil
+		}
+		if int64(len(raw)) > maxForwardAttachmentBytes {
+			return nil, errors.New("the forwarded message is too large to send")
+		}
+		return []smtpclient.Attachment{{
+			Filename:    forwardedMessageFilename(msg.Subject),
+			ContentType: "message/rfc822",
+			Data:        raw,
+		}}, nil
+	}
+	var total int64
+	out := make([]smtpclient.Attachment, 0, len(parsed.Files))
+	for _, file := range parsed.Files {
+		total += int64(len(file.Data))
+		if total > maxForwardAttachmentBytes {
+			return nil, errors.New("the forwarded message's attachments are too large to send")
+		}
+		contentType := strings.TrimSpace(file.ContentType)
+		if contentType == "" {
+			contentType = "application/octet-stream"
+		}
+		contentID := strings.TrimSpace(file.ContentID)
+		inline := file.IsInline && contentID != ""
+		filename := strings.TrimSpace(file.Filename)
+		if filename == "" && !inline {
+			filename = "attachment"
+		}
+		out = append(out, smtpclient.Attachment{
+			Filename:    filename,
+			ContentType: contentType,
+			ContentID:   contentID,
+			Inline:      inline,
+			Data:        file.Data,
+		})
+	}
+	return out, nil
+}
+
+// forwardedMessageFilename names the .eml a message travels as when it cannot
+// be taken apart: its subject, reduced to characters every client accepts.
+func forwardedMessageFilename(subject string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(subject) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '-', r == '_':
+			b.WriteRune(r)
+		case r == ' ', r == '\t':
+			b.WriteByte('-')
+		}
+		if b.Len() >= 80 {
+			break
+		}
+	}
+	name := strings.Trim(b.String(), ".- _")
+	if name == "" {
+		name = "forwarded-message"
+	}
+	return name + ".eml"
 }
 
 func (s *Service) forwardIdentity(ctx context.Context, userID, accountID int64) (store.MailIdentity, store.SMTPAccount, error) {
