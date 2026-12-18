@@ -151,15 +151,25 @@ object RolltopPrefs {
 
     /**
      * What this device is told about: mail (new mail and snoozed mail coming
-     * back) and calendar reminders, each switched on its own. Both default on,
-     * which is what the app did before the choice existed. The choice belongs to
-     * the device, not to a server or a user, so changing either keeps it.
+     * back) and calendar reminders, each switched on its own. Mail defaults on,
+     * which is what the app did before the choice existed. Calendar reminders
+     * default on too, except beside the server's installed calendar PWA, which
+     * reminds through the browser: reminding from both would say every
+     * appointment twice, the reason the mail PWA silences this app entirely
+     * (PwaHandoff.isWidgetHost). A choice the reader made always wins. It
+     * belongs to the device, not to a server or a user, so changing either
+     * keeps it.
      */
     internal fun notificationTopics(context: Context): NativeNotificationTopics {
         val preferences = context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+        val calendar = if (preferences.contains(KEY_NOTIFY_CALENDAR)) {
+            preferences.getBoolean(KEY_NOTIFY_CALENDAR, true)
+        } else {
+            !PwaHandoff.calendarAppInstalled(context)
+        }
         return NativeNotificationTopics(
             mail = preferences.getBoolean(KEY_NOTIFY_MAIL, true),
-            calendar = preferences.getBoolean(KEY_NOTIFY_CALENDAR, true)
+            calendar = calendar
         )
     }
 

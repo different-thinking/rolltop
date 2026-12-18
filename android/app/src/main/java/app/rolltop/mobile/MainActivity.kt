@@ -31,6 +31,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -66,6 +67,7 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = true
         }
         NotificationChannels.ensure(this)
+        if (savedInstanceState == null) dismissNotificationNamedBy(intent)
         NewMailPollWorker.schedule(this)
         UpdateCheckWorker.schedule(this)
         // Whether to ask depends on the server (its installed PWA notifies
@@ -91,6 +93,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        dismissNotificationNamedBy(intent)
         setIntent(intent)
         if (webView == null) {
             if (RolltopPrefs.serverUrl(this).isBlank()) showSetup() else showWeb(intent)
@@ -646,6 +649,13 @@ class MainActivity : ComponentActivity() {
                 onBackPressedDispatcher.onBackPressed()
             }
         })
+    }
+
+    private fun dismissNotificationNamedBy(sourceIntent: Intent?) {
+        val tag = sourceIntent?.getStringExtra(NotificationIntentPolicy.EXTRA_DISMISS_TAG)
+        val id = sourceIntent?.getIntExtra(NotificationIntentPolicy.EXTRA_DISMISS_ID, 0) ?: 0
+        if (!NotificationIntentPolicy.dismissible(id, tag)) return
+        NotificationManagerCompat.from(this).cancel(tag, id)
     }
 
     private fun consumeNavigationIntent() {

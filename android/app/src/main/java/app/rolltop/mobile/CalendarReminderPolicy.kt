@@ -113,6 +113,19 @@ internal object CalendarReminderPolicy {
     fun remindLaterPath(reminder: CalendarReminder, zone: ZoneId): String =
         "${dayPath(reminder, zone)}?remind=${reminder.eventId}"
 
+    /**
+     * Whether a reminder read now still says something. A phone that was off
+     * or offline reads every reminder that came due meanwhile in one poll, and
+     * one for an event that is already over would only be noise; the feed's
+     * cursor moves past it either way. An event without a readable time is
+     * shown, since nothing says it is over.
+     */
+    fun stillWorthShowing(reminder: CalendarReminder, now: Instant): Boolean {
+        val start = reminder.startAt ?: return true
+        val end = reminder.endAt?.takeIf { it.isAfter(start) } ?: start
+        return end.isAfter(now)
+    }
+
     /** One notification per event: a second reminder of the same event replaces the first. */
     fun notificationTag(eventId: Long): String = "rolltop-calendar-reminder-$eventId"
 

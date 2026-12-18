@@ -18,6 +18,7 @@ import androidx.work.WorkerParameters
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -25,7 +26,10 @@ import java.util.concurrent.TimeUnit
 internal data class NewMailPollResult(
     val userId: Long = 0,
     val authenticated: Boolean = false,
-    val shouldRetry: Boolean = false
+    val shouldRetry: Boolean = false,
+    // A feed worth reading again later that a push registration need not wait
+    // for: the calendar feed takes its own baseline on its first good read.
+    val retryLater: Boolean = false
 )
 
 class NewMailPollWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
@@ -33,7 +37,8 @@ class NewMailPollWorker(context: Context, params: WorkerParameters) : Worker(con
         val result = synchronized(POLL_LOCK) {
             pollNotifications(applicationContext)
         }
-        return if (result.shouldRetry && runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else Result.success()
+        val retry = result.shouldRetry || result.retryLater
+        return if (retry && runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else Result.success()
     }
 
     companion object {
@@ -101,10 +106,15 @@ class NewMailPollWorker(context: Context, params: WorkerParameters) : Worker(con
             val mail = NewMailPoller.poll(context, announce = topics.mail)
             val reminders = SnoozeReminderPoller.poll(context, announce = topics.mail)
             val calendar = CalendarReminderPoller.poll(context, announce = topics.calendar)
+            // A calendar feed that fails does not hold up the push
+            // registration (prepareForPushRegistration): mail would stop
+            // arriving over one broken feed, and a calendar cursor that is
+            // still missing takes its baseline on the next good read anyway.
             return NewMailPollResult(
                 userId = listOf(mail, reminders, calendar).map { it.userId }.firstOrNull { it > 0 } ?: 0,
                 authenticated = mail.authenticated || reminders.authenticated || calendar.authenticated,
-                shouldRetry = mail.shouldRetry || reminders.shouldRetry || calendar.shouldRetry
+                shouldRetry = mail.shouldRetry || reminders.shouldRetry,
+                retryLater = calendar.shouldRetry
             )
         }
 
@@ -317,10 +327,15 @@ internal object CalendarReminderPoller {
             return NewMailPollResult(shouldRetry = true)
         }
         if (reminders.isNotEmpty()) {
-            // The feed is oldest first; the last reminder of an event is the one to show.
+            // The feed is oldest first; the last reminder of an event is the one
+            // to show. A phone that was off or offline reads a backlog at once,
+            // and a reminder of an event that is already over is not one.
             val zone = ZoneId.systemDefault()
             val locale = Locale.getDefault()
-            reminders.associateBy { it.eventId }.values.forEach { show(context, userId, it, zone, locale) }
+            val now = Instant.now()
+            reminders.associateBy { it.eventId }.values
+                .filter { CalendarReminderPolicy.stillWorthShowing(it, now) }
+                .forEach { show(context, userId, it, zone, locale) }
         }
         return NewMailPollResult(userId, authenticated = true)
     }
@@ -346,10 +361,14 @@ internal object CalendarReminderPoller {
             notificationActivityIntent(context, CalendarReminderPolicy.dayPath(reminder, zone), userId),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        // An action, unlike a tap on the notification, does not take the
+        // notification down; the activity does, from these extras.
         val laterIntent = PendingIntent.getActivity(
             context,
             requestCode("later", reminder.eventId),
-            notificationActivityIntent(context, CalendarReminderPolicy.remindLaterPath(reminder, zone), userId),
+            notificationActivityIntent(context, CalendarReminderPolicy.remindLaterPath(reminder, zone), userId)
+                .putExtra(NotificationIntentPolicy.EXTRA_DISMISS_TAG, tag)
+                .putExtra(NotificationIntentPolicy.EXTRA_DISMISS_ID, NotificationIntentPolicy.CALENDAR_REMINDER_NOTIFICATION_ID),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val body = CalendarReminderPolicy.body(reminder, zone, locale)

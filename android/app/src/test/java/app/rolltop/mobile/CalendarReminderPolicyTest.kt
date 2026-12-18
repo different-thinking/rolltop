@@ -3,7 +3,9 @@ package app.rolltop.mobile
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
 import java.time.ZoneId
@@ -106,6 +108,32 @@ class CalendarReminderPolicyTest {
         val allDay = reminder(startAt = "2026-12-18T00:00:00Z", endAt = "2026-12-19T00:00:00Z", allDay = true)
         assertEquals("/calendar/2026-12-18", CalendarReminderPolicy.dayPath(allDay, newYork))
         assertEquals("/calendar/2026-12-18?remind=42", CalendarReminderPolicy.remindLaterPath(allDay, newYork))
+    }
+
+    @Test
+    fun aReminderOfAnEventAlreadyOverIsNotShown() {
+        val event = reminder(startAt = "2026-12-18T09:00:00Z", endAt = "2026-12-18T10:00:00Z")
+        assertTrue(CalendarReminderPolicy.stillWorthShowing(event, Instant.parse("2026-12-18T08:45:00Z")))
+        // Running late into the event still reminds; the reader may be late too.
+        assertTrue(CalendarReminderPolicy.stillWorthShowing(event, Instant.parse("2026-12-18T09:30:00Z")))
+        assertFalse(CalendarReminderPolicy.stillWorthShowing(event, Instant.parse("2026-12-18T10:00:00Z")))
+        // No end: the start is the end.
+        val instant = reminder(startAt = "2026-12-18T09:00:00Z", endAt = "2026-12-18T09:00:00Z")
+        assertFalse(CalendarReminderPolicy.stillWorthShowing(instant, Instant.parse("2026-12-18T09:01:00Z")))
+        // An all-day event lasts until its end at midnight UTC.
+        val allDay = reminder(startAt = "2026-12-18T00:00:00Z", endAt = "2026-12-19T00:00:00Z", allDay = true)
+        assertTrue(CalendarReminderPolicy.stillWorthShowing(allDay, Instant.parse("2026-12-18T20:00:00Z")))
+        // Nothing says an event without a time is over.
+        assertTrue(CalendarReminderPolicy.stillWorthShowing(event.copy(startAt = null), Instant.parse("2027-01-01T00:00:00Z")))
+    }
+
+    @Test
+    fun onlyACalendarReminderIsDismissedFromAnIntent() {
+        val id = NotificationIntentPolicy.CALENDAR_REMINDER_NOTIFICATION_ID
+        assertTrue(NotificationIntentPolicy.dismissible(id, CalendarReminderPolicy.notificationTag(42)))
+        assertFalse(NotificationIntentPolicy.dismissible(id, null))
+        assertFalse(NotificationIntentPolicy.dismissible(NotificationIntentPolicy.NEW_MAIL_NOTIFICATION_ID, "rolltop-calendar-reminder-42"))
+        assertFalse(NotificationIntentPolicy.dismissible(id, "something-else"))
     }
 
     @Test
