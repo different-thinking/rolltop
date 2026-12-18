@@ -48,6 +48,7 @@ class CalendarReminderPolicyTest {
                         .put("end_at", "2026-12-18T11:00:00+01:00")
                         .put("all_day", false)
                         .put("minutes_before", 30)
+                        .put("due_at", "2026-12-18T10:00:00+01:00")
                 )
                 .put(JSONObject().put("id", 0).put("event_id", 9))
                 .put(JSONObject().put("id", 4).put("event_id", 0))
@@ -57,6 +58,7 @@ class CalendarReminderPolicyTest {
         assertEquals(9L, parsed[0].eventId)
         assertEquals(Instant.parse("2026-12-18T09:30:00Z"), parsed[0].startAt)
         assertEquals(30, parsed[0].minutesBefore)
+        assertEquals(Instant.parse("2026-12-18T09:00:00Z"), parsed[0].dueAt)
     }
 
     @Test
@@ -125,6 +127,13 @@ class CalendarReminderPolicyTest {
         assertTrue(CalendarReminderPolicy.stillWorthShowing(allDay, Instant.parse("2026-12-18T20:00:00Z")))
         // Nothing says an event without a time is over.
         assertTrue(CalendarReminderPolicy.stillWorthShowing(event.copy(startAt = null), Instant.parse("2027-01-01T00:00:00Z")))
+        // The provider's reminder came due before the end: read afterwards, it is noise.
+        val provider = event.copy(dueAt = Instant.parse("2026-12-18T08:45:00Z"))
+        assertFalse(CalendarReminderPolicy.stillWorthShowing(provider, Instant.parse("2026-12-18T12:00:00Z")))
+        // "Remind me later" set for after the end was asked for by name and is shown, however late.
+        val putOff = event.copy(minutesBefore = -90, dueAt = Instant.parse("2026-12-18T10:30:00Z"))
+        assertTrue(CalendarReminderPolicy.stillWorthShowing(putOff, Instant.parse("2026-12-18T10:30:00Z")))
+        assertTrue(CalendarReminderPolicy.stillWorthShowing(putOff, Instant.parse("2026-12-19T07:00:00Z")))
     }
 
     @Test

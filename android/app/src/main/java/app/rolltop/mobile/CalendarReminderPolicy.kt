@@ -19,7 +19,9 @@ internal data class CalendarReminder(
     val startAt: Instant?,
     val endAt: Instant?,
     val allDay: Boolean,
-    val minutesBefore: Int
+    val minutesBefore: Int,
+    /** When the reminder came due: the provider's minute, or the time a "Remind me later" was set for. */
+    val dueAt: Instant? = null
 )
 
 /**
@@ -50,7 +52,8 @@ internal object CalendarReminderPolicy {
                     startAt = instant(item.optString("start_at")),
                     endAt = instant(item.optString("end_at")),
                     allDay = item.optBoolean("all_day", false),
-                    minutesBefore = item.optInt("minutes_before", 0)
+                    minutesBefore = item.optInt("minutes_before", 0),
+                    dueAt = instant(item.optString("due_at"))
                 )
             )
         }
@@ -118,12 +121,16 @@ internal object CalendarReminderPolicy {
      * or offline reads every reminder that came due meanwhile in one poll, and
      * one for an event that is already over would only be noise; the feed's
      * cursor moves past it either way. An event without a readable time is
-     * shown, since nothing says it is over.
+     * shown, since nothing says it is over. A reminder that came due only
+     * after its event ended is shown however late it is read: only a "Remind
+     * me later" can come due then, and the reader chose that time by name.
      */
     fun stillWorthShowing(reminder: CalendarReminder, now: Instant): Boolean {
         val start = reminder.startAt ?: return true
         val end = reminder.endAt?.takeIf { it.isAfter(start) } ?: start
-        return end.isAfter(now)
+        if (end.isAfter(now)) return true
+        val due = reminder.dueAt ?: return false
+        return !due.isBefore(end)
     }
 
     /** One notification per event: a second reminder of the same event replaces the first. */
