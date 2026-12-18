@@ -843,8 +843,17 @@ function Topbar({
   }
 
   // The menu stays open: choosing one switch is often followed by the other.
+  // Both switches wait while a change is in flight, because the next click
+  // reads the topics from props that the change has not updated yet.
+  const [notificationTopicBusy, setNotificationTopicBusy] = useState(false);
   async function menuToggleNotificationTopic(topic: NotificationTopic) {
-    await setNotificationTopic(topic, !notificationTopics[topic]);
+    if (notificationTopicBusy) return;
+    setNotificationTopicBusy(true);
+    try {
+      await setNotificationTopic(topic, !notificationTopics[topic]);
+    } finally {
+      setNotificationTopicBusy(false);
+    }
   }
 
   async function menuInstall() {
@@ -963,12 +972,14 @@ function Topbar({
                   on={notificationTopics.mail}
                   title="Mail notifications"
                   detail="New mail and snoozed mail coming back"
+                  busy={notificationTopicBusy}
                   onToggle={() => void menuToggleNotificationTopic("mail")}
                 />
                 <NotificationTopicSwitch
                   on={notificationTopics.calendar}
                   title="Calendar reminders"
                   detail="The reminders set on your events"
+                  busy={notificationTopicBusy}
                   onToggle={() => void menuToggleNotificationTopic("calendar")}
                 />
               </>
@@ -1764,13 +1775,15 @@ export function SyncRunMini({ run, mailbox }: { run: SyncRun; mailbox?: Mailbox 
 
 /** NotificationTopicSwitch is one of the account menu's notification
  * switches; each is chosen per browser and independently of the other. */
-function NotificationTopicSwitch({ on, title, detail, onToggle }: { on: boolean; title: string; detail: string; onToggle: () => void }) {
+function NotificationTopicSwitch({ on, title, detail, busy, onToggle }: { on: boolean; title: string; detail: string; busy: boolean; onToggle: () => void }) {
   return (
     <button
       className={on ? "account-menu-row account-menu-notifications active" : "account-menu-row account-menu-notifications"}
       type="button"
       role="switch"
       aria-checked={on}
+      aria-busy={busy}
+      disabled={busy}
       onClick={onToggle}
     >
       <Icon name="notifications" weight={on ? "bold" : "regular"} />

@@ -673,7 +673,13 @@ export default function App() {
   // about nothing keeps no push subscription; the first topic switched on asks
   // for permission and subscribes, and every change after it saves the
   // endpoint again with the new topics.
-  const setNotificationTopic = useCallback(async (topic: NotificationTopic, on: boolean) => {
+  const commitNotificationTopics = useCallback((topics: NotificationTopics) => {
+    storeNotificationTopics(topics);
+    notificationTopicsRef.current = topics;
+    setNotificationTopics(topics);
+  }, []);
+
+  const applyNotificationTopic = useCallback(async (topic: NotificationTopic, on: boolean) => {
     if (!("Notification" in window)) {
       addToast("This browser does not support notifications.", "error");
       return;
@@ -683,16 +689,14 @@ export default function App() {
     const label = topic === "mail" ? "Mail notifications" : "Calendar reminders";
     if (!anyNotificationTopic(next)) {
       if (bootstrap?.csrf && webPushSupported()) await unsubscribeWebPush(bootstrap.csrf);
-      storeNotificationTopics(next);
-      setNotificationTopics(next);
+      commitNotificationTopics(next);
       addToast("Notifications paused for this browser.");
       return;
     }
     if (!anyNotificationTopic(current)) {
       const result = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
       if (result !== "granted") {
-        storeNotificationTopics(noNotificationTopics);
-        setNotificationTopics(noNotificationTopics);
+        commitNotificationTopics(noNotificationTopics);
         addToast("Notifications were not enabled.", "error");
         return;
       }
@@ -707,32 +711,52 @@ export default function App() {
       } catch (err) {
         // A browser that was notified keeps what it had; one that was not
         // stays off. Either way the server holds what this browser shows.
-        if (!anyNotificationTopic(current)) {
-          storeNotificationTopics(noNotificationTopics);
-          setNotificationTopics(noNotificationTopics);
-        }
+        if (!anyNotificationTopic(current)) commitNotificationTopics(noNotificationTopics);
         addToast(messageFromError(err), "error");
         return;
       }
     }
-    storeNotificationTopics(next);
-    setNotificationTopics(next);
+    commitNotificationTopics(next);
     addToast(`${label} ${on ? "on" : "off"} for this browser.`);
-  }, [addToast, bootstrap?.csrf, bootstrap?.user]);
+  }, [addToast, bootstrap?.csrf, bootstrap?.user, commitNotificationTopics]);
+
+  // Topic changes run one after another: each starts from what the one before
+  // it committed. Run side by side, two quick clicks both started from the
+  // same topics and the slower save won with a choice nobody made.
+  const notificationTopicQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const setNotificationTopic = useCallback((topic: NotificationTopic, on: boolean) => {
+    const run = notificationTopicQueueRef.current.then(() => applyNotificationTopic(topic, on));
+    notificationTopicQueueRef.current = run.catch(() => undefined);
+    return run;
+  }, [applyNotificationTopic]);
+
+  // Every tab and installed app of this browser shares one push endpoint and
+  // one stored choice. A tab that kept its own copy would post it back on its
+  // next resubscribe, or start its next switch from it, and undo a change made
+  // in another window -- so each follows the stored choice as it changes.
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== notificationTopicsKey) return;
+      const topics = initialNotificationTopics();
+      notificationTopicsRef.current = topics;
+      setNotificationTopics(topics);
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
 
   useEffect(() => {
     if (!notificationsEnabled || !bootstrap?.user || !bootstrap.csrf || !webPushSupported()) return;
     let cancelled = false;
     void subscribeWebPush(bootstrap.csrf, bootstrap.user.id, notificationTopicsRef.current).catch((err) => {
       if (cancelled) return;
-      storeNotificationTopics(noNotificationTopics);
-      setNotificationTopics(noNotificationTopics);
+      commitNotificationTopics(noNotificationTopics);
       addToast(messageFromError(err), "error");
     });
     return () => {
       cancelled = true;
     };
-  }, [addToast, bootstrap?.csrf, bootstrap?.user, notificationsEnabled]);
+  }, [addToast, bootstrap?.csrf, bootstrap?.user, commitNotificationTopics, notificationsEnabled]);
 
   useEffect(() => {
     if (!bootstrap?.user || !androidNativeAvailable()) return;
