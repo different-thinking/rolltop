@@ -349,8 +349,16 @@ site and in review.
   fires however late it is because the reader asked for it by name, and is
   dropped unfired when its event is gone. The calendar asks once per user and
   browser whether this device should remind (`reminderPromptKey`); the answer
-  goes to the same switch the account menu owns, and a browser that refused
-  notifications is not asked.
+  goes to the account menu's calendar reminders switch and never to the mail
+  one, and a browser that refused notifications is not asked. Mail and
+  calendar reminders are two switches per browser (`lib/notificationTopics.ts`),
+  and the server holds the same choice on the endpoint
+  (`web_push_subscriptions.notify_mail`/`notify_calendar`): every delivery path
+  skips an endpoint for a topic it is off for without moving its cursor, so
+  switching a topic back on lifts that cursor to the high-water mark in the
+  same statement (`SaveWebPushSubscriptionWithTopics`) rather than replaying
+  what arrived while it was off. A save that names no topics -- the Android
+  app re-registering -- keeps the endpoint's choice.
 - Anything in the frontend waiting on work the server will announce waits on the
   announcement, not on a timer: `waitForChromeEvent` (`chromeEvents.ts`) is that
   wait, and the interval passed to it is the fallback for the announcement that

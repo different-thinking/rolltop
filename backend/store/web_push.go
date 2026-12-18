@@ -45,8 +45,24 @@ var nonPublicWebPushPrefixes = []netip.Prefix{
 // second with 500, so the two must stay distinguishable.
 var ErrInvalidWebPushSubscription = errors.New("invalid web push subscription")
 
-// SaveWebPushSubscription upserts one Push API endpoint for the signed-in user.
+// SaveWebPushSubscription upserts one Push API endpoint for the signed-in user,
+// leaving what an existing endpoint is told about as it is.
 func (s *Store) SaveWebPushSubscription(ctx context.Context, userID int64, sub WebPushSubscription) (WebPushSubscription, error) {
+	return s.SaveWebPushSubscriptionWithTopics(ctx, userID, sub, nil)
+}
+
+// SaveWebPushSubscriptionWithTopics upserts one endpoint and, when topics is
+// given, what it is told about. A nil topics is a client that does not choose
+// -- the Android app re-registering, an older page -- and leaves an existing
+// endpoint's choice alone; a new one is told about everything.
+//
+// A topic switched back on starts from that topic's high-water mark, exactly
+// as a new endpoint does: the delivery paths skip an endpoint for a topic it is
+// off for without moving its cursor, so the cursor still stands where the topic
+// was switched off and would otherwise replay everything since in one burst.
+// It is one statement so that no push can land between the endpoint being
+// stored and its topics being set.
+func (s *Store) SaveWebPushSubscriptionWithTopics(ctx context.Context, userID int64, sub WebPushSubscription, topics *WebPushTopics) (WebPushSubscription, error) {
 	endpoint := strings.TrimSpace(sub.Endpoint)
 	p256dh := strings.TrimSpace(sub.P256DH)
 	auth := strings.TrimSpace(sub.Auth)
@@ -61,21 +77,44 @@ func (s *Store) SaveWebPushSubscription(ctx context.Context, userID int64, sub W
 	}
 	userAgent := trimLimit(strings.TrimSpace(sub.UserAgent), 500)
 	ts := nowUnix()
+	chosen := topics != nil
+	want := AllWebPushTopics
+	if chosen {
+		want = *topics
+	}
+	// A cursor is lifted to the high-water mark only where its topic goes
+	// from off to on, and never lowered.
+	reopen := func(column, topic string) string {
+		return column + ` = CASE WHEN ? <> 0 AND web_push_subscriptions.` + topic + ` = 0 AND excluded.` + topic + ` <> 0
+				THEN GREATEST(web_push_subscriptions.` + column + `, excluded.` + column + `)
+				ELSE web_push_subscriptions.` + column + ` END`
+	}
 	_, err := s.mustDataDB(ctx, userID).ExecContext(ctx, `INSERT INTO web_push_subscriptions
 			(user_id, endpoint, p256dh, auth, user_agent, created_at, updated_at, last_seen_at,
-			 last_new_mail_event_id, last_snooze_reminder_event_id, last_calendar_reminder_event_id, last_trip_notice_id)
+			 last_new_mail_event_id, last_snooze_reminder_event_id, last_calendar_reminder_event_id, last_trip_notice_id,
+			 notify_mail, notify_calendar)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?,
 			(SELECT COALESCE(MAX(id), 0) FROM new_mail_events WHERE user_id = ?),
 			(SELECT COALESCE(MAX(id), 0) FROM snooze_reminder_events WHERE user_id = ?),
 			(SELECT COALESCE(MAX(id), 0) FROM calendar_reminder_events WHERE user_id = ?),
-			(SELECT COALESCE(MAX(id), 0) FROM trips WHERE user_id = ?))
+			(SELECT COALESCE(MAX(id), 0) FROM trips WHERE user_id = ?),
+			?, ?)
 		ON CONFLICT(user_id, endpoint) DO UPDATE SET
 			p256dh = excluded.p256dh,
 			auth = excluded.auth,
 			user_agent = excluded.user_agent,
 			updated_at = excluded.updated_at,
-			last_seen_at = excluded.last_seen_at`,
-		userID, endpoint, p256dh, auth, userAgent, ts, ts, ts, userID, userID, userID, userID)
+			last_seen_at = excluded.last_seen_at,
+			`+reopen("last_new_mail_event_id", "notify_mail")+`,
+			`+reopen("last_snooze_reminder_event_id", "notify_mail")+`,
+			`+reopen("last_trip_notice_id", "notify_mail")+`,
+			`+reopen("last_calendar_reminder_event_id", "notify_calendar")+`,
+			notify_mail = CASE WHEN ? <> 0 THEN excluded.notify_mail ELSE web_push_subscriptions.notify_mail END,
+			notify_calendar = CASE WHEN ? <> 0 THEN excluded.notify_calendar ELSE web_push_subscriptions.notify_calendar END`,
+		userID, endpoint, p256dh, auth, userAgent, ts, ts, ts, userID, userID, userID, userID,
+		boolInt(want.Mail), boolInt(want.Calendar),
+		boolInt(chosen), boolInt(chosen), boolInt(chosen), boolInt(chosen),
+		boolInt(chosen), boolInt(chosen))
 	if err != nil {
 		return WebPushSubscription{}, err
 	}
@@ -85,7 +124,7 @@ func (s *Store) SaveWebPushSubscription(ctx context.Context, userID int64, sub W
 func (s *Store) getWebPushSubscription(ctx context.Context, userID int64, endpoint string) (WebPushSubscription, error) {
 	return scanWebPushSubscription(s.mustDataDB(ctx, userID).QueryRowContext(ctx, `SELECT id, user_id, endpoint, p256dh, auth, user_agent,
 		last_new_mail_event_id, last_snooze_reminder_event_id, last_calendar_reminder_event_id, last_trip_notice_id,
-		created_at, updated_at, last_seen_at
+		notify_mail, notify_calendar, created_at, updated_at, last_seen_at
 		FROM web_push_subscriptions WHERE user_id = ? AND endpoint = ?`, userID, endpoint))
 }
 
@@ -93,7 +132,7 @@ func (s *Store) getWebPushSubscription(ctx context.Context, userID int64, endpoi
 func (s *Store) ListWebPushSubscriptions(ctx context.Context, userID int64) ([]WebPushSubscription, error) {
 	rows, err := s.mustDataDB(ctx, userID).QueryContext(ctx, `SELECT id, user_id, endpoint, p256dh, auth, user_agent,
 		last_new_mail_event_id, last_snooze_reminder_event_id, last_calendar_reminder_event_id, last_trip_notice_id,
-		created_at, updated_at, last_seen_at
+		notify_mail, notify_calendar, created_at, updated_at, last_seen_at
 		FROM web_push_subscriptions WHERE user_id = ? ORDER BY updated_at DESC, id DESC`, userID)
 	if err != nil {
 		return nil, err
@@ -215,10 +254,11 @@ func (s *Store) DeleteWebPushSubscriptionIfCurrent(ctx context.Context, userID i
 
 func scanWebPushSubscription(row scanDest) (WebPushSubscription, error) {
 	var sub WebPushSubscription
-	var created, updated, lastSeen int64
+	var created, updated, lastSeen, notifyMail, notifyCalendar int64
 	err := row.Scan(&sub.ID, &sub.UserID, &sub.Endpoint, &sub.P256DH, &sub.Auth, &sub.UserAgent,
 		&sub.LastNewMailEventID, &sub.LastSnoozeReminderEventID, &sub.LastCalendarReminderEventID, &sub.LastTripNoticeID,
-		&created, &updated, &lastSeen)
+		&notifyMail, &notifyCalendar, &created, &updated, &lastSeen)
+	sub.Topics = WebPushTopics{Mail: notifyMail != 0, Calendar: notifyCalendar != 0}
 	sub.CreatedAt = unixTime(created)
 	sub.UpdatedAt = unixTime(updated)
 	sub.LastSeenAt = unixTime(lastSeen)

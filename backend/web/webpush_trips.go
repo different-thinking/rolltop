@@ -131,6 +131,11 @@ func (s *Server) notifyTripWebPush(ctx context.Context, userID int64) bool {
 		if ctx.Err() != nil {
 			return true
 		}
+		if !sub.Topics.Mail {
+			// This endpoint asked not to hear about a ticket found in mail. Its cursor stays
+			// put; switching the topic back on lifts it to the high-water mark.
+			continue
+		}
 		notices, _, err := s.store.TripNoticesAfter(ctx, userID, sub.LastTripNoticeID)
 		if err != nil {
 			if ctx.Err() == nil {

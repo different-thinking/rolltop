@@ -27,6 +27,15 @@ import { appViews, emptyRuntimePlugins, loadRuntimePlugins, type RuntimePlugins 
 import { emptySecurityUnlockState, securityUnlockPlugin } from "./plugins/securityUnlock";
 import { useCalendarOutboxFlush } from "./features/calendar/useCalendarOutboxFlush";
 import { reminderBody } from "./lib/calendarReminders";
+import {
+  anyNotificationTopic,
+  noNotificationTopics,
+  parseNotificationTopics,
+  serializeNotificationTopics,
+  withNotificationTopic,
+  type NotificationTopic,
+  type NotificationTopics
+} from "./lib/notificationTopics";
 import { defaultSwipePreferences } from "./lib/swipeActions";
 
 
@@ -49,6 +58,7 @@ function truncateNotificationText(value: string, max: number) {
 
 const allMailWakePrefetchAfterMS = 3 * 60 * 1000;
 const notificationPreferenceKey = "rolltop.notifications.enabled";
+const notificationTopicsKey = "rolltop.notifications.topics";
 const pushSubscriptionOwnerKey = "rolltop.push.owner-user-id";
 const pluginThemeLinkID = "rolltop-plugin-theme-css";
 const notificationIconURL = appIconURL("mail");
@@ -119,25 +129,28 @@ function requestSecurityUnlockFromWorker(userID: number) {
   postServiceWorkerMessage({ type: "rolltop:security-unlock-get", userID });
 }
 
-function notificationPreference() {
+function storedNotificationTopics(): NotificationTopics {
   try {
-    return window.localStorage.getItem(notificationPreferenceKey) || "";
+    return parseNotificationTopics(window.localStorage.getItem(notificationTopicsKey), window.localStorage.getItem(notificationPreferenceKey));
   } catch {
-    return "";
+    return parseNotificationTopics(null, null);
   }
 }
 
-function setNotificationPreference(value: "on" | "off") {
+// The single switch's key is kept in step so a page from before the choice
+// existed still reads "off" for a browser told about nothing.
+function storeNotificationTopics(topics: NotificationTopics) {
   try {
-    window.localStorage.setItem(notificationPreferenceKey, value);
+    window.localStorage.setItem(notificationTopicsKey, serializeNotificationTopics(topics));
+    window.localStorage.setItem(notificationPreferenceKey, anyNotificationTopic(topics) ? "on" : "off");
   } catch {
     // Ignore unavailable browser storage; in-memory state still controls this tab.
   }
 }
 
-function initialNotificationsEnabled() {
-  if (!("Notification" in window) || Notification.permission !== "granted") return false;
-  return notificationPreference() !== "off";
+function initialNotificationTopics(): NotificationTopics {
+  if (!("Notification" in window) || Notification.permission !== "granted") return noNotificationTopics;
+  return storedNotificationTopics();
 }
 
 function webPushSupported() {
@@ -180,7 +193,7 @@ async function pushServiceWorkerRegistration() {
   return navigator.serviceWorker.ready;
 }
 
-async function subscribeWebPush(csrf: string, userID: number) {
+async function subscribeWebPush(csrf: string, userID: number, topics: NotificationTopics) {
   const [{ public_key: publicKey }, registration] = await Promise.all([
     api.pushVAPIDPublicKey(),
     pushServiceWorkerRegistration()
@@ -197,7 +210,9 @@ async function subscribeWebPush(csrf: string, userID: number) {
       applicationServerKey: urlBase64ToUint8Array(publicKey)
     });
   }
-  await api.savePushSubscription(csrf, subscription.toJSON());
+  // The topics travel with every save: the server decides from them what a
+  // push to this endpoint may carry.
+  await api.savePushSubscription(csrf, { ...subscription.toJSON(), topics });
   setPushSubscriptionOwner(userID);
 }
 
@@ -235,7 +250,13 @@ export default function App() {
   const lastNotify = useRef<{ id: number; stored: number } | null>(null);
   const lastMouseActivityAt = useRef(Date.now());
   const lastAllMailWakePrefetchAt = useRef(0);
-  const [notificationsEnabled, setNotificationsEnabled] = useState(initialNotificationsEnabled);
+  const [notificationTopics, setNotificationTopics] = useState(initialNotificationTopics);
+  const notificationsEnabled = anyNotificationTopic(notificationTopics);
+  // The resubscribe on load reads the topics through a ref, so a switch that
+  // leaves the browser notified of something does not run it a second time
+  // beside the save the switch already made.
+  const notificationTopicsRef = useRef(notificationTopics);
+  notificationTopicsRef.current = notificationTopics;
   const [securityUnlock, setSecurityUnlock] = useState<SecurityUnlockState>({ unlockedUntil: 0, keys: [] });
   const [securityUnlockOpen, setSecurityUnlockOpen] = useState(false);
   const [securityUnlockIdentityID, setSecurityUnlockIdentityID] = useState<number | null>(null);
@@ -648,53 +669,64 @@ export default function App() {
     };
   }, [bootstrap?.user?.id]);
 
-  const toggleNotifications = useCallback(async () => {
+  // setNotificationTopic is the one way either switch changes. A browser told
+  // about nothing keeps no push subscription; the first topic switched on asks
+  // for permission and subscribes, and every change after it saves the
+  // endpoint again with the new topics.
+  const setNotificationTopic = useCallback(async (topic: NotificationTopic, on: boolean) => {
     if (!("Notification" in window)) {
       addToast("This browser does not support notifications.", "error");
       return;
     }
-    if (notificationsEnabled) {
+    const current = notificationTopicsRef.current;
+    const next = withNotificationTopic(current, topic, on);
+    const label = topic === "mail" ? "Mail notifications" : "Calendar reminders";
+    if (!anyNotificationTopic(next)) {
       if (bootstrap?.csrf && webPushSupported()) await unsubscribeWebPush(bootstrap.csrf);
-      setNotificationPreference("off");
-      setNotificationsEnabled(false);
-      addToast("Notifications paused.");
+      storeNotificationTopics(next);
+      setNotificationTopics(next);
+      addToast("Notifications paused for this browser.");
       return;
     }
-    const result = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
-    if (result === "granted") {
-      if (webPushSupported()) {
-        if (!bootstrap?.csrf || !bootstrap.user) {
-          addToast("Sign in before enabling notifications.", "error");
-          return;
-        }
-        try {
-          await subscribeWebPush(bootstrap.csrf, bootstrap.user.id);
-        } catch (err) {
-          setNotificationPreference("off");
-          setNotificationsEnabled(false);
-          addToast(messageFromError(err), "error");
-          return;
-        }
+    if (!anyNotificationTopic(current)) {
+      const result = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
+      if (result !== "granted") {
+        storeNotificationTopics(noNotificationTopics);
+        setNotificationTopics(noNotificationTopics);
+        addToast("Notifications were not enabled.", "error");
+        return;
       }
-      setNotificationPreference("on");
-      setNotificationsEnabled(true);
-      addToast(webPushSupported()
-        ? "Push notifications enabled for new mail and calendar reminders."
-        : "Notifications for new mail and calendar reminders enabled for this tab.");
-      return;
     }
-    setNotificationPreference("off");
-    setNotificationsEnabled(false);
-    addToast("Notifications were not enabled.", "error");
-  }, [addToast, bootstrap?.csrf, notificationsEnabled]);
+    if (webPushSupported()) {
+      if (!bootstrap?.csrf || !bootstrap.user) {
+        addToast("Sign in before enabling notifications.", "error");
+        return;
+      }
+      try {
+        await subscribeWebPush(bootstrap.csrf, bootstrap.user.id, next);
+      } catch (err) {
+        // A browser that was notified keeps what it had; one that was not
+        // stays off. Either way the server holds what this browser shows.
+        if (!anyNotificationTopic(current)) {
+          storeNotificationTopics(noNotificationTopics);
+          setNotificationTopics(noNotificationTopics);
+        }
+        addToast(messageFromError(err), "error");
+        return;
+      }
+    }
+    storeNotificationTopics(next);
+    setNotificationTopics(next);
+    addToast(`${label} ${on ? "on" : "off"} for this browser.`);
+  }, [addToast, bootstrap?.csrf, bootstrap?.user]);
 
   useEffect(() => {
     if (!notificationsEnabled || !bootstrap?.user || !bootstrap.csrf || !webPushSupported()) return;
     let cancelled = false;
-    void subscribeWebPush(bootstrap.csrf, bootstrap.user.id).catch((err) => {
+    void subscribeWebPush(bootstrap.csrf, bootstrap.user.id, notificationTopicsRef.current).catch((err) => {
       if (cancelled) return;
-      setNotificationPreference("off");
-      setNotificationsEnabled(false);
+      storeNotificationTopics(noNotificationTopics);
+      setNotificationTopics(noNotificationTopics);
       addToast(messageFromError(err), "error");
     });
     return () => {
@@ -710,7 +742,7 @@ export default function App() {
   }, [bootstrap?.user?.id]);
 
   const notifyNewMail = useCallback((count: number, run: SyncRun | null) => {
-    if (!notificationsEnabled || !("Notification" in window) || Notification.permission !== "granted" || count <= 0) return;
+    if (!notificationTopics.mail || !("Notification" in window) || Notification.permission !== "granted" || count <= 0) return;
     if (webPushSupported()) return;
     const messageID = run?.latest_new_message_id || 0;
     const single = count === 1 && messageID > 0;
@@ -738,7 +770,7 @@ export default function App() {
     };
     if (single) api.prewarmMessage(messageID);
     else if (bootstrap?.user) api.prefetchMail(bootstrap.user.id, null, 1, loadMailSortOrder(bootstrap.user.id));
-  }, [bootstrap?.user, navigate, notificationsEnabled]);
+  }, [bootstrap?.user, navigate, notificationTopics.mail]);
 
   // The event-stream effect reads notifyNewMail through a ref so a new callback
   // identity (it changes whenever notification settings or the bootstrap object
@@ -757,7 +789,7 @@ export default function App() {
   const calendarReminderCursorRef = useRef<number | null>(null);
   const calendarReminderBusyRef = useRef(false);
   const notifyCalendarReminders = useCallback(async () => {
-    if (!bootstrap?.user || !notificationsEnabled || !("Notification" in window) || Notification.permission !== "granted") return;
+    if (!bootstrap?.user || !notificationTopics.calendar || !("Notification" in window) || Notification.permission !== "granted") return;
     if (webPushSupported() || calendarReminderBusyRef.current) return;
     calendarReminderBusyRef.current = true;
     try {
@@ -787,7 +819,7 @@ export default function App() {
     } finally {
       calendarReminderBusyRef.current = false;
     }
-  }, [bootstrap?.user, navigate, notificationsEnabled]);
+  }, [bootstrap?.user, navigate, notificationTopics.calendar]);
   const notifyCalendarRemindersRef = useRef(notifyCalendarReminders);
   useEffect(() => {
     notifyCalendarRemindersRef.current = notifyCalendarReminders;
@@ -796,7 +828,7 @@ export default function App() {
     // A new user starts from their own high-water mark.
     calendarReminderCursorRef.current = null;
     void notifyCalendarRemindersRef.current();
-  }, [bootstrap?.user?.id, notificationsEnabled]);
+  }, [bootstrap?.user?.id, notificationTopics.calendar]);
 
   // When someone returns to an idle tab, warm All Mail before they click it.
   useEffect(() => {
@@ -1083,8 +1115,8 @@ export default function App() {
         onFileMessagesInCategory={fileMessagesInCategory}
         openCompose={openCompose}
         refreshChrome={refreshBootstrap}
-        notificationsEnabled={notificationsEnabled}
-        toggleNotifications={toggleNotifications}
+        notificationTopics={notificationTopics}
+        setNotificationTopic={setNotificationTopic}
         securityUnlockAvailable={Boolean(unlockPlugin)}
         securityUnlock={securityUnlock}
         openSecurityUnlock={openSecurityUnlock}
@@ -1115,8 +1147,8 @@ export default function App() {
           reloadRuntimePlugins={reloadRuntimePlugins}
           securityUnlock={securityUnlock}
           openSecurityUnlock={openSecurityUnlock}
-          notificationsEnabled={notificationsEnabled}
-          toggleNotifications={toggleNotifications}
+          notificationTopics={notificationTopics}
+          setNotificationTopic={setNotificationTopic}
           addToast={addToast}
         />
       </AppShell>

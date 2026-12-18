@@ -486,10 +486,25 @@ type WebPushSubscription struct {
 	// LastTripNoticeID is the endpoint's cursor over the trips marked for a
 	// push (trips.notify_at), by trip id.
 	LastTripNoticeID int64
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
-	LastSeenAt       time.Time
+	// Topics is what this endpoint is told about; the delivery paths skip an
+	// endpoint for a topic it is not subscribed to.
+	Topics     WebPushTopics
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+	LastSeenAt time.Time
 }
+
+// WebPushTopics is what one push endpoint is told about. Mail is everything
+// arriving mail announces -- new mail, mail back from a snooze, a ticket found
+// in a message -- and Calendar is the reminders of events, the provider's and
+// the ones the reader put off.
+type WebPushTopics struct {
+	Mail     bool
+	Calendar bool
+}
+
+// AllWebPushTopics is what an endpoint is told about unless it said otherwise.
+var AllWebPushTopics = WebPushTopics{Mail: true, Calendar: true}
 
 // MessageSnooze is local-only reminder state for one user-owned conversation.
 type MessageSnooze struct {

@@ -19,6 +19,7 @@ import { appViewRoute, mailRouteView, organizerRoute } from "./lib/routes";
 import { filedMessageDestination, subscribeFiledMessages } from "./lib/filedMessages";
 import { matchAppView, type RuntimeAppView, type RuntimeAppViewContext, type RuntimePlugins } from "./plugins/runtime";
 import { securityUnlockPlugin } from "./plugins/securityUnlock";
+import type { NotificationTopic, NotificationTopics } from "./lib/notificationTopics";
 
 /**
  * RouteView is the app's manual router. Each branch maps one URL family to a
@@ -49,8 +50,8 @@ export function RouteView({
   reloadRuntimePlugins,
   securityUnlock,
   openSecurityUnlock,
-  notificationsEnabled,
-  toggleNotifications,
+  notificationTopics,
+  setNotificationTopic,
   addToast
 }: {
   csrf: string;
@@ -76,8 +77,8 @@ export function RouteView({
   reloadRuntimePlugins: () => Promise<void>;
   securityUnlock: SecurityUnlockState;
   openSecurityUnlock: (identityID?: number, onUnlocked?: (state: SecurityUnlockState) => void, recipientKeyIDs?: string[], fallbackEmail?: string) => void;
-  notificationsEnabled: boolean;
-  toggleNotifications: () => Promise<void>;
+  notificationTopics: NotificationTopics;
+  setNotificationTopic: (topic: NotificationTopic, on: boolean) => Promise<void>;
   addToast: AddToast;
 }) {
   const securityEnabled = Boolean(securityUnlockPlugin(runtimePlugins.all));
@@ -127,8 +128,8 @@ export function RouteView({
           location={location}
           navigate={navigate}
           replaceRoute={replaceRoute}
-          notificationsEnabled={notificationsEnabled}
-          toggleNotifications={toggleNotifications}
+          notificationTopics={notificationTopics}
+          setNotificationTopic={setNotificationTopic}
           addToast={addToast}
         />
       );

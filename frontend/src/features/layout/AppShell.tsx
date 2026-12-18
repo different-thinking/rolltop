@@ -6,6 +6,7 @@ import { Fragment, useMemo, useState, useEffect, useLayoutEffect, useRef } from 
 import type { DragEvent, FormEvent, MouseEvent, ReactNode } from "react";
 import { api } from "../../api";
 import type { AppShellProps, LocationState, MailCategoryTarget, MessageTransferAction, MoveTarget, SecurityUnlockState } from "../../appTypes";
+import type { NotificationTopic, NotificationTopics } from "../../lib/notificationTopics";
 import type { Bootstrap, Mailbox, MailCategorySummary, SyncRun, User } from "../../types";
 import { Icon, LogoMark } from "../../components/Icon";
 import { androidNativeAvailable, shouldAdvertiseAndroidApp } from "../../lib/androidNative";
@@ -59,8 +60,8 @@ export function AppShell({
   onFileMessagesInCategory,
   openCompose,
   refreshChrome,
-  notificationsEnabled,
-  toggleNotifications,
+  notificationTopics,
+  setNotificationTopic,
   securityUnlockAvailable,
   securityUnlock,
   openSecurityUnlock,
@@ -444,8 +445,8 @@ export function AppShell({
         location={location}
         activeSyncRuns={activeSyncRuns}
         navigate={navigate}
-        notificationsEnabled={notificationsEnabled}
-        toggleNotifications={toggleNotifications}
+        notificationTopics={notificationTopics}
+        setNotificationTopic={setNotificationTopic}
         securityUnlockAvailable={securityUnlockAvailable}
         securityUnlock={securityUnlock}
         openSecurityUnlock={openSecurityUnlock}
@@ -747,8 +748,8 @@ function Topbar({
   location,
   activeSyncRuns,
   navigate,
-  notificationsEnabled,
-  toggleNotifications,
+  notificationTopics,
+  setNotificationTopic,
   securityUnlockAvailable,
   securityUnlock,
   openSecurityUnlock,
@@ -766,8 +767,8 @@ function Topbar({
   /** Only for the count on the Syncs & tasks row; the page itself fetches its own state. */
   activeSyncRuns: SyncRun[];
   navigate: (url: string) => void;
-  notificationsEnabled: boolean;
-  toggleNotifications: () => Promise<void>;
+  notificationTopics: NotificationTopics;
+  setNotificationTopic: (topic: NotificationTopic, on: boolean) => Promise<void>;
   securityUnlockAvailable: boolean;
   securityUnlock: SecurityUnlockState;
   openSecurityUnlock: (identityID?: number, onUnlocked?: (state: SecurityUnlockState) => void, recipientKeyIDs?: string[], fallbackEmail?: string) => void;
@@ -841,9 +842,9 @@ function Topbar({
     navigate(url);
   }
 
-  async function menuToggleNotifications() {
-    await toggleNotifications();
-    closeAccountMenu();
+  // The menu stays open: choosing one switch is often followed by the other.
+  async function menuToggleNotificationTopic(topic: NotificationTopic) {
+    await setNotificationTopic(topic, !notificationTopics[topic]);
   }
 
   async function menuInstall() {
@@ -957,17 +958,20 @@ function Topbar({
               <small>{user.email}</small>
             </div>
             {!androidNativeAvailable() ? (
-              <button
-                className={notificationsEnabled ? "account-menu-row account-menu-notifications active" : "account-menu-row account-menu-notifications"}
-                type="button"
-                role="switch"
-                aria-checked={notificationsEnabled}
-                onClick={() => void menuToggleNotifications()}
-              >
-                <Icon name="notifications" weight={notificationsEnabled ? "bold" : "regular"} />
-                <span><strong>Browser notifications</strong><small>{notificationsEnabled ? "New mail and calendar reminders" : "Paused for this browser"}</small></span>
-                <span className="notification-toggle-track"><span /></span>
-              </button>
+              <>
+                <NotificationTopicSwitch
+                  on={notificationTopics.mail}
+                  title="Mail notifications"
+                  detail="New mail and snoozed mail coming back"
+                  onToggle={() => void menuToggleNotificationTopic("mail")}
+                />
+                <NotificationTopicSwitch
+                  on={notificationTopics.calendar}
+                  title="Calendar reminders"
+                  detail="The reminders set on your events"
+                  onToggle={() => void menuToggleNotificationTopic("calendar")}
+                />
+              </>
             ) : null}
             {/* The browser offers the app this page installs - the calendar
                 on a calendar page, the mail app everywhere else - and only
@@ -1755,5 +1759,23 @@ export function SyncRunMini({ run, mailbox }: { run: SyncRun; mailbox?: Mailbox 
         <div style={{ width: `${progress}%` }} />
       </div>
     </div>
+  );
+}
+
+/** NotificationTopicSwitch is one of the account menu's notification
+ * switches; each is chosen per browser and independently of the other. */
+function NotificationTopicSwitch({ on, title, detail, onToggle }: { on: boolean; title: string; detail: string; onToggle: () => void }) {
+  return (
+    <button
+      className={on ? "account-menu-row account-menu-notifications active" : "account-menu-row account-menu-notifications"}
+      type="button"
+      role="switch"
+      aria-checked={on}
+      onClick={onToggle}
+    >
+      <Icon name="notifications" weight={on ? "bold" : "regular"} />
+      <span><strong>{title}</strong><small>{on ? detail : "Off for this browser"}</small></span>
+      <span className="notification-toggle-track"><span /></span>
+    </button>
   );
 }
