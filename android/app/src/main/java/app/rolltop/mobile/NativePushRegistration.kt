@@ -106,9 +106,11 @@ internal object NativePushRegistration {
         bootstrapRetryCount.set(0)
         NotificationManagerCompat.from(context).cancel(NotificationIntentPolicy.NEW_MAIL_NOTIFICATION_ID)
         NotificationManagerCompat.from(context).cancel(NotificationIntentPolicy.SNOOZE_REMINDER_NOTIFICATION_ID)
+        CalendarReminderPoller.cancelAll(context)
         val instance = NativePushStore.clearAll(context)
         RolltopPrefs.clearNewMailCursor(context)
         RolltopPrefs.clearReminderCursor(context)
+        RolltopPrefs.clearCalendarReminderCursor(context)
         if (instance == null) return
         runCatching { UnifiedPush.unregister(context, instance) }
     }
@@ -147,8 +149,11 @@ internal object NativePushRegistration {
     // With the server's PWA installed, the PWA notifies; this app is only the
     // agenda widget's host and registers no endpoint of its own.
     private fun notificationsAllowed(activity: Activity): Boolean =
-        !PwaHandoff.isWidgetHost(activity) &&
-            (Build.VERSION.SDK_INT < 33 || activity.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+        !PwaHandoff.isWidgetHost(activity) && notificationsAllowedFor(activity)
+
+    /** Whether Android lets this app post notifications at all. */
+    fun notificationsAllowedFor(activity: Activity): Boolean =
+        (Build.VERSION.SDK_INT < 33 || activity.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED) &&
             NotificationManagerCompat.from(activity).areNotificationsEnabled()
 }

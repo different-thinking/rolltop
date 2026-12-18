@@ -44,6 +44,10 @@ The app also keeps a persistent, network-constrained 15-minute poll as a fallbac
 
 A single arrival or reminder shows its sender and subject and opens that message. Multiple events use an expanded inbox-style notification and open All Mail. Single-message alerts offer Reply; alerts whose complete message set is present offer Mark read. Actions and destinations are bound to the normalized server and authenticated user that created the notification, and stale alerts are canceled on logout or server change. Before posting, the app makes a bounded best-effort warm-up request: message bodies use the side-effect-free `/api/messages/:id/prefetch` route, while multiple-message alerts warm the first All Mail page. Prefetching never marks a message read or queues an IMAP `\Seen` update.
 
+Calendar reminders come through the same wake: the app reads `/api/notifications/calendar-reminders` with its own cursor and shows one notification per event, titled with the event and saying when it starts in the device's zone. Tapping it opens the calendar on that day; "Remind me later" opens it with the picker up (`/calendar/<day>?remind=<event id>`), where the reader chooses when. Without a working distributor a reminder waits for the 15-minute poll.
+
+Mail and calendar reminders are two switches in the account menu, chosen for the device. The app uploads them with its endpoint so the server pushes only for what is switched on, and removes the endpoint when both are off. Every feed is still read, and a topic that is off only moves its cursor, so switching it back on announces nothing that arrived meanwhile.
+
 Android 13 and newer require the runtime notification permission.
 
 Push registration and polling rely on the WebView login cookie for the configured Rolltop server. If the session expires, the app stops notifying until the user signs in again. The Rolltop server also needs outbound HTTPS access to the selected distributor endpoint.

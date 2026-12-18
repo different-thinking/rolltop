@@ -6,7 +6,7 @@ import { Fragment, useMemo, useState, useEffect, useLayoutEffect, useRef } from 
 import type { DragEvent, FormEvent, MouseEvent, ReactNode } from "react";
 import { api } from "../../api";
 import type { AppShellProps, LocationState, MailCategoryTarget, MessageTransferAction, MoveTarget, SecurityUnlockState } from "../../appTypes";
-import type { NotificationTopic, NotificationTopics } from "../../lib/notificationTopics";
+import type { NotificationScope, NotificationTopic, NotificationTopics } from "../../lib/notificationTopics";
 import type { Bootstrap, Mailbox, MailCategorySummary, SyncRun, User } from "../../types";
 import { Icon, LogoMark } from "../../components/Icon";
 import { androidNativeAvailable, shouldAdvertiseAndroidApp } from "../../lib/androidNative";
@@ -61,6 +61,7 @@ export function AppShell({
   openCompose,
   refreshChrome,
   notificationTopics,
+  notificationScope,
   setNotificationTopic,
   securityUnlockAvailable,
   securityUnlock,
@@ -446,6 +447,7 @@ export function AppShell({
         activeSyncRuns={activeSyncRuns}
         navigate={navigate}
         notificationTopics={notificationTopics}
+        notificationScope={notificationScope}
         setNotificationTopic={setNotificationTopic}
         securityUnlockAvailable={securityUnlockAvailable}
         securityUnlock={securityUnlock}
@@ -749,6 +751,7 @@ function Topbar({
   activeSyncRuns,
   navigate,
   notificationTopics,
+  notificationScope,
   setNotificationTopic,
   securityUnlockAvailable,
   securityUnlock,
@@ -768,6 +771,8 @@ function Topbar({
   activeSyncRuns: SyncRun[];
   navigate: (url: string) => void;
   notificationTopics: NotificationTopics;
+  /** Where the switches act: this browser, the Android app's device, or nowhere (no switch). */
+  notificationScope: NotificationScope;
   setNotificationTopic: (topic: NotificationTopic, on: boolean) => Promise<void>;
   securityUnlockAvailable: boolean;
   securityUnlock: SecurityUnlockState;
@@ -966,12 +971,13 @@ function Topbar({
               <strong>{accountLabel}</strong>
               <small>{user.email}</small>
             </div>
-            {!androidNativeAvailable() ? (
+            {notificationScope !== "none" ? (
               <>
                 <NotificationTopicSwitch
                   on={notificationTopics.mail}
                   title="Mail notifications"
                   detail="New mail and snoozed mail coming back"
+                  scope={notificationScope}
                   busy={notificationTopicBusy}
                   onToggle={() => void menuToggleNotificationTopic("mail")}
                 />
@@ -979,6 +985,7 @@ function Topbar({
                   on={notificationTopics.calendar}
                   title="Calendar reminders"
                   detail="The reminders set on your events"
+                  scope={notificationScope}
                   busy={notificationTopicBusy}
                   onToggle={() => void menuToggleNotificationTopic("calendar")}
                 />
@@ -1774,8 +1781,12 @@ export function SyncRunMini({ run, mailbox }: { run: SyncRun; mailbox?: Mailbox 
 }
 
 /** NotificationTopicSwitch is one of the account menu's notification
- * switches; each is chosen per browser and independently of the other. */
-function NotificationTopicSwitch({ on, title, detail, busy, onToggle }: { on: boolean; title: string; detail: string; busy: boolean; onToggle: () => void }) {
+ * switches; each is chosen per browser -- or, in the Android app, per device --
+ * and independently of the other. A switch that is on while Android refuses to
+ * show anything says so, or it reads as a promise the phone does not keep. */
+function NotificationTopicSwitch({ on, title, detail, scope, busy, onToggle }: { on: boolean; title: string; detail: string; scope: NotificationScope; busy: boolean; onToggle: () => void }) {
+  const offLabel = scope === "browser" ? "Off for this browser" : "Off on this device";
+  const shown = !on ? offLabel : scope === "device-blocked" ? "Allow Rolltop's notifications in Android's settings" : detail;
   return (
     <button
       className={on ? "account-menu-row account-menu-notifications active" : "account-menu-row account-menu-notifications"}
@@ -1787,7 +1798,7 @@ function NotificationTopicSwitch({ on, title, detail, busy, onToggle }: { on: bo
       onClick={onToggle}
     >
       <Icon name="notifications" weight={on ? "bold" : "regular"} />
-      <span><strong>{title}</strong><small>{on ? detail : "Off for this browser"}</small></span>
+      <span><strong>{title}</strong><small>{shown}</small></span>
       <span className="notification-toggle-track"><span /></span>
     </button>
   );

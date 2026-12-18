@@ -9,7 +9,7 @@ import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as Reac
 import { ApiError, api } from "../../api";
 import type { CalendarEvent, CalendarEventInput, CalendarSummary } from "../../types";
 import type { AddToast, LocationState } from "../../appTypes";
-import type { NotificationTopic, NotificationTopics } from "../../lib/notificationTopics";
+import type { NotificationScope, NotificationTopic, NotificationTopics } from "../../lib/notificationTopics";
 import { Icon } from "../../components/Icon";
 import { messageFromError } from "../../lib/errors";
 import { displayDateTime } from "../../lib/format";
@@ -171,6 +171,7 @@ export function CalendarView({
   navigate,
   replaceRoute,
   notificationTopics,
+  notificationScope,
   setNotificationTopic,
   addToast
 }: {
@@ -186,6 +187,8 @@ export function CalendarView({
    * question once and hands the answer to the calendar reminders switch alone,
    * so saying yes here never turns on notifications about mail. */
   notificationTopics: NotificationTopics;
+  /** Inside the Android app the switches are the app's, for the device. */
+  notificationScope: NotificationScope;
   setNotificationTopic: (topic: NotificationTopic, on: boolean) => Promise<void>;
   addToast: AddToast;
 }) {
@@ -442,8 +445,11 @@ export function CalendarView({
 
   // The question is asked only while this browser cannot remind. A browser
   // that has refused notifications is not asked -- the answer is known -- and
-  // one that already reminds has nothing to be asked.
-  const canAskForReminders = typeof window !== "undefined" && "Notification" in window && Notification.permission !== "denied";
+  // one that already reminds has nothing to be asked. Inside the Android app
+  // the app reminds, and Android's own refusal is the known answer.
+  const canAskForReminders = notificationScope === "browser"
+    ? typeof window !== "undefined" && "Notification" in window && Notification.permission !== "denied"
+    : notificationScope === "device";
   const answerReminderPrompt = async (turnOn: boolean) => {
     markReminderPromptAnswered(userID);
     if (!turnOn) {

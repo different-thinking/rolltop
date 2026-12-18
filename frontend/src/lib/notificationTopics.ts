@@ -47,3 +47,12 @@ export function parseNotificationTopics(stored: string | null, legacyPreference:
 export function serializeNotificationTopics(topics: NotificationTopics): string {
   return JSON.stringify({ mail: topics.mail, calendar: topics.calendar });
 }
+
+/**
+ * NotificationScope is where the account menu's switches act. A browser chooses
+ * for itself; inside the Android app they are the app's own choice for the
+ * device, and Android may still refuse to show anything ("device-blocked").
+ * "none" is an Android app that predates the choice, or one that only hosts
+ * the agenda widget while the installed web app notifies: no switch is shown.
+ */
+export type NotificationScope = "browser" | "device" | "device-blocked" | "none";

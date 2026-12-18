@@ -21,6 +21,7 @@ class AndroidWebBridge(
     private val webView: WebView,
     private val serverOrigin: String,
     private val shareStore: NativeShareStore,
+    private val requestNotificationPermission: () -> Unit,
     private val requestContactPermission: () -> Unit
 ) {
     private var pendingContactRequest: PendingContactRequest? = null
@@ -108,11 +109,47 @@ class AndroidWebBridge(
                 activity.runOnUiThread { NativePushRegistration.maybeRegister(activity) }
                 reply.postMessage(response(requestID, true, JSONObject.NULL).toString())
             }
+            "notificationTopics" -> reply.postMessage(response(requestID, true, notificationTopicsResult()).toString())
+            "setNotificationTopics" -> {
+                val current = RolltopPrefs.notificationTopics(activity)
+                val next = NativeNotificationTopics.fromJSON(request.optJSONObject("topics"), current)
+                if (next == null || !RolltopPrefs.setNotificationTopics(activity, next)) {
+                    reply.postMessage(response(requestID, false, error = "Could not save the notification choice.").toString())
+                    return
+                }
+                activity.runOnUiThread {
+                    if (next.any) {
+                        // The first topic switched on is when a reader who
+                        // refused notifications gets asked again.
+                        if (!NativePushRegistration.notificationsAllowedFor(activity)) requestNotificationPermission()
+                        NativePushRegistration.maybeRegister(activity)
+                    }
+                    if (!next.calendar) CalendarReminderPoller.cancelAll(activity)
+                    // Uploads the endpoint with the new topics, or removes it
+                    // when nothing is left, so the server stops waking this
+                    // device for what it no longer announces.
+                    PushSubscriptionWorker.schedule(activity)
+                    reply.postMessage(response(requestID, true, notificationTopicsResult()).toString())
+                }
+            }
             "unregisterPush" -> {
                 NativePushRegistration.unregister(activity)
                 reply.postMessage(response(requestID, true, JSONObject.NULL).toString())
             }
             else -> reply.postMessage(response(requestID, false, error = "Unsupported native action.").toString())
+        }
+    }
+
+    // `available` is false while this app only hosts the agenda widget for
+    // the server's installed PWA, which notifies on its own; `allowed` is
+    // whether Android lets this app post at all.
+    private fun notificationTopicsResult(): JSONObject {
+        val topics = RolltopPrefs.notificationTopics(activity)
+        return JSONObject().apply {
+            put("mail", topics.mail)
+            put("calendar", topics.calendar)
+            put("available", !PwaHandoff.isWidgetHost(activity))
+            put("allowed", NativePushRegistration.notificationsAllowedFor(activity))
         }
     }
 

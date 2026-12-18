@@ -441,7 +441,13 @@ class MainActivity : ComponentActivity() {
                 )
             )
         }.also { view.webChromeClient = it }
-        androidWebBridge = AndroidWebBridge(this, view, serverOrigin, nativeShareStore) {
+        androidWebBridge = AndroidWebBridge(
+            this,
+            view,
+            serverOrigin,
+            nativeShareStore,
+            requestNotificationPermission = { requestNotificationPermission() }
+        ) {
             contactPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
         }.also { it.attach() }
         val root = FrameLayout(this).apply {

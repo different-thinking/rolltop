@@ -1,0 +1,129 @@
+package app.rolltop.mobile
+
+import org.json.JSONObject
+import java.time.Instant
+import java.time.LocalDate
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Locale
+
+/** One reminder from /api/notifications/calendar-reminders. */
+internal data class CalendarReminder(
+    val id: Long,
+    val eventId: Long,
+    val summary: String,
+    val location: String,
+    val startAt: Instant?,
+    val endAt: Instant?,
+    val allDay: Boolean,
+    val minutesBefore: Int
+)
+
+/**
+ * The wording and the target of a calendar reminder shown by this app. The
+ * server cannot know the device's zone, so the feed carries the event's bounds
+ * and the time is said here; the rules mirror `calendarReminderNotification` in
+ * frontend/public/sw.js and `lib/calendarReminders.ts`, which render the same
+ * reminder for a browser. Keep the three in step.
+ */
+internal object CalendarReminderPolicy {
+    private const val MAX_TITLE_LENGTH = 110
+    private const val MAX_LOCATION_LENGTH = 80
+
+    fun parse(json: JSONObject): List<CalendarReminder> {
+        val raw = json.optJSONArray("reminders") ?: return emptyList()
+        val out = ArrayList<CalendarReminder>(raw.length())
+        for (index in 0 until raw.length()) {
+            val item = raw.optJSONObject(index) ?: continue
+            val id = item.optLong("id", 0)
+            val eventId = item.optLong("event_id", 0)
+            if (id <= 0 || eventId <= 0) continue
+            out.add(
+                CalendarReminder(
+                    id = id,
+                    eventId = eventId,
+                    summary = item.optString("summary"),
+                    location = item.optString("location"),
+                    startAt = instant(item.optString("start_at")),
+                    endAt = instant(item.optString("end_at")),
+                    allDay = item.optBoolean("all_day", false),
+                    minutesBefore = item.optInt("minutes_before", 0)
+                )
+            )
+        }
+        return out
+    }
+
+    fun title(reminder: CalendarReminder): String =
+        compact(reminder.summary).take(MAX_TITLE_LENGTH).ifBlank { "Upcoming event" }
+
+    /** How far off the event is, from the reminder's own offset rather than the clock. */
+    fun lead(minutesBefore: Int, allDay: Boolean): String {
+        if (allDay) {
+            if (minutesBefore <= 0) return "Today"
+            if (minutesBefore <= 24 * 60) return "Tomorrow"
+            return "In ${(minutesBefore + 24 * 60 - 1) / (24 * 60)} days"
+        }
+        if (minutesBefore < 0) return "Started ${-minutesBefore} minutes ago"
+        if (minutesBefore == 0) return "Starting now"
+        if (minutesBefore < 60) return "Starts in $minutesBefore minutes"
+        if (minutesBefore % (24 * 60) == 0) {
+            val days = minutesBefore / (24 * 60)
+            return if (days == 1) "Starts tomorrow" else "Starts in $days days"
+        }
+        if (minutesBefore % 60 == 0) {
+            val hours = minutesBefore / 60
+            return if (hours == 1) "Starts in 1 hour" else "Starts in $hours hours"
+        }
+        return "Starts in $minutesBefore minutes"
+    }
+
+    /** The second line: when, the time in the device's zone, then where. */
+    fun body(reminder: CalendarReminder, zone: ZoneId, locale: Locale): String {
+        val parts = mutableListOf(lead(reminder.minutesBefore, reminder.allDay))
+        timeRange(reminder, zone, locale).takeIf { it.isNotBlank() }?.let(parts::add)
+        compact(reminder.location).take(MAX_LOCATION_LENGTH).takeIf { it.isNotBlank() }?.let(parts::add)
+        return parts.joinToString(" \u00b7 ")
+    }
+
+    fun timeRange(reminder: CalendarReminder, zone: ZoneId, locale: Locale): String {
+        if (reminder.allDay) return "All day"
+        val start = reminder.startAt ?: return ""
+        val format = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale).withZone(zone)
+        val end = reminder.endAt
+        if (end == null || !end.isAfter(start)) return format.format(start)
+        return "${format.format(start)}\u2013${format.format(end)}"
+    }
+
+    /**
+     * The calendar on the event's day. An all-day event is stored at midnight
+     * UTC of its date and is read in UTC; a timed one falls on the device's
+     * local day. The route takes any date, so this is also the week it is in.
+     */
+    fun dayPath(reminder: CalendarReminder, zone: ZoneId): String {
+        val start = reminder.startAt ?: return "/calendar"
+        val day: LocalDate = start.atZone(if (reminder.allDay) ZoneOffset.UTC else zone).toLocalDate()
+        return "/calendar/$day"
+    }
+
+    /** "Remind me later": the calendar on the event with the picker up (CalendarView reads ?remind=). */
+    fun remindLaterPath(reminder: CalendarReminder, zone: ZoneId): String =
+        "${dayPath(reminder, zone)}?remind=${reminder.eventId}"
+
+    /** One notification per event: a second reminder of the same event replaces the first. */
+    fun notificationTag(eventId: Long): String = "rolltop-calendar-reminder-$eventId"
+
+    // The server writes its own zone's offset (RFC 3339), not always "Z";
+    // Instant.parse accepts only "Z" before Java 12, which older Android has.
+    private fun instant(raw: String): Instant? =
+        try {
+            raw.takeIf { it.isNotBlank() }?.let { OffsetDateTime.parse(it).toInstant() }
+        } catch (_: Exception) {
+            null
+        }
+
+    private fun compact(raw: String): String = raw.trim().replace(Regex("\\s+"), " ")
+}

@@ -3,7 +3,7 @@
 
 import type { ReactNode } from "react";
 import type { Bootstrap, Mailbox, User } from "./types";
-import type { NotificationTopic, NotificationTopics } from "./lib/notificationTopics";
+import type { NotificationScope, NotificationTopic, NotificationTopics } from "./lib/notificationTopics";
 
 /** LocationState is the minimal browser URL state App passes through the manual router. */
 export type LocationState = {
@@ -113,6 +113,7 @@ export type AppShellProps = {
   openCompose: (query?: string) => void;
   refreshChrome: RefreshChrome;
   notificationTopics: NotificationTopics;
+  notificationScope: NotificationScope;
   setNotificationTopic: (topic: NotificationTopic, on: boolean) => Promise<void>;
   securityUnlockAvailable: boolean;
   securityUnlock: SecurityUnlockState;

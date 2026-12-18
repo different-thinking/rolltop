@@ -19,7 +19,15 @@ import { loadMailSortOrder } from "./lib/mailSort";
 import { currentLocation, defaultMailURL, mailRoute, mailViewCategory, messageURL } from "./lib/routes";
 import { cancelScrollRestore, locationKey, rememberScroll, rememberScrollLeaving, rememberedScroll, restoreScroll, scrollAfterNavigation } from "./lib/scrollMemory";
 import { appIconURL, syncDocumentIcon, syncDocumentManifest } from "./lib/appIcon";
-import { androidNativeAvailable, androidPushSubscription, registerAndroidPush, unregisterAndroidPush } from "./lib/androidNative";
+import {
+  androidNativeAvailable,
+  androidNotificationTopics,
+  androidPushSubscription,
+  registerAndroidPush,
+  setAndroidNotificationTopics,
+  unregisterAndroidPush,
+  type AndroidNotificationTopics
+} from "./lib/androidNative";
 import { serverBuildIdentity, serverShellDiffers } from "./lib/shellFreshness";
 import { applyDocumentTheme, syncBrowserChromeColor, systemThemeID, watchSystemThemePreference } from "./lib/theme";
 import { embeddedBootstrap } from "./lib/startup";
@@ -33,6 +41,7 @@ import {
   parseNotificationTopics,
   serializeNotificationTopics,
   withNotificationTopic,
+  type NotificationScope,
   type NotificationTopic,
   type NotificationTopics
 } from "./lib/notificationTopics";
@@ -257,6 +266,22 @@ export default function App() {
   // beside the save the switch already made.
   const notificationTopicsRef = useRef(notificationTopics);
   notificationTopicsRef.current = notificationTopics;
+  // Inside the Android app the switches are the app's: it shows the
+  // notifications, and the page (a WebView without push) shows none.
+  const [androidNotifications, setAndroidNotifications] = useState<AndroidNotificationTopics | null>(null);
+  const androidNotificationsRef = useRef(androidNotifications);
+  androidNotificationsRef.current = androidNotifications;
+  const insideAndroidApp = androidNativeAvailable();
+  const notificationScope: NotificationScope = !insideAndroidApp
+    ? "browser"
+    : !androidNotifications?.available
+      ? "none"
+      : androidNotifications.allowed ? "device" : "device-blocked";
+  const shownNotificationTopics: NotificationTopics = !insideAndroidApp
+    ? notificationTopics
+    : androidNotifications?.available
+      ? { mail: androidNotifications.mail, calendar: androidNotifications.calendar }
+      : noNotificationTopics;
   const [securityUnlock, setSecurityUnlock] = useState<SecurityUnlockState>({ unlockedUntil: 0, keys: [] });
   const [securityUnlockOpen, setSecurityUnlockOpen] = useState(false);
   const [securityUnlockIdentityID, setSecurityUnlockIdentityID] = useState<number | null>(null);
@@ -720,15 +745,31 @@ export default function App() {
     addToast(`${label} ${on ? "on" : "off"} for this browser.`);
   }, [addToast, bootstrap?.csrf, bootstrap?.user, commitNotificationTopics]);
 
+  const applyAndroidNotificationTopic = useCallback(async (topic: NotificationTopic, on: boolean) => {
+    const current = androidNotificationsRef.current;
+    if (!current?.available) return;
+    const label = topic === "mail" ? "Mail notifications" : "Calendar reminders";
+    try {
+      const saved = await setAndroidNotificationTopics(withNotificationTopic({ mail: current.mail, calendar: current.calendar }, topic, on));
+      androidNotificationsRef.current = saved;
+      setAndroidNotifications(saved);
+      addToast(`${label} ${on ? "on" : "off"} on this device.`);
+    } catch (err) {
+      addToast(messageFromError(err), "error");
+    }
+  }, [addToast]);
+
   // Topic changes run one after another: each starts from what the one before
   // it committed. Run side by side, two quick clicks both started from the
   // same topics and the slower save won with a choice nobody made.
   const notificationTopicQueueRef = useRef<Promise<void>>(Promise.resolve());
   const setNotificationTopic = useCallback((topic: NotificationTopic, on: boolean) => {
-    const run = notificationTopicQueueRef.current.then(() => applyNotificationTopic(topic, on));
+    const run = notificationTopicQueueRef.current.then(() => (
+      androidNativeAvailable() ? applyAndroidNotificationTopic(topic, on) : applyNotificationTopic(topic, on)
+    ));
     notificationTopicQueueRef.current = run.catch(() => undefined);
     return run;
-  }, [applyNotificationTopic]);
+  }, [applyAndroidNotificationTopic, applyNotificationTopic]);
 
   // Every tab and installed app of this browser shares one push endpoint and
   // one stored choice. A tab that kept its own copy would post it back on its
@@ -757,6 +798,30 @@ export default function App() {
       cancelled = true;
     };
   }, [addToast, bootstrap?.csrf, bootstrap?.user, commitNotificationTopics, notificationsEnabled]);
+
+  // The app's choice is read when the reader signs in and again whenever the
+  // page comes back into view: what Android allows changes in its own
+  // settings, and the permission question is answered outside the page.
+  useEffect(() => {
+    if (!bootstrap?.user || !androidNativeAvailable()) return;
+    let cancelled = false;
+    const refresh = () => {
+      if (document.visibilityState !== "visible") return;
+      void androidNotificationTopics().then((topics) => {
+        if (cancelled) return;
+        androidNotificationsRef.current = topics;
+        setAndroidNotifications(topics);
+      });
+    };
+    refresh();
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [bootstrap?.user?.id]);
 
   useEffect(() => {
     if (!bootstrap?.user || !androidNativeAvailable()) return;
@@ -1139,7 +1204,8 @@ export default function App() {
         onFileMessagesInCategory={fileMessagesInCategory}
         openCompose={openCompose}
         refreshChrome={refreshBootstrap}
-        notificationTopics={notificationTopics}
+        notificationTopics={shownNotificationTopics}
+        notificationScope={notificationScope}
         setNotificationTopic={setNotificationTopic}
         securityUnlockAvailable={Boolean(unlockPlugin)}
         securityUnlock={securityUnlock}
@@ -1171,7 +1237,8 @@ export default function App() {
           reloadRuntimePlugins={reloadRuntimePlugins}
           securityUnlock={securityUnlock}
           openSecurityUnlock={openSecurityUnlock}
-          notificationTopics={notificationTopics}
+          notificationTopics={shownNotificationTopics}
+          notificationScope={notificationScope}
           setNotificationTopic={setNotificationTopic}
           addToast={addToast}
         />

@@ -7,6 +7,9 @@ internal object NotificationIntentPolicy {
 
     const val NEW_MAIL_NOTIFICATION_ID = 1001
     const val SNOOZE_REMINDER_NOTIFICATION_ID = 1002
+    // One notification per event, told apart by tag
+    // (CalendarReminderPolicy.notificationTag) under this one id.
+    const val CALENDAR_REMINDER_NOTIFICATION_ID = 1003
 
     fun contextMatches(
         expectedServer: String,
