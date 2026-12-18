@@ -172,6 +172,11 @@ func (s *Server) notifyNewMailWebPush(ctx context.Context, userID int64) bool {
 		if ctx.Err() != nil {
 			return true
 		}
+		if !sub.Topics.Mail {
+			// This endpoint asked not to hear about new mail. Its cursor stays
+			// put; switching the topic back on lifts it to the high-water mark.
+			continue
+		}
 		events, count, cursor, err := s.store.NewMailEventsAfter(ctx, userID, sub.LastNewMailEventID, newMailNotificationEnvelopeLimit)
 		if err != nil {
 			if ctx.Err() == nil {

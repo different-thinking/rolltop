@@ -3,6 +3,7 @@
 
 import type { ReactNode } from "react";
 import type { Bootstrap, Mailbox, User } from "./types";
+import type { NotificationScope, NotificationTopic, NotificationTopics } from "./lib/notificationTopics";
 
 /** LocationState is the minimal browser URL state App passes through the manual router. */
 export type LocationState = {
@@ -111,8 +112,9 @@ export type AppShellProps = {
   onFileMessagesInCategory: (messageIDs: number[], category: MailCategoryTarget) => void;
   openCompose: (query?: string) => void;
   refreshChrome: RefreshChrome;
-  notificationsEnabled: boolean;
-  toggleNotifications: () => Promise<void>;
+  notificationTopics: NotificationTopics;
+  notificationScope: NotificationScope;
+  setNotificationTopic: (topic: NotificationTopic, on: boolean) => Promise<void>;
   securityUnlockAvailable: boolean;
   securityUnlock: SecurityUnlockState;
   openSecurityUnlock: OpenSecurityUnlock;

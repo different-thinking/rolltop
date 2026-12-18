@@ -349,8 +349,32 @@ site and in review.
   fires however late it is because the reader asked for it by name, and is
   dropped unfired when its event is gone. The calendar asks once per user and
   browser whether this device should remind (`reminderPromptKey`); the answer
-  goes to the same switch the account menu owns, and a browser that refused
-  notifications is not asked.
+  goes to the account menu's calendar reminders switch and never to the mail
+  one, and a browser that refused notifications is not asked. Mail and
+  calendar reminders are two switches per browser (`lib/notificationTopics.ts`),
+  and the server holds the same choice on the endpoint
+  (`web_push_subscriptions.notify_mail`/`notify_calendar`): every delivery path
+  skips an endpoint for a topic it is off for without moving its cursor, so
+  switching a topic back on lifts that cursor to the high-water mark in the
+  same statement (`SaveWebPushSubscriptionWithTopics`) rather than replaying
+  what arrived while it was off. A save that names no topics -- an Android
+  app from before the choice -- keeps the endpoint's choice. The Android app
+  holds the same two switches for the device (`RolltopPrefs.notificationTopics`,
+  set from the account menu over the bridge, `notificationScope` in App) and
+  uploads them with its endpoint, deleting the endpoint when both are off. It
+  reads every feed whatever it is told to show, and a topic that is off only
+  moves its cursor (`NativeNotificationTopics`): the new-mail cursor is what
+  names the signed-in user to the push registration and to a notification's
+  tap, and a cursor left behind would replay everything the day its topic is
+  switched back on. Calendar reminders reach the app through the same feed a
+  browser without push reads (`CalendarReminderPoller`), worded as the service
+  worker words them (`CalendarReminderPolicy`, keep the two in step). The
+  app's first read starts from `?since=` an hour back, not from the feed's
+  silent high-water baseline (`Store.CalendarReminderCursorSince`): that read
+  is usually the one a reminder's push woke, and a baseline would step over
+  the very reminder that woke it. `since` delivers however stale what it
+  finds is, so a client asking for it filters what is over itself
+  (`stillWorthShowing`); a browser keeps the silent baseline.
 - Anything in the frontend waiting on work the server will announce waits on the
   announcement, not on a timer: `waitForChromeEvent` (`chromeEvents.ts`) is that
   wait, and the interval passed to it is the fallback for the announcement that

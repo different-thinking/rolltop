@@ -82,6 +82,24 @@ internal object PwaHandoff {
         return answer
     }
 
+    /**
+     * calendarAppInstalled reports whether the server's calendar PWA is
+     * installed (the mail PWA makes this app the widget's host altogether, see
+     * [isWidgetHost]). That app reminds of appointments through the browser, so
+     * this app does not remind of them as well until the reader says so.
+     */
+    fun calendarAppInstalled(context: Context): Boolean {
+        val server = RolltopPrefs.serverUrl(context)
+        if (server.isBlank()) return false
+        val now = System.currentTimeMillis()
+        calendarAnswer?.let { (cachedServer, at, answer) ->
+            if (cachedServer == server && now - at in 0 until HOST_ANSWER_TTL_MS) return answer
+        }
+        val answer = installedWebApp(context, RolltopPrefs.buildUrl(context, "/calendar")) != null
+        calendarAnswer = Triple(server, now, answer)
+        return answer
+    }
+
     /** open shows url in the installed web app; false when there is none. */
     fun open(context: Context, url: String): Boolean {
         val target = installedWebApp(context, url) ?: return false
@@ -138,4 +156,7 @@ internal object PwaHandoff {
 
     @Volatile
     private var hostAnswer: Triple<String, Long, Boolean>? = null
+
+    @Volatile
+    private var calendarAnswer: Triple<String, Long, Boolean>? = null
 }

@@ -18,12 +18,18 @@ import androidx.work.WorkerParameters
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.time.Instant
+import java.time.ZoneId
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 internal data class NewMailPollResult(
     val userId: Long = 0,
     val authenticated: Boolean = false,
-    val shouldRetry: Boolean = false
+    val shouldRetry: Boolean = false,
+    // A feed worth reading again later that a push registration need not wait
+    // for: the calendar feed takes its own baseline on its first good read.
+    val retryLater: Boolean = false
 )
 
 class NewMailPollWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
@@ -31,7 +37,8 @@ class NewMailPollWorker(context: Context, params: WorkerParameters) : Worker(con
         val result = synchronized(POLL_LOCK) {
             pollNotifications(applicationContext)
         }
-        return if (result.shouldRetry && runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else Result.success()
+        val retry = result.shouldRetry || result.retryLater
+        return if (retry && runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else Result.success()
     }
 
     companion object {
@@ -90,12 +97,24 @@ class NewMailPollWorker(context: Context, params: WorkerParameters) : Worker(con
             // answering "not signed in" keeps a subscription made before the
             // PWA was installed from being uploaded again.
             if (PwaHandoff.isWidgetHost(context)) return NewMailPollResult()
-            val mail = NewMailPoller.poll(context)
-            val reminders = SnoozeReminderPoller.poll(context)
+            // Every feed is read whatever the reader chose, and a topic that is
+            // off only keeps its cursor moving (NativeNotificationTopics): the
+            // new-mail cursor is what names the signed-in user to the push
+            // registration, and a cursor left behind would replay everything
+            // the moment its topic is switched back on.
+            val topics = RolltopPrefs.notificationTopics(context)
+            val mail = NewMailPoller.poll(context, announce = topics.mail)
+            val reminders = SnoozeReminderPoller.poll(context, announce = topics.mail)
+            val calendar = CalendarReminderPoller.poll(context, announce = topics.calendar)
+            // A calendar feed that fails does not hold up the push
+            // registration (prepareForPushRegistration): mail would stop
+            // arriving over one broken feed, and a calendar cursor that is
+            // still missing takes its baseline on the next good read anyway.
             return NewMailPollResult(
-                userId = mail.userId.takeIf { it > 0 } ?: reminders.userId,
-                authenticated = mail.authenticated || reminders.authenticated,
-                shouldRetry = mail.shouldRetry || reminders.shouldRetry
+                userId = listOf(mail, reminders, calendar).map { it.userId }.firstOrNull { it > 0 } ?: 0,
+                authenticated = mail.authenticated || reminders.authenticated || calendar.authenticated,
+                shouldRetry = mail.shouldRetry || reminders.shouldRetry,
+                retryLater = calendar.shouldRetry
             )
         }
 
@@ -109,7 +128,7 @@ private object SnoozeReminderPoller {
     private const val MAX_NOTIFICATION_LINES = 5
     private const val MAX_TEXT_LENGTH = 120
 
-    fun poll(context: Context): NewMailPollResult {
+    fun poll(context: Context, announce: Boolean): NewMailPollResult {
         val base = RolltopPrefs.serverUrl(context)
         if (base.isBlank()) return NewMailPollResult()
         val previous = RolltopPrefs.reminderCursor(context)
@@ -132,7 +151,7 @@ private object SnoozeReminderPoller {
         val count = json.optInt("count", 0)
         val decision = NewMailNotificationPolicy.decide(previous, userId, cursor, count)
             ?: return NewMailPollResult()
-        if (!decision.shouldNotify) {
+        if (!decision.shouldNotify || !announce) {
             return if (RolltopPrefs.setReminderCursor(context, decision.cursor.userId, decision.cursor.eventId)) {
                 NewMailPollResult(userId, authenticated = true)
             } else {
@@ -271,6 +290,119 @@ private object SnoozeReminderPoller {
     )
 }
 
+/**
+ * Calendar reminders that came due, read from the feed the browser without
+ * push reads too (/api/notifications/calendar-reminders). The server records a
+ * reminder once per event, start and offset; this shows one notification per
+ * event, replacing an earlier reminder of the same event.
+ */
+internal object CalendarReminderPoller {
+    fun poll(context: Context, announce: Boolean): NewMailPollResult {
+        val base = RolltopPrefs.serverUrl(context)
+        if (base.isBlank()) return NewMailPollResult()
+        val previous = RolltopPrefs.calendarReminderCursor(context)
+        val path = if (previous == null) {
+            // Not the high-water mark: the read that finds no cursor is usually
+            // the one a reminder's push woke, and that reminder is past it.
+            val since = URLEncoder.encode(CalendarReminderPolicy.baselineSince(Instant.now()), StandardCharsets.UTF_8.name())
+            "/api/notifications/calendar-reminders?since=$since"
+        } else {
+            "/api/notifications/calendar-reminders?after=${previous.eventId}"
+        }
+        val response = HttpJson.getResponse(context, "$base$path")
+            ?: return NewMailPollResult(shouldRetry = true)
+        if (response.statusCode == 401 || response.statusCode == 403) return NewMailPollResult()
+        // A server from before calendar reminders has no feed to read.
+        if (response.statusCode == 404) return NewMailPollResult()
+        if (NativePushPolicy.uploadResult(response.statusCode) == PushUploadResult.RETRY) {
+            return NewMailPollResult(shouldRetry = true)
+        }
+        if (response.statusCode !in 200..299) return NewMailPollResult()
+        val json = response.body ?: return NewMailPollResult(shouldRetry = true)
+        val userId = json.optLong("user_id", 0)
+        val cursor = json.optLong("cursor", -1)
+        val count = json.optInt("count", 0)
+        val decision = CalendarReminderPolicy.decide(previous, userId, cursor, count)
+            ?: return NewMailPollResult()
+        val reminders = if (decision.shouldNotify && announce) CalendarReminderPolicy.parse(json) else emptyList()
+        // Persist before posting so a restarted worker cannot remind twice.
+        if (!RolltopPrefs.setCalendarReminderCursor(context, decision.cursor.userId, decision.cursor.eventId)) {
+            return NewMailPollResult(shouldRetry = true)
+        }
+        if (reminders.isNotEmpty()) {
+            // The feed is oldest first; the last reminder of an event is the one
+            // to show. A phone that was off or offline reads a backlog at once,
+            // and a reminder of an event that is already over is not one.
+            val zone = ZoneId.systemDefault()
+            val locale = Locale.getDefault()
+            val now = Instant.now()
+            reminders.associateBy { it.eventId }.values
+                .filter { CalendarReminderPolicy.stillWorthShowing(it, now) }
+                .forEach { show(context, userId, it, zone, locale) }
+        }
+        return NewMailPollResult(userId, authenticated = true)
+    }
+
+    /** Takes down every calendar reminder this app shows: sign-out, or another user. */
+    fun cancelAll(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        try {
+            manager.activeNotifications
+                .filter { it.id == NotificationIntentPolicy.CALENDAR_REMINDER_NOTIFICATION_ID }
+                .forEach { manager.cancel(it.tag, it.id) }
+        } catch (_: Exception) {
+            // Nothing to take down that the system will still show.
+        }
+    }
+
+    private fun show(context: Context, userId: Long, reminder: CalendarReminder, zone: ZoneId, locale: Locale) {
+        NotificationChannels.ensure(context)
+        val tag = CalendarReminderPolicy.notificationTag(reminder.eventId)
+        val openIntent = PendingIntent.getActivity(
+            context,
+            requestCode("open", reminder.eventId),
+            notificationActivityIntent(context, CalendarReminderPolicy.dayPath(reminder, zone), userId),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        // An action, unlike a tap on the notification, does not take the
+        // notification down; the activity does, from these extras.
+        val laterIntent = PendingIntent.getActivity(
+            context,
+            requestCode("later", reminder.eventId),
+            notificationActivityIntent(context, CalendarReminderPolicy.remindLaterPath(reminder, zone), userId)
+                .putExtra(NotificationIntentPolicy.EXTRA_DISMISS_TAG, tag)
+                .putExtra(NotificationIntentPolicy.EXTRA_DISMISS_ID, NotificationIntentPolicy.CALENDAR_REMINDER_NOTIFICATION_ID),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val body = CalendarReminderPolicy.body(reminder, zone, locale)
+        val builder = NotificationCompat.Builder(context, NotificationChannels.CALENDAR)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(CalendarReminderPolicy.title(reminder))
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setContentIntent(openIntent)
+            .setAutoCancel(true)
+            .setCategory(NotificationCompat.CATEGORY_EVENT)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .addAction(
+                R.drawable.ic_notification,
+                context.getString(R.string.notification_action_remind_later),
+                laterIntent
+            )
+        try {
+            context.getSystemService(NotificationManager::class.java)
+                .notify(tag, NotificationIntentPolicy.CALENDAR_REMINDER_NOTIFICATION_ID, builder.build())
+        } catch (_: SecurityException) {
+            // Android 13+ can revoke notification permission between polling and posting.
+        }
+    }
+
+    // A pending intent is told apart by its request code; one shared by every
+    // event would point each reminder's tap at the event shown last.
+    private fun requestCode(kind: String, eventId: Long): Int = "calendar-$kind-$eventId".hashCode()
+}
+
 private object NewMailPoller {
     private const val NOTIFICATION_REQUEST_CODE = 100
     private const val MARK_READ_REQUEST_CODE = 110
@@ -280,7 +412,7 @@ private object NewMailPoller {
     private const val PREWARM_CONNECT_TIMEOUT_MILLIS = 1_500
     private const val PREWARM_READ_TIMEOUT_MILLIS = 2_500
 
-    fun poll(context: Context): NewMailPollResult {
+    fun poll(context: Context, announce: Boolean): NewMailPollResult {
         val base = RolltopPrefs.serverUrl(context)
         if (base.isBlank()) return NewMailPollResult()
         val previous = RolltopPrefs.newMailCursor(context)
@@ -302,7 +434,7 @@ private object NewMailPoller {
         val count = json.optInt("count", 0)
         val decision = NewMailNotificationPolicy.decide(previous, userId, cursor, count)
             ?: return NewMailPollResult()
-        if (!decision.shouldNotify) {
+        if (!decision.shouldNotify || !announce) {
             return if (RolltopPrefs.setNewMailCursor(context, decision.cursor.userId, decision.cursor.eventId)) {
                 NewMailPollResult(userId, authenticated = true)
             } else {

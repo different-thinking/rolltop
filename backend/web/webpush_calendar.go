@@ -138,6 +138,11 @@ func (s *Server) notifyCalendarReminderWebPush(ctx context.Context, userID int64
 		if ctx.Err() != nil {
 			return true
 		}
+		if !sub.Topics.Calendar {
+			// This endpoint asked not to hear about calendar reminders. Its cursor stays
+			// put; switching the topic back on lifts it to the high-water mark.
+			continue
+		}
 		events, count, cursor, err := s.store.CalendarReminderEventsAfter(ctx, userID, sub.LastCalendarReminderEventID, calendarReminderPushLimit)
 		if err != nil {
 			if ctx.Err() == nil {

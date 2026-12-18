@@ -46,12 +46,35 @@ class PushSubscriptionWorker(context: Context, params: WorkerParameters) : Worke
             return Result.success()
         }
 
+        val topics = RolltopPrefs.notificationTopics(context)
+        if (!topics.any) {
+            // A device told about nothing keeps no endpoint at the server, so
+            // nothing wakes it; the server refuses an endpoint with no topic.
+            // The feeds are still read on the periodic poll, which keeps the
+            // cursors current for the day a topic is switched back on.
+            val removed = HttpJson.delete(
+                context,
+                RolltopPrefs.buildUrl(context, "/api/push/subscription"),
+                JSONObject().put("endpoint", subscription.endpoint),
+                csrf
+            )
+            return when (NativePushPolicy.uploadResult(removed?.statusCode)) {
+                PushUploadResult.RETRY -> transientResult()
+                else -> Result.success()
+            }
+        }
+
         val body = JSONObject().apply {
             put("endpoint", subscription.endpoint)
             put("keys", JSONObject().apply {
                 put("p256dh", subscription.p256dh)
                 put("auth", subscription.auth)
             })
+            // The server pushes only for these, so a device that wants only
+            // its calendar is not woken for every mail. A server from before
+            // the choice ignores the field and this app still announces only
+            // what is switched on.
+            put("topics", topics.toJSON())
         }
         val response = HttpJson.post(
             context,

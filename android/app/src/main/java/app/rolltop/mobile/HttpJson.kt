@@ -49,6 +49,23 @@ object HttpJson {
         readTimeoutMillis = readTimeoutMillis
     )
 
+    internal fun delete(
+        context: Context,
+        url: String,
+        body: JSONObject,
+        csrfToken: String,
+        connectTimeoutMillis: Int = 5_000,
+        readTimeoutMillis: Int = 5_000
+    ): HttpJsonResponse? = request(
+        context = context,
+        url = url,
+        method = "DELETE",
+        body = body,
+        csrfToken = csrfToken,
+        connectTimeoutMillis = connectTimeoutMillis,
+        readTimeoutMillis = readTimeoutMillis
+    )
+
     private fun request(
         context: Context,
         url: String,

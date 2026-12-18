@@ -109,6 +109,50 @@ export async function androidPushSubscription(): Promise<AndroidPushSubscription
   };
 }
 
+/**
+ * What the Android app announces on this device, chosen in the account menu as
+ * a browser chooses its own. `available` is false while the app only hosts the
+ * agenda widget for the installed web app, which notifies by itself; `allowed`
+ * is whether Android lets the app post notifications at all.
+ */
+export type AndroidNotificationTopics = {
+  mail: boolean;
+  calendar: boolean;
+  available: boolean;
+  allowed: boolean;
+};
+
+/** Read the device's choice; null from an app that predates it, which keeps its own behaviour. */
+export async function androidNotificationTopics(): Promise<AndroidNotificationTopics | null> {
+  if (!androidNativeAvailable()) return null;
+  try {
+    return parseAndroidNotificationTopics(await nativeRequest("notificationTopics", {}));
+  } catch {
+    return null;
+  }
+}
+
+/** Save the device's choice; the app uploads it with its push endpoint. */
+export async function setAndroidNotificationTopics(topics: { mail: boolean; calendar: boolean }): Promise<AndroidNotificationTopics> {
+  const result = parseAndroidNotificationTopics(
+    await nativeRequest("setNotificationTopics", { topics: { mail: topics.mail, calendar: topics.calendar } })
+  );
+  if (!result) throw new Error("Android returned an invalid notification choice.");
+  return result;
+}
+
+function parseAndroidNotificationTopics(result: unknown): AndroidNotificationTopics | null {
+  if (!result || typeof result !== "object") return null;
+  const value = result as Partial<Record<keyof AndroidNotificationTopics, unknown>>;
+  if (typeof value.mail !== "boolean" || typeof value.calendar !== "boolean") return null;
+  return {
+    mail: value.mail,
+    calendar: value.calendar,
+    available: value.available !== false,
+    allowed: value.allowed !== false
+  };
+}
+
 /** Start or refresh native push registration after the web session authenticates. */
 export async function registerAndroidPush(): Promise<void> {
   if (!androidNativeAvailable()) return;

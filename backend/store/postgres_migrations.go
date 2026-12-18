@@ -860,6 +860,19 @@ var postgresMigrations = []postgresMigration{
 				ON CONFLICT DO NOTHING`,
 		},
 	},
+	{
+		// What one endpoint is told about. A reader who wants their phone to
+		// remind them of appointments and stay quiet about mail had one switch
+		// for both. Mail covers what arriving mail announces -- new mail, mail
+		// back from a snooze, a ticket found in a message -- and calendar the
+		// reminders of events. Every endpoint that exists was told about both,
+		// so both start on.
+		Version: "0023-web-push-topics",
+		Statements: []string{
+			`ALTER TABLE web_push_subscriptions ADD COLUMN notify_mail bigint NOT NULL DEFAULT 1`,
+			`ALTER TABLE web_push_subscriptions ADD COLUMN notify_calendar bigint NOT NULL DEFAULT 1`,
+		},
+	},
 }
 
 func postgresMigrationChecksum(m postgresMigration) string {

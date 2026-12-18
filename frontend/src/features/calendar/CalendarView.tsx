@@ -9,6 +9,7 @@ import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as Reac
 import { ApiError, api } from "../../api";
 import type { CalendarEvent, CalendarEventInput, CalendarSummary } from "../../types";
 import type { AddToast, LocationState } from "../../appTypes";
+import type { NotificationScope, NotificationTopic, NotificationTopics } from "../../lib/notificationTopics";
 import { Icon } from "../../components/Icon";
 import { messageFromError } from "../../lib/errors";
 import { displayDateTime } from "../../lib/format";
@@ -169,8 +170,9 @@ export function CalendarView({
   location,
   navigate,
   replaceRoute,
-  notificationsEnabled,
-  toggleNotifications,
+  notificationTopics,
+  notificationScope,
+  setNotificationTopic,
   addToast
 }: {
   csrf: string;
@@ -180,11 +182,14 @@ export function CalendarView({
   /** replaceRoute drops a link's one-time query without a history entry of
    * its own, which Back would return to and open the dialog again from. */
   replaceRoute: (url: string) => void;
-  /** notificationsEnabled and toggleNotifications are the browser
-   * notification switch the account menu owns; the calendar asks the question
-   * once and hands the answer to the same switch. */
-  notificationsEnabled: boolean;
-  toggleNotifications: () => Promise<void>;
+  /** notificationTopics and setNotificationTopic are the browser
+   * notification switches the account menu owns; the calendar asks the
+   * question once and hands the answer to the calendar reminders switch alone,
+   * so saying yes here never turns on notifications about mail. */
+  notificationTopics: NotificationTopics;
+  /** Inside the Android app the switches are the app's, for the device. */
+  notificationScope: NotificationScope;
+  setNotificationTopic: (topic: NotificationTopic, on: boolean) => Promise<void>;
   addToast: AddToast;
 }) {
   // The routed day. The desktop draws the week it falls in; a phone starts its
@@ -198,7 +203,7 @@ export function CalendarView({
   // The reminder a notification asked to put off, from ?remind=. The picker
   // stays up until the reader chooses or dismisses; either clears the query.
   const remindEventID = reminderIntent(location.search);
-  const [reminderPromptOpen, setReminderPromptOpen] = useState(() => !notificationsEnabled && !reminderPromptAnswered(userID));
+  const [reminderPromptOpen, setReminderPromptOpen] = useState(() => !notificationTopics.calendar && !reminderPromptAnswered(userID));
   const [reminderPromptBusy, setReminderPromptBusy] = useState(false);
   const days = useMemo(() => (view ? mobileViewDays(view, routeDay) : weekDays(anchor)), [view, routeDay, anchor]);
   // The day and three-day views draw the week's own time grid over fewer days;
@@ -440,8 +445,11 @@ export function CalendarView({
 
   // The question is asked only while this browser cannot remind. A browser
   // that has refused notifications is not asked -- the answer is known -- and
-  // one that already reminds has nothing to be asked.
-  const canAskForReminders = typeof window !== "undefined" && "Notification" in window && Notification.permission !== "denied";
+  // one that already reminds has nothing to be asked. Inside the Android app
+  // the app reminds, and Android's own refusal is the known answer.
+  const canAskForReminders = notificationScope === "browser"
+    ? typeof window !== "undefined" && "Notification" in window && Notification.permission !== "denied"
+    : notificationScope === "device";
   const answerReminderPrompt = async (turnOn: boolean) => {
     markReminderPromptAnswered(userID);
     if (!turnOn) {
@@ -450,7 +458,7 @@ export function CalendarView({
     }
     setReminderPromptBusy(true);
     try {
-      await toggleNotifications();
+      await setNotificationTopic("calendar", true);
     } finally {
       setReminderPromptBusy(false);
       setReminderPromptOpen(false);
@@ -1201,7 +1209,7 @@ export function CalendarView({
           {view ? <MobileViewSwitch view={view} onChange={setMobileView} /> : null}
         </header>
 
-        {reminderPromptOpen && canAskForReminders && !notificationsEnabled && calendars.length > 0 ? (
+        {reminderPromptOpen && canAskForReminders && !notificationTopics.calendar && calendars.length > 0 ? (
           <div className="calendar-offline-notice calendar-reminder-prompt" role="status">
             <span>
               <Icon name="notifications" />

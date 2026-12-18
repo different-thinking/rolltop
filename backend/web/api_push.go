@@ -16,6 +16,15 @@ type webPushSubscriptionRequest struct {
 		P256DH string `json:"p256dh"`
 		Auth   string `json:"auth"`
 	} `json:"keys"`
+	// Topics is what this endpoint is told about. A request without it -- the
+	// Android app, a page from before the choice existed -- keeps what the
+	// endpoint already had, and a new endpoint is told about everything.
+	Topics *webPushTopicsPayload `json:"topics,omitempty"`
+}
+
+type webPushTopicsPayload struct {
+	Mail     bool `json:"mail"`
+	Calendar bool `json:"calendar"`
 }
 
 func (s *Server) apiPushVAPIDPublicKey(w http.ResponseWriter, r *http.Request) {
@@ -48,12 +57,22 @@ func (s *Server) apiPushSubscription(w http.ResponseWriter, r *http.Request) {
 		if !decodeJSON(w, r, &in) {
 			return
 		}
-		sub, err := s.store.SaveWebPushSubscription(r.Context(), cu.User.ID, store.WebPushSubscription{
+		var topics *store.WebPushTopics
+		if in.Topics != nil {
+			// An endpoint told about nothing is no endpoint: the page deletes
+			// its subscription instead, so a request asking for that is wrong.
+			if !in.Topics.Mail && !in.Topics.Calendar {
+				writeAPIError(w, http.StatusBadRequest, "a push subscription needs at least one topic")
+				return
+			}
+			topics = &store.WebPushTopics{Mail: in.Topics.Mail, Calendar: in.Topics.Calendar}
+		}
+		sub, err := s.store.SaveWebPushSubscriptionWithTopics(r.Context(), cu.User.ID, store.WebPushSubscription{
 			Endpoint:  strings.TrimSpace(in.Endpoint),
 			P256DH:    strings.TrimSpace(in.Keys.P256DH),
 			Auth:      strings.TrimSpace(in.Keys.Auth),
 			UserAgent: r.UserAgent(),
-		})
+		}, topics)
 		if err != nil {
 			// A rejected endpoint is the caller's fault, but a store failure is
 			// not: answering both with 400 hid outages behind a client error.
@@ -64,7 +83,10 @@ func (s *Server) apiPushSubscription(w http.ResponseWriter, r *http.Request) {
 			s.serverError(w, r, err)
 			return
 		}
-		writeJSON(w, map[string]any{"ok": true, "subscription_id": sub.ID})
+		writeJSON(w, map[string]any{
+			"ok": true, "subscription_id": sub.ID,
+			"topics": webPushTopicsPayload{Mail: sub.Topics.Mail, Calendar: sub.Topics.Calendar},
+		})
 	case http.MethodDelete:
 		if !s.verifyCSRF(w, r) {
 			return

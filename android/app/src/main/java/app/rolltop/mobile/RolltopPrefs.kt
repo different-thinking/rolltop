@@ -22,6 +22,10 @@ object RolltopPrefs {
     private const val KEY_NEW_MAIL_EVENT_ID = "new_mail_event_id"
     private const val KEY_REMINDER_USER_ID = "reminder_user_id"
     private const val KEY_REMINDER_EVENT_ID = "reminder_event_id"
+    private const val KEY_CALENDAR_REMINDER_USER_ID = "calendar_reminder_user_id"
+    private const val KEY_CALENDAR_REMINDER_EVENT_ID = "calendar_reminder_event_id"
+    private const val KEY_NOTIFY_MAIL = "notify_mail"
+    private const val KEY_NOTIFY_CALENDAR = "notify_calendar"
     private const val KEY_LAST_UPDATE_CHECK = "last_update_check"
     private const val KEY_READY_UPDATE_CODE = "ready_update_code"
     private const val KEY_READY_UPDATE_NAME = "ready_update_name"
@@ -50,6 +54,8 @@ object RolltopPrefs {
                 remove(KEY_NEW_MAIL_EVENT_ID)
                 remove(KEY_REMINDER_USER_ID)
                 remove(KEY_REMINDER_EVENT_ID)
+                remove(KEY_CALENDAR_REMINDER_USER_ID)
+                remove(KEY_CALENDAR_REMINDER_EVENT_ID)
                 remove(KEY_LAST_UPDATE_CHECK)
                 remove(KEY_READY_UPDATE_CODE)
                 remove(KEY_READY_UPDATE_NAME)
@@ -120,6 +126,58 @@ object RolltopPrefs {
             .remove(KEY_REMINDER_EVENT_ID)
             .commit()
     }
+
+    internal fun calendarReminderCursor(context: Context): NewMailCursor? {
+        val preferences = context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+        val userId = preferences.getLong(KEY_CALENDAR_REMINDER_USER_ID, 0)
+        if (userId <= 0 || !preferences.contains(KEY_CALENDAR_REMINDER_EVENT_ID)) return null
+        return NewMailCursor(userId, preferences.getLong(KEY_CALENDAR_REMINDER_EVENT_ID, 0).coerceAtLeast(0))
+    }
+
+    fun setCalendarReminderCursor(context: Context, userId: Long, eventId: Long): Boolean {
+        if (userId <= 0 || eventId < 0) return false
+        return context.getSharedPreferences(NAME, Context.MODE_PRIVATE).edit()
+            .putLong(KEY_CALENDAR_REMINDER_USER_ID, userId)
+            .putLong(KEY_CALENDAR_REMINDER_EVENT_ID, eventId)
+            .commit()
+    }
+
+    fun clearCalendarReminderCursor(context: Context) {
+        context.getSharedPreferences(NAME, Context.MODE_PRIVATE).edit()
+            .remove(KEY_CALENDAR_REMINDER_USER_ID)
+            .remove(KEY_CALENDAR_REMINDER_EVENT_ID)
+            .commit()
+    }
+
+    /**
+     * What this device is told about: mail (new mail and snoozed mail coming
+     * back) and calendar reminders, each switched on its own. Mail defaults on,
+     * which is what the app did before the choice existed. Calendar reminders
+     * default on too, except beside the server's installed calendar PWA, which
+     * reminds through the browser: reminding from both would say every
+     * appointment twice, the reason the mail PWA silences this app entirely
+     * (PwaHandoff.isWidgetHost). A choice the reader made always wins. It
+     * belongs to the device, not to a server or a user, so changing either
+     * keeps it.
+     */
+    internal fun notificationTopics(context: Context): NativeNotificationTopics {
+        val preferences = context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+        val calendar = if (preferences.contains(KEY_NOTIFY_CALENDAR)) {
+            preferences.getBoolean(KEY_NOTIFY_CALENDAR, true)
+        } else {
+            !PwaHandoff.calendarAppInstalled(context)
+        }
+        return NativeNotificationTopics(
+            mail = preferences.getBoolean(KEY_NOTIFY_MAIL, true),
+            calendar = calendar
+        )
+    }
+
+    internal fun setNotificationTopics(context: Context, topics: NativeNotificationTopics): Boolean =
+        context.getSharedPreferences(NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_NOTIFY_MAIL, topics.mail)
+            .putBoolean(KEY_NOTIFY_CALENDAR, topics.calendar)
+            .commit()
 
     fun lastUpdateCheck(context: Context): Long =
         context.getSharedPreferences(NAME, Context.MODE_PRIVATE).getLong(KEY_LAST_UPDATE_CHECK, 0)

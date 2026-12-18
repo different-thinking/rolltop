@@ -119,6 +119,11 @@ func (s *Server) notifySnoozeReminderWebPush(ctx context.Context, userID int64) 
 		if ctx.Err() != nil {
 			return true
 		}
+		if !sub.Topics.Mail {
+			// This endpoint asked not to hear about mail back from a snooze. Its cursor stays
+			// put; switching the topic back on lifts it to the high-water mark.
+			continue
+		}
 		events, count, cursor, err := s.store.SnoozeReminderEventsAfter(ctx, userID, sub.LastSnoozeReminderEventID, newMailNotificationEnvelopeLimit)
 		if err != nil {
 			if ctx.Err() == nil {
