@@ -713,7 +713,17 @@ export default function App() {
     const next = withNotificationTopic(current, topic, on);
     const label = topic === "mail" ? "Mail notifications" : "Calendar reminders";
     if (!anyNotificationTopic(next)) {
-      if (bootstrap?.csrf && webPushSupported()) await unsubscribeWebPush(bootstrap.csrf);
+      if (bootstrap?.csrf && webPushSupported()) {
+        try {
+          await unsubscribeWebPush(bootstrap.csrf);
+        } catch (err) {
+          // Only the browser's own push calls throw here (a failed server
+          // delete is swallowed), and the subscription may still be live, so
+          // the switch keeps showing what still reaches this browser.
+          addToast(`Notifications could not be paused: ${messageFromError(err)}`, "error");
+          return;
+        }
+      }
       commitNotificationTopics(next);
       addToast("Notifications paused for this browser.");
       return;
