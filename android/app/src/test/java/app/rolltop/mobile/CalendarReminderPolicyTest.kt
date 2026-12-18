@@ -146,6 +146,24 @@ class CalendarReminderPolicyTest {
     }
 
     @Test
+    fun aFirstReadStartsAnHourBackAndAnnouncesWhatItWasHanded() {
+        assertEquals(
+            "2026-12-18T08:30:00Z",
+            CalendarReminderPolicy.baselineSince(Instant.parse("2026-12-18T09:30:00.750Z"))
+        )
+        // No cursor: the read asked for `since`, so what came back is new.
+        val first = CalendarReminderPolicy.decide(null, 5, 40, 2)!!
+        assertEquals(NewMailCursor(5, 40), first.cursor)
+        assertTrue(first.shouldNotify)
+        // A server without `since` answers with its silent baseline.
+        assertFalse(CalendarReminderPolicy.decide(null, 5, 40, 0)!!.shouldNotify)
+        assertNull(CalendarReminderPolicy.decide(null, 0, 40, 2))
+        // With a cursor, the new-mail rule: another user starts silently.
+        assertTrue(CalendarReminderPolicy.decide(NewMailCursor(5, 30), 5, 40, 1)!!.shouldNotify)
+        assertFalse(CalendarReminderPolicy.decide(NewMailCursor(6, 30), 5, 40, 1)!!.shouldNotify)
+    }
+
+    @Test
     fun aReminderOfTheSameEventReplacesTheEarlierOne() {
         assertEquals(CalendarReminderPolicy.notificationTag(42), CalendarReminderPolicy.notificationTag(42))
         assertEquals("rolltop-calendar-reminder-42", CalendarReminderPolicy.notificationTag(42))

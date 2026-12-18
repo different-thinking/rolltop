@@ -1,6 +1,7 @@
 package app.rolltop.mobile
 
 import org.json.JSONObject
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
@@ -8,6 +9,7 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 
 /** One reminder from /api/notifications/calendar-reminders. */
@@ -131,6 +133,33 @@ internal object CalendarReminderPolicy {
         if (end.isAfter(now)) return true
         val due = reminder.dueAt ?: return false
         return !due.isBefore(end)
+    }
+
+    /**
+     * How far back an app without a cursor asks for reminders (the feed's
+     * `since`). A first read is usually the one the push of a reminder woke,
+     * so a baseline at the feed's high-water mark would step over that very
+     * reminder; without a working push it waits for the 15-minute poll, which
+     * this covers with room to spare. What is older is mostly over, and
+     * whatever of it is over is dropped by [stillWorthShowing] anyway.
+     */
+    val BASELINE_LOOKBACK: Duration = Duration.ofHours(1)
+
+    /** The feed's `since` for a first read at [now], to the second as the feed records it. */
+    fun baselineSince(now: Instant): String =
+        now.minus(BASELINE_LOOKBACK).truncatedTo(ChronoUnit.SECONDS).toString()
+
+    /**
+     * The cursor to keep after a read and whether to announce what it handed
+     * back. With a cursor this is the new-mail rule. Without one the read
+     * asked for `since`, so what it handed back is new to this app; a server
+     * from before `since` answers with its silent baseline (count 0), which
+     * announces nothing.
+     */
+    fun decide(previous: NewMailCursor?, userId: Long, cursor: Long, count: Int): NewMailCursorDecision? {
+        if (previous != null) return NewMailNotificationPolicy.decide(previous, userId, cursor, count)
+        if (userId <= 0 || cursor < 0 || count < 0) return null
+        return NewMailCursorDecision(NewMailCursor(userId, cursor), shouldNotify = count > 0)
     }
 
     /** One notification per event: a second reminder of the same event replaces the first. */

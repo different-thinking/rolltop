@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
@@ -131,6 +132,25 @@ func TestCalendarReminderFeedIsScopedToTheUser(t *testing.T) {
 	otherFeed := calendarReminderRequest(t, server, other, "/api/notifications/calendar-reminders?after=0")
 	if otherFeed.UserID != other.ID || otherFeed.Count != 1 || otherFeed.Reminders[0].EventID == ownerEvent.ID {
 		t.Fatalf("other feed = %+v", otherFeed)
+	}
+	// A client without a cursor that names when it became responsible is
+	// handed what was recorded since, and only its own.
+	since := url.QueryEscape(now.Add(-time.Minute).UTC().Format(time.RFC3339))
+	sinceFeed := calendarReminderRequest(t, server, owner, "/api/notifications/calendar-reminders?since="+since)
+	if sinceFeed.UserID != owner.ID || sinceFeed.Count != 1 || len(sinceFeed.Reminders) != 1 ||
+		sinceFeed.Reminders[0].EventID != ownerEvent.ID || sinceFeed.Cursor != baseline.Cursor {
+		t.Fatalf("since feed = %+v", sinceFeed)
+	}
+	later := url.QueryEscape(now.Add(time.Minute).UTC().Format(time.RFC3339))
+	laterFeed := calendarReminderRequest(t, server, owner, "/api/notifications/calendar-reminders?since="+later)
+	if laterFeed.Count != 0 || len(laterFeed.Reminders) != 0 || laterFeed.Cursor != baseline.Cursor {
+		t.Fatalf("since after every reminder = %+v", laterFeed)
+	}
+	bad := authenticatedSnoozeRequest(t, server, owner, http.MethodGet, "/api/notifications/calendar-reminders?since=yesterday", nil)
+	badResponse := httptest.NewRecorder()
+	server.apiCalendarReminderNotifications(badResponse, bad)
+	if badResponse.Code != http.StatusBadRequest {
+		t.Fatalf("unreadable since status = %d", badResponse.Code)
 	}
 }
 

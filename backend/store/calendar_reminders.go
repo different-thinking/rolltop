@@ -505,6 +505,33 @@ func (s *Store) CalendarReminderEventsAfter(ctx context.Context, userID, afterID
 	return events, count, cursor, nil
 }
 
+// CalendarReminderCursorSince is the cursor a client starts from when it
+// wants every reminder recorded at or after since: just ahead of the first
+// such reminder, or the high-water mark when there is none. It answers a
+// client that has no cursor yet but knows from when it is responsible -- an
+// app that was just installed or updated, woken by the push of the very
+// reminder a high-water baseline would have stepped over. The bound is the
+// first id at or after since rather than the last one before it, so a row
+// recorded at since is never behind the cursor whatever order ids were
+// handed out in.
+func (s *Store) CalendarReminderCursorSince(ctx context.Context, userID int64, since time.Time) (int64, error) {
+	if userID <= 0 {
+		return 0, errors.New("invalid user id")
+	}
+	var first, latest int64
+	err := s.mustDataDB(ctx, userID).QueryRowContext(ctx, `SELECT
+		(SELECT COALESCE(MIN(id), 0) FROM calendar_reminder_events WHERE user_id = ? AND created_at >= ?),
+		(SELECT COALESCE(MAX(id), 0) FROM calendar_reminder_events WHERE user_id = ?)`,
+		userID, timeUnix(since), userID).Scan(&first, &latest)
+	if err != nil {
+		return 0, err
+	}
+	if first == 0 {
+		return latest, nil
+	}
+	return first - 1, nil
+}
+
 // LatestCalendarReminderEventID establishes a silent baseline for a new client.
 func (s *Store) LatestCalendarReminderEventID(ctx context.Context, userID int64) (int64, error) {
 	if userID <= 0 {

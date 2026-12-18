@@ -302,7 +302,10 @@ internal object CalendarReminderPoller {
         if (base.isBlank()) return NewMailPollResult()
         val previous = RolltopPrefs.calendarReminderCursor(context)
         val path = if (previous == null) {
-            "/api/notifications/calendar-reminders"
+            // Not the high-water mark: the read that finds no cursor is usually
+            // the one a reminder's push woke, and that reminder is past it.
+            val since = URLEncoder.encode(CalendarReminderPolicy.baselineSince(Instant.now()), StandardCharsets.UTF_8.name())
+            "/api/notifications/calendar-reminders?since=$since"
         } else {
             "/api/notifications/calendar-reminders?after=${previous.eventId}"
         }
@@ -319,7 +322,7 @@ internal object CalendarReminderPoller {
         val userId = json.optLong("user_id", 0)
         val cursor = json.optLong("cursor", -1)
         val count = json.optInt("count", 0)
-        val decision = NewMailNotificationPolicy.decide(previous, userId, cursor, count)
+        val decision = CalendarReminderPolicy.decide(previous, userId, cursor, count)
             ?: return NewMailPollResult()
         val reminders = if (decision.shouldNotify && announce) CalendarReminderPolicy.parse(json) else emptyList()
         // Persist before posting so a restarted worker cannot remind twice.

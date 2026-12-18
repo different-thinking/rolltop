@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"rolltop/backend/store"
 )
@@ -46,7 +47,34 @@ func (s *Server) apiCalendarReminderNotifications(w http.ResponseWriter, r *http
 		return
 	}
 	rawAfter := strings.TrimSpace(r.URL.Query().Get("after"))
-	if rawAfter == "" {
+	rawSince := strings.TrimSpace(r.URL.Query().Get("since"))
+	var after int64
+	switch {
+	case rawAfter != "":
+		parsed, err := strconv.ParseInt(rawAfter, 10, 64)
+		if err != nil || parsed < 0 {
+			writeAPIError(w, http.StatusBadRequest, "invalid notification cursor")
+			return
+		}
+		after = parsed
+	case rawSince != "":
+		// A client without a cursor that knows from when it is responsible
+		// starts there instead of at the high-water mark, and is handed what
+		// was recorded since as a page like any other. A client that asks
+		// for this has to filter what is stale itself: the reminders are
+		// delivered however long ago they came due.
+		since, err := time.Parse(time.RFC3339, rawSince)
+		if err != nil {
+			writeAPIError(w, http.StatusBadRequest, "invalid notification start time")
+			return
+		}
+		cursor, err := s.store.CalendarReminderCursorSince(r.Context(), cu.User.ID, since)
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		after = cursor
+	default:
 		cursor, err := s.store.LatestCalendarReminderEventID(r.Context(), cu.User.ID)
 		if err != nil {
 			s.serverError(w, r, err)
@@ -55,11 +83,6 @@ func (s *Server) apiCalendarReminderNotifications(w http.ResponseWriter, r *http
 		writeJSON(w, apiCalendarReminderNotificationsResponse{
 			UserID: cu.User.ID, Cursor: cursor, Reminders: []apiCalendarReminderNotification{},
 		})
-		return
-	}
-	after, err := strconv.ParseInt(rawAfter, 10, 64)
-	if err != nil || after < 0 {
-		writeAPIError(w, http.StatusBadRequest, "invalid notification cursor")
 		return
 	}
 	events, count, cursor, err := s.store.CalendarReminderEventsAfter(r.Context(), cu.User.ID, after, calendarReminderPushLimit)

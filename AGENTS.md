@@ -368,7 +368,13 @@ site and in review.
   tap, and a cursor left behind would replay everything the day its topic is
   switched back on. Calendar reminders reach the app through the same feed a
   browser without push reads (`CalendarReminderPoller`), worded as the service
-  worker words them (`CalendarReminderPolicy`, keep the two in step).
+  worker words them (`CalendarReminderPolicy`, keep the two in step). The
+  app's first read starts from `?since=` an hour back, not from the feed's
+  silent high-water baseline (`Store.CalendarReminderCursorSince`): that read
+  is usually the one a reminder's push woke, and a baseline would step over
+  the very reminder that woke it. `since` delivers however stale what it
+  finds is, so a client asking for it filters what is over itself
+  (`stillWorthShowing`); a browser keeps the silent baseline.
 - Anything in the frontend waiting on work the server will announce waits on the
   announcement, not on a timer: `waitForChromeEvent` (`chromeEvents.ts`) is that
   wait, and the interval passed to it is the fallback for the announcement that
