@@ -418,7 +418,16 @@ func (p relayPass) run(ctx context.Context) (bool, error) {
 		}
 		recovering = true
 	}
-	uids := append([]uint32(nil), search.UIDs...)
+	uids := make([]uint32, 0, len(search.UIDs))
+	for _, uid := range search.UIDs {
+		// "UID n:*" names the highest UID in the folder when nothing is above
+		// n, because "*" is that UID. Outside recovery nothing at or below the
+		// position is ever a candidate: it is decided, or it was in the folder
+		// before the rule began.
+		if recovering || uid > item.LastSourceUID {
+			uids = append(uids, uid)
+		}
+	}
 	sort.Slice(uids, func(i, j int) bool { return uids[i] < uids[j] })
 	decided, attempts, err := decidedUIDs(ctx, p.db, item, search.UIDValidity, uids)
 	if err != nil {
@@ -483,17 +492,16 @@ func (p relayPass) run(ctx context.Context) (bool, error) {
 func (p relayPass) relayOne(ctx context.Context, item rule, message syncer.FetchedMessage, uidValidity uint32, from string, envelope store.MailAccount, recipients []string, priorAttempts int, recovering bool) error {
 	size := int64(len(message.Raw))
 	if size > maxRelayBytes {
-		return recordOutcome(ctx, p.db, item, uidValidity, message.UID, sourceSummary{}, size, statusFailed,
+		return recordOutcome(ctx, p.db, item, uidValidity, message.UID, summarizeMessage(message.Raw), size, statusFailed,
 			fmt.Sprintf("The message is %d MB, larger than the %d MB a forward may carry.", size>>20, maxRelayBytes>>20))
 	}
-	relayed, summary, alreadyRelayed, err := relayedCopy(message.Raw, from, item.RelayToken, p.now())
+	relayed, summary, skip, err := relayedCopy(message.Raw, from, item.RelayToken, p.now())
 	if err != nil {
 		return recordOutcome(ctx, p.db, item, uidValidity, message.UID, summary, size, statusFailed,
 			"The message could not be read: "+err.Error())
 	}
-	if alreadyRelayed {
-		return recordOutcome(ctx, p.db, item, uidValidity, message.UID, summary, size, statusSkipped,
-			"This rule sent this message itself; forwarding it again would loop.")
+	if skip != "" {
+		return recordOutcome(ctx, p.db, item, uidValidity, message.UID, summary, size, statusSkipped, skip)
 	}
 	if recovering {
 		sent, err := sentMessageID(ctx, p.db, item, summary.MessageID)
@@ -511,22 +519,33 @@ func (p relayPass) relayOne(ctx context.Context, item rule, message syncer.Fetch
 		}
 	}
 	sendErr := p.sender.SendRaw(ctx, envelope, recipients, relayed)
+	// From here on the outcome is recorded even when the pass is being
+	// stopped: a send the server accepted and the ledger never heard of is
+	// sent a second time by the next pass.
+	recordCtx := context.WithoutCancel(ctx)
 	if sendErr == nil {
-		return recordOutcome(ctx, p.db, item, uidValidity, message.UID, summary, size, statusSent, "")
+		return recordOutcome(recordCtx, p.db, item, uidValidity, message.UID, summary, size, statusSent, "")
 	}
 	if errors.Is(sendErr, context.Canceled) || ctx.Err() != nil {
 		return sendErr
 	}
-	if isCredentialError(sendErr) {
+	// Only the server's answer to this message counts against it. A login
+	// problem, a connection that could not be made or was lost, and a 421
+	// (the server closing the session) say nothing about the message: they
+	// stop the pass, the message keeps the rule's position, and an outage of
+	// any length costs no mail.
+	code, answered := smtpReplyCode(sendErr)
+	var auth googletoken.AuthError
+	if errors.As(sendErr, &auth) || !answered || code == 421 {
 		return sendErr
 	}
 	// A message read during recovery sits below the rule's new position, where
 	// no later pass looks, so it gets one attempt and its outcome is final.
 	status := statusRetrying
-	if recovering || smtpPermanent(sendErr) || priorAttempts+1 >= maxAttempts {
+	if recovering || code >= 500 || priorAttempts+1 >= maxAttempts {
 		status = statusFailed
 	}
-	if err := recordOutcome(ctx, p.db, item, uidValidity, message.UID, summary, size, status, describeError(sendErr)); err != nil {
+	if err := recordOutcome(recordCtx, p.db, item, uidValidity, message.UID, summary, size, status, describeError(sendErr)); err != nil {
 		return err
 	}
 	if status == statusRetrying {
@@ -599,20 +618,38 @@ func retryDelay(failures int) time.Duration {
 	return min(delay, maxRetryDelay)
 }
 
-// smtpPermanent reports a 5xx answer: the server refused this message, and
-// sending the same bytes again will be refused the same way.
-func smtpPermanent(err error) bool {
+// smtpReplyCode is the outgoing server's reply code when err is the server
+// answering, and false when the error is the connection's: a dial, a TLS
+// handshake, a timeout or a dropped session.
+func smtpReplyCode(err error) (int, bool) {
 	var protocol *textproto.Error
-	return errors.As(err, &protocol) && protocol.Code >= 500 && protocol.Code < 600
+	if errors.As(err, &protocol) && protocol.Code >= 400 && protocol.Code < 600 {
+		return protocol.Code, true
+	}
+	return 0, false
 }
 
-// isCredentialError reports a login the server refused, on either side.
+// isCredentialError reports a login the server refused for good, on either
+// side -- the case that switches a rule off until the reader saves the right
+// password. A server that says it cannot check the login right now (SMTP 4xx,
+// IMAP [UNAVAILABLE]) or a connection lost during the login is not that case
+// and is retried like any other passing failure.
 func isCredentialError(err error) bool {
 	var auth googletoken.AuthError
 	if errors.As(err, &auth) {
-		return true
+		code, answered := smtpReplyCode(err)
+		return answered && code >= 500
 	}
-	return strings.Contains(strings.ToLower(err.Error()), "login to imap server")
+	message := strings.ToLower(err.Error())
+	if !strings.Contains(message, "login to imap server") {
+		return false
+	}
+	for _, passing := range []string{"unavailable", "temporar", "try again", "timeout", "deadline", "eof", "connection reset", "broken pipe", "closed"} {
+		if strings.Contains(message, passing) {
+			return false
+		}
+	}
+	return true
 }
 
 // describeError is what the reader sees about a failure. SMTP refusals are

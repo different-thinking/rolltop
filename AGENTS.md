@@ -553,7 +553,11 @@ site and in review.
   And a message is decided once (`plugin_forward_relay_messages`), the position
   moves only over the decided prefix so a retrying message holds everything
   behind it, and a copy carrying the rule's own `X-Rolltop-Relay` token is never
-  sent again. Nothing of the mail enters the mirror, the blob store or search.
+  sent again -- nor is a delivery report, an automatic reply or mail the
+  receiving server called spam, because the copy goes out under the reader's
+  own sender. Only the server's answer to a message counts as an attempt on it;
+  an outage waits with backoff and costs no mail. Nothing of the mail enters the
+  mirror, the blob store or search.
 - Keep IMAP credentials and OAuth tokens encrypted with `ROLLTOP_MASTER_KEY`.
 - **The compose editor renders line breaks that are not in the markup, so the
   outgoing HTML has to be given them** (`convertTextNewlinesToBreaks`, called

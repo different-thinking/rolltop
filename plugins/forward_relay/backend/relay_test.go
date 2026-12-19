@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"rolltop/backend/googletoken"
 	"rolltop/backend/imapclient"
 	"rolltop/backend/plugins"
 	"rolltop/backend/store"
@@ -83,10 +84,19 @@ func (m *fakeMailbox) SearchMailboxUIDsSince(_ context.Context, _ store.MailAcco
 		return out, nil
 	}
 	day := since.Truncate(24 * time.Hour)
+	var highest uint32
 	for uid, msg := range m.messages {
+		if uid > highest {
+			highest = uid
+		}
 		if uid > afterUID && (since.IsZero() || !msg.InternalDate.Before(day)) {
 			out.UIDs = append(out.UIDs, uid)
 		}
+	}
+	// "UID SEARCH UID n:*" with nothing above n answers the highest UID in
+	// the folder, because "*" is that UID and a range reads either way round.
+	if len(out.UIDs) == 0 && highest > 0 && since.IsZero() {
+		out.UIDs = []uint32{highest}
 	}
 	sort.Slice(out.UIDs, func(i, j int) bool { return out.UIDs[i] < out.UIDs[j] })
 	return out, nil
@@ -428,15 +438,102 @@ func TestRetryingGivesUpAfterMaxAttempts(t *testing.T) {
 	item := f.createRule(t)
 	f.mailbox.deliver(invoice(1), time.Now())
 	for i := 0; i < maxAttempts; i++ {
-		f.sender.errs = []error{errors.New("connect to SMTP server: connection refused")}
+		f.sender.errs = []error{&textproto.Error{Code: 452, Msg: "4.2.2 mailbox full"}}
 		_, _ = f.pass(t, item)
 	}
 	entries := f.ledger(t, item)
 	if len(entries) != 1 || entries[0].Status != statusFailed || entries[0].Attempts != maxAttempts {
 		t.Fatalf("ledger = %+v", entries)
 	}
-	if entries[0].Error != "The outgoing server could not be reached." {
+	if !strings.Contains(entries[0].Error, "452") {
 		t.Fatalf("error shown = %q", entries[0].Error)
+	}
+}
+
+func TestOutgoingServerOutageCostsNoMail(t *testing.T) {
+	f := newFixture(t)
+	item := f.createRule(t)
+	f.mailbox.deliver(invoice(1), time.Now())
+	outages := []error{
+		errors.New("connect to SMTP server: dial tcp: connection refused"),
+		&textproto.Error{Code: 421, Msg: "4.7.0 too many connections"},
+		googletoken.AuthError{Err: &textproto.Error{Code: 454, Msg: "4.7.0 temporary authentication failure"}},
+	}
+	for i := 0; i < 3*maxAttempts; i++ {
+		f.sender.errs = []error{outages[i%len(outages)]}
+		if _, err := f.pass(t, item); err == nil {
+			t.Fatal("an outage did not stop the pass")
+		}
+	}
+	if entries := f.ledger(t, item); len(entries) != 0 {
+		t.Fatalf("an outage was counted against the message: %+v", entries)
+	}
+	if _, err := f.pass(t, item); err != nil {
+		t.Fatal(err)
+	}
+	if entries := f.ledger(t, item); f.sender.count() != 1 || len(entries) != 1 || entries[0].Status != statusSent {
+		t.Fatalf("sent=%d ledger=%+v, want the message sent once the server was back", f.sender.count(), entries)
+	}
+}
+
+func TestPositionIsNotReadBackFromTheHighestUID(t *testing.T) {
+	f := newFixture(t)
+	item := f.createRule(t)
+	f.mailbox.deliver(invoice(1), time.Now())
+	if _, err := f.pass(t, item); err != nil {
+		t.Fatal(err)
+	}
+	// The next searches name UID 1 again ("UID 2:*" answers the highest UID).
+	// Its ledger row is pruned eventually; the position alone must keep it.
+	if _, err := f.db(t).ExecContext(context.Background(), `DELETE FROM plugin_forward_relay_messages WHERE user_id = ?`, f.owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pass(t, item); err != nil {
+		t.Fatal(err)
+	}
+	if f.sender.count() != 1 {
+		t.Fatalf("sent %d copies, want the message once", f.sender.count())
+	}
+}
+
+func TestCredentialErrorsAreOnlyRefusals(t *testing.T) {
+	cases := map[string]struct {
+		err  error
+		want bool
+	}{
+		"imap refused":     {errors.New("login to IMAP server w0.example: NO [AUTHENTICATIONFAILED] invalid credentials"), true},
+		"imap unavailable": {errors.New("login to IMAP server w0.example: NO [UNAVAILABLE] try again later"), false},
+		"imap dropped":     {errors.New("login to IMAP server w0.example: EOF"), false},
+		"smtp refused":     {googletoken.AuthError{Err: &textproto.Error{Code: 535, Msg: "5.7.8 bad credentials"}}, true},
+		"smtp temporary":   {googletoken.AuthError{Err: &textproto.Error{Code: 454, Msg: "4.7.0 try later"}}, false},
+		"smtp dropped":     {googletoken.AuthError{Err: errors.New("EOF")}, false},
+		"not a login":      {errors.New("connect to SMTP server: connection refused"), false},
+	}
+	for name, tc := range cases {
+		if got := isCredentialError(tc.err); got != tc.want {
+			t.Errorf("%s: isCredentialError = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+func TestStoredPasswordIsNotSentToANewServer(t *testing.T) {
+	f := newFixture(t)
+	item := f.createRule(t)
+	form := ruleForm()
+	form["imap"] = map[string]any{"host": "w0123.kasserver.example", "username": "m0123"}
+	form["smtp"] = map[string]any{"host": "smtp.elsewhere.example", "security": "tls"}
+	path := fmt.Sprintf("plugins/forward_relay/rules/%d", item.ID)
+	if code, out := f.call(t, f.owner.ID, http.MethodPut, path, form); code != http.StatusBadRequest {
+		t.Fatalf("saved a new outgoing server with the stored password: %d %v", code, out)
+	}
+	form["imap"] = map[string]any{"host": "w0123.kasserver.example", "username": "m0123", "password": "secret-imap"}
+	if code, out := f.call(t, f.owner.ID, http.MethodPut, path, form); code != http.StatusOK {
+		t.Fatalf("refused the new outgoing server with the password typed again: %d %v", code, out)
+	}
+	form["imap"] = map[string]any{"host": "w0123.kasserver.example", "username": "m0123"}
+	form["name"] = "renamed"
+	if code, out := f.call(t, f.owner.ID, http.MethodPut, path, form); code != http.StatusOK {
+		t.Fatalf("refused an edit that keeps the server the password already goes to: %d %v", code, out)
 	}
 }
 

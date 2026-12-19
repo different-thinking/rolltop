@@ -474,6 +474,14 @@ func prepareRule(masterKey []byte, userID int64, existing *rule, in ruleInput) (
 	}
 	sameLogin := in.SMTP.SameLogin == nil || *in.SMTP.SameLogin
 	if sameLogin {
+		// The stored mailbox password goes only where it went before: to the
+		// mailbox's own server, or to the outgoing server it was already
+		// sent to. Pointing a saved rule at any other host would hand that
+		// host the password without the reader having typed it again.
+		if in.IMAP.Password == "" && existing != nil && !strings.EqualFold(item.SMTPHost, item.IMAPHost) &&
+			(existing.SMTPUsername != "" || !strings.EqualFold(existing.SMTPHost, item.SMTPHost) || existing.SMTPPort != item.SMTPPort) {
+			return rule{}, errors.New("enter the mailbox password again to send it to another outgoing server")
+		}
 		item.SMTPUsername = ""
 		item.EncryptedSMTPPassword = ""
 	} else {

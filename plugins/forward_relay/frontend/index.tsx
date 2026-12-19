@@ -89,7 +89,9 @@ function draftFromRule(rule: Rule): Draft {
   return {
     id: rule.id,
     name: rule.name,
-    enabled: rule.enabled,
+    // A rule switched off for a refused login is saved to be switched back on:
+    // entering the right password is the whole point of opening it.
+    enabled: rule.enabled || rule.state === "needs_credentials",
     imap_host: rule.imap.host,
     imap_port: String(rule.imap.port || 993),
     imap_username: rule.imap.username,

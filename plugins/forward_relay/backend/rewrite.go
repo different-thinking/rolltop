@@ -21,8 +21,9 @@ import (
 )
 
 // relayHeader carries the rule's token on every copy it sends. A message that
-// already carries this rule's token is one the rule sent itself -- a forward
-// address that leads back into the watched mailbox -- and is never sent again.
+// carries this rule's token is one the rule sent itself -- a forward address
+// that leads back into the watched mailbox, or a report about a copy -- and is
+// never sent again.
 const relayHeader = "X-Rolltop-Relay"
 
 // droppedHeaders are removed from the copy rather than carried over.
@@ -143,33 +144,39 @@ func renameField(field headerField, name string) []byte {
 
 // relayedCopy builds the message a rule sends: the original with its sender
 // replaced by from, the rule's token added, and the delivery headers of the
-// watched mailbox removed. alreadyRelayed reports that the original already
-// carries this rule's token, in which case nothing is built.
-func relayedCopy(raw []byte, from, token string, now time.Time) (out []byte, summary sourceSummary, alreadyRelayed bool, err error) {
+// watched mailbox removed. A non-empty skip says why the original must not be
+// sent on at all (skipReason), in which case nothing is built.
+func relayedCopy(raw []byte, from, token string, now time.Time) (out []byte, summary sourceSummary, skip string, err error) {
 	header, body, newline, err := splitMessage(raw)
 	if err != nil {
-		return nil, sourceSummary{}, false, err
+		return nil, sourceSummary{}, "", err
 	}
 	fields, err := parseHeaderFields(header)
 	if err != nil {
-		return nil, sourceSummary{}, false, err
+		return nil, sourceSummary{}, "", err
 	}
 	summary = summarize(fields)
-	hasDate := false
+	if skip = skipReason(raw, fields, token); skip != "" {
+		return nil, summary, skip, nil
+	}
+	hasDate, hasMessageID := false, false
 	var kept bytes.Buffer
 	for _, field := range fields {
 		switch {
-		case field.name == textproto.CanonicalMIMEHeaderKey(relayHeader):
-			if strings.TrimSpace(fieldValue(field)) == token {
-				return nil, summary, true, nil
-			}
-			kept.Write(field.raw)
 		case droppedHeaders[field.name]:
 		case renamedHeaders[field.name] != "":
 			kept.Write(renameField(field, renamedHeaders[field.name]))
 		default:
-			if field.name == "Date" {
+			switch field.name {
+			case "Date":
 				hasDate = true
+			case "Message-Id":
+				if fieldValue(field) == "" {
+					// An empty Message-ID names nothing; the copy gets one
+					// of its own below rather than carrying two.
+					continue
+				}
+				hasMessageID = true
 			}
 			kept.Write(field.raw)
 		}
@@ -178,7 +185,7 @@ func relayedCopy(raw []byte, from, token string, now time.Time) (out []byte, sum
 	b.Grow(len(raw) + 256)
 	b.WriteString("From: " + from + newline)
 	b.WriteString(relayHeader + ": " + token + newline)
-	if summary.MessageID == "" {
+	if !hasMessageID {
 		b.WriteString("Message-ID: " + smtpclient.NewMessageID(fromAddressOnly(from)) + newline)
 	}
 	if !hasDate {
@@ -190,7 +197,64 @@ func relayedCopy(raw []byte, from, token string, now time.Time) (out []byte, sum
 	} else {
 		b.Write(body)
 	}
-	return b.Bytes(), summary, false, nil
+	return b.Bytes(), summary, "", nil
+}
+
+// Reasons a message is recorded as skipped rather than sent on.
+const (
+	skipOwnCopy = "This rule sent this message itself, or it answers a copy the rule sent; forwarding it would loop."
+	skipBounce  = "A delivery report or automatic reply is not forwarded, so a refusal cannot bounce back and forth."
+	skipSpam    = "The mail server marked this message as spam. Spam is not sent on under your sender address."
+)
+
+// skipReason says why a message must not be relayed, or "" when it may be.
+//
+//   - Anything that carries the rule's token, in its header or anywhere below
+//     it, is the rule's own copy or a reply quoting one: a delivery report
+//     carries the refused copy's header in its body. The token is random, so
+//     finding it is never a coincidence.
+//   - A delivery report or an automatic reply is never forwarded. The copy's
+//     envelope sender is the From address; where that address delivers back
+//     into the watched mailbox, forwarding the reply would answer it again.
+//   - Mail the receiving server marked as spam is not sent on: the copy goes
+//     out under the reader's own sender, which the recipient trusts. Only a
+//     "yes" is read (mailparse.SpamVerdict), so a forged header can keep mail
+//     back but never push it through.
+func skipReason(raw []byte, fields []headerField, token string) string {
+	if token != "" && bytes.Contains(raw, []byte(token)) {
+		return skipOwnCopy
+	}
+	header := make(mail.Header, len(fields))
+	for _, field := range fields {
+		header[field.name] = append(header[field.name], fieldValue(field))
+	}
+	if strings.TrimSpace(header.Get("Return-Path")) == "<>" {
+		return skipBounce
+	}
+	contentType := strings.ToLower(header.Get("Content-Type"))
+	if strings.Contains(contentType, "multipart/report") && strings.Contains(contentType, "delivery-status") {
+		return skipBounce
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(header.Get("Auto-Submitted"))), "auto-replied") {
+		return skipBounce
+	}
+	if mailparse.SpamVerdict(header) {
+		return skipSpam
+	}
+	return ""
+}
+
+// summarizeMessage reads what the history records from the header alone.
+func summarizeMessage(raw []byte) sourceSummary {
+	header, _, _, err := splitMessage(raw)
+	if err != nil {
+		return sourceSummary{}
+	}
+	fields, err := parseHeaderFields(header)
+	if err != nil {
+		return sourceSummary{}
+	}
+	return summarize(fields)
 }
 
 func summarize(fields []headerField) sourceSummary {

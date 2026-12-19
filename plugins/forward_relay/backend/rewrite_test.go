@@ -34,9 +34,9 @@ const invoiceMessage = "Return-Path: <billing@vendor.example>\r\n" +
 	"--b1--\r\n"
 
 func TestRelayedCopyReplacesSenderAndKeepsBodyByteForByte(t *testing.T) {
-	out, summary, looped, err := relayedCopy([]byte(invoiceMessage), "rechnung-gw@different.example", "tok1", time.Now())
-	if err != nil || looped {
-		t.Fatalf("relayedCopy err=%v looped=%v", err, looped)
+	out, summary, skip, err := relayedCopy([]byte(invoiceMessage), "rechnung-gw@different.example", "tok1", time.Now())
+	if err != nil || skip != "" {
+		t.Fatalf("relayedCopy err=%v skip=%q", err, skip)
 	}
 	msg, err := mail.ReadMessage(bytes.NewReader(out))
 	if err != nil {
@@ -82,14 +82,14 @@ func TestRelayedCopyRecognisesItsOwnCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, looped, err := relayedCopy(first, "gw@different.example", "tok1", time.Now()); err != nil || !looped {
-		t.Fatalf("own copy not recognised: looped=%v err=%v", looped, err)
+	if _, _, skip, err := relayedCopy(first, "gw@different.example", "tok1", time.Now()); err != nil || skip != skipOwnCopy {
+		t.Fatalf("own copy not recognised: skip=%q err=%v", skip, err)
 	}
 	// Another rule's copy is ordinary mail to this one, and keeps the first
 	// rule's marker beside its own.
-	second, _, looped, err := relayedCopy(first, "other@different.example", "tok2", time.Now())
-	if err != nil || looped {
-		t.Fatalf("another rule's copy refused: looped=%v err=%v", looped, err)
+	second, _, skip, err := relayedCopy(first, "other@different.example", "tok2", time.Now())
+	if err != nil || skip != "" {
+		t.Fatalf("another rule's copy refused: skip=%q err=%v", skip, err)
 	}
 	msg, err := mail.ReadMessage(bytes.NewReader(second))
 	if err != nil {
@@ -100,9 +100,40 @@ func TestRelayedCopyRecognisesItsOwnCopy(t *testing.T) {
 	}
 }
 
+func TestRelayedCopySkipsWhatMustNotGoOut(t *testing.T) {
+	// A delivery report about a refused copy quotes the copy's header in its
+	// body, and the report itself is from the mailer daemon.
+	first, _, _, err := relayedCopy([]byte(invoiceMessage), "gw@different.example", "tok1", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := "From: MAILER-DAEMON@mx.example\r\nTo: gw@different.example\r\nSubject: Undelivered\r\n" +
+		"Content-Type: multipart/mixed; boundary=r\r\n\r\n--r\r\nContent-Type: message/rfc822\r\n\r\n" +
+		string(first) + "\r\n--r--\r\n"
+	cases := map[string]struct {
+		raw  string
+		want string
+	}{
+		"report quoting the copy": {report, skipOwnCopy},
+		"null sender":             {"Return-Path: <>\r\nFrom: a@b.example\r\nSubject: x\r\n\r\nbody", skipBounce},
+		"delivery status":         {"From: postmaster@b.example\r\nContent-Type: multipart/report; report-type=delivery-status; boundary=x\r\n\r\n--x--\r\n", skipBounce},
+		"auto reply":              {"From: a@b.example\r\nAuto-Submitted: auto-replied (vacation)\r\nSubject: Out of office\r\n\r\nbody", skipBounce},
+		"spam":                    {"From: a@b.example\r\nX-Spam-Flag: YES\r\nSubject: Rechnung\r\n\r\nbody", skipSpam},
+		"spam status":             {"From: a@b.example\r\nX-Spam-Status: Yes, score=9.1\r\nSubject: Rechnung\r\n\r\nbody", skipSpam},
+		"not spam":                {"From: a@b.example\r\nX-Spam-Flag: NO\r\nSubject: Rechnung\r\n\r\nbody", ""},
+		"auto generated":          {"From: a@b.example\r\nAuto-Submitted: auto-generated\r\nSubject: Rechnung\r\n\r\nbody", ""},
+	}
+	for name, tc := range cases {
+		_, _, skip, err := relayedCopy([]byte(tc.raw), "gw@different.example", "tok1", time.Now())
+		if err != nil || skip != tc.want {
+			t.Errorf("%s: skip=%q err=%v, want %q", name, skip, err, tc.want)
+		}
+	}
+}
+
 func TestRelayedCopyHandlesBareNewlinesAndMissingHeaders(t *testing.T) {
 	raw := "From: a@vendor.example\nSubject: hi\n\nbody\n"
-	out, summary, _, err := relayedCopy([]byte(raw), formatFrom("Rechnungseingang Müller", "gw@different.example"), "t", time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC))
+	out, summary, _, err := relayedCopy([]byte(raw), formatFrom("Rechnungseingang Müller", "gw@different.example"), "tok-bare-newlines", time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -37,14 +37,24 @@ upload mail, for example).
   replaced (the original stays as `X-Original-From`, `Sender` as
   `X-Original-Sender`), `Return-Path`, `Delivered-To` and the DKIM/ARC
   signatures that covered the old `From` are dropped, and an `X-Rolltop-Relay`
-  header carries the rule's token. A message carrying the rule's own token is
-  never forwarded again, so a recipient that leads back into the watched mailbox
-  cannot loop. The SMTP envelope sender is the From address.
-- A message the outgoing server refuses for a passing reason (4xx, connection
-  lost) holds the rule's position and is retried with backoff, up to twelve
-  attempts; a 5xx refusal is final. Either way it is recorded, and the rule moves
-  on, so one bad message never stops the rule. A refused login switches the rule
-  off with "Login refused" until it is saved with the right password.
+  header carries the rule's token. The SMTP envelope sender is the From address.
+- Some mail is recorded as skipped instead of sent: anything carrying the rule's
+  own token (its own copy coming back, or a delivery report quoting one), other
+  delivery reports and automatic replies (`Return-Path: <>`,
+  `multipart/report; report-type=delivery-status`, `Auto-Submitted:
+  auto-replied`), and mail the receiving server marked as spam — the copy goes
+  out under your own sender, which the recipient trusts.
+- A message the outgoing server refuses for a passing reason (a 4xx answer to
+  the message) holds the rule's position and is retried with backoff, up to
+  twelve attempts; a 5xx refusal is final. Either way it is recorded, and the
+  rule moves on, so one bad message never stops the rule. An outage — the server
+  unreachable, a dropped connection, a 421, a login it cannot check right now —
+  counts against no message: the rule waits with backoff and sends when the
+  server is back. A refused login switches the rule off with "Login refused"
+  until it is saved with the right password; opening the rule to do that turns
+  it back on.
+- A saved password is only ever sent where it already went. Pointing a rule's
+  outgoing server at another host needs the mailbox password typed again.
 - If the server renumbers the folder (a new `UIDVALIDITY`), the rule restarts at
   the new end of the folder and looks back to its last check, skipping what it
   already sent by Message-ID.
