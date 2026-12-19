@@ -317,6 +317,21 @@ func (s *Server) ForwardMessage(ctx context.Context, userID, messageID int64, to
 	return s.syncer.ForwardMessage(ctx, userID, messageID, to, headers)
 }
 
+func (s *Server) SendUserNotice(ctx context.Context, userID int64, notice plugins.UserNotice) error {
+	if s == nil || s.syncer == nil {
+		return errors.New("sync service is not configured")
+	}
+	if s.syncer.Sender == nil {
+		s.syncer.Sender = s.sender
+	}
+	if len(s.syncer.MasterKey) == 0 {
+		s.syncer.MasterKey = s.masterKey
+	}
+	return s.syncer.SendUserNotice(ctx, userID, notice)
+}
+
+var _ plugins.UserNoticeHost = (*Server)(nil)
+
 func (s *Server) RegisterProtectedAPI(pluginID string, route plugins.ProtectedAPIRoute) (plugins.ProtectedAPIRouteHandle, error) {
 	handle, err := s.protectedAPIRouteRegistry().register(pluginID, route)
 	if err != nil {

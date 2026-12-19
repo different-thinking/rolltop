@@ -42,6 +42,7 @@ type Rule = {
   next_retry_at: number;
   forwarded_total: number;
   failed_total: number;
+  notify_failures: boolean;
   recent: HistoryEntry[];
 };
 
@@ -63,6 +64,7 @@ type Draft = {
   from_name: string;
   from_address: string;
   forward_to: string;
+  notify_failures: boolean;
 };
 
 const emptyDraft: Draft = {
@@ -82,7 +84,8 @@ const emptyDraft: Draft = {
   smtp_password: "",
   from_name: "",
   from_address: "",
-  forward_to: ""
+  forward_to: "",
+  notify_failures: true
 };
 
 function draftFromRule(rule: Rule): Draft {
@@ -105,7 +108,8 @@ function draftFromRule(rule: Rule): Draft {
     smtp_password: "",
     from_name: rule.from_name,
     from_address: rule.from_address,
-    forward_to: rule.forward_to
+    forward_to: rule.forward_to,
+    notify_failures: rule.notify_failures
   };
 }
 
@@ -131,7 +135,8 @@ function payload(draft: Draft) {
     },
     from_name: draft.from_name,
     from_address: draft.from_address,
-    forward_to: draft.forward_to
+    forward_to: draft.forward_to,
+    notify_failures: draft.notify_failures
   };
 }
 
@@ -296,6 +301,19 @@ function RuleForm({ draft, existing, saving, onChange, onSubmit, onCancel }: {
         Creating a rule logs in to both servers once to check the settings; saving an edit checks
         again whichever connection it changed. The outgoing server has to allow sending as the From
         address above.
+      </p>
+
+      <h3>When something goes wrong</h3>
+      <div className="checks">
+        <label>
+          <input type="checkbox" checked={draft.notify_failures} onChange={(event) => onChange({ notify_failures: event.target.checked })} />
+          {" "}Email me
+        </label>
+      </div>
+      <p className="muted">
+        A message to your own address, sent from your primary sending identity: when a login is
+        refused, when forwarding has not worked for two hours (and again once it works), and when a
+        message could not be forwarded. Each is sent once.
       </p>
       <div className="form-actions">
         <button type="submit" disabled={saving}>{saving ? "Checking…" : existing ? "Save" : "Create rule"}</button>

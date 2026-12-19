@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"net/mail"
 	"net/textproto"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -233,18 +232,33 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err := filepath.Glob(filepath.Join("..", "migrations", "user", "*.sql"))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("forward relay migrations not found: %v", err)
+	// The migrations are read and split by the loader the server uses, so a
+	// file it cannot split fails here rather than at the first deploy.
+	manifests, err := plugins.LoadManifests(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, file := range files {
-		migration, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
+	applied := 0
+	for _, manifest := range manifests {
+		if manifest.ID != pluginID {
+			continue
 		}
-		if _, err := db.ExecContext(ctx, string(migration)); err != nil {
-			t.Fatalf("apply %s: %v", filepath.Base(file), err)
+		for _, migration := range manifest.Migrations {
+			for _, column := range migration.EnsureColumns {
+				if _, err := db.ExecContext(ctx, column.DDL); err != nil {
+					t.Fatalf("apply %s: %v", migration.ID, err)
+				}
+			}
+			for _, stmt := range migration.Statements {
+				if _, err := db.ExecContext(ctx, stmt); err != nil {
+					t.Fatalf("apply %s: %v", migration.ID, err)
+				}
+			}
+			applied++
 		}
+	}
+	if applied == 0 {
+		t.Fatal("forward relay migrations not found")
 	}
 	mailbox := newFakeMailbox(7)
 	sender := &fakeSender{}

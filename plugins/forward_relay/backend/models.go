@@ -19,7 +19,8 @@ const ruleColumns = `id, user_id, name, enabled, imap_host, imap_port, imap_use_
 	relay_token, source_uidvalidity, last_source_uid, watch_started_at,
 	recover_from, recover_until_uid, state, last_error,
 	last_checked_at, last_forwarded_at, next_retry_at, forwarded_total,
-	failed_total, created_at, updated_at`
+	failed_total, notify_failures, failing_since, notified_problem,
+	created_at, updated_at`
 
 // Ledger statuses. Every status but retrying is terminal: the rule has decided
 // on the message and will not look at it again.
@@ -62,6 +63,9 @@ type rule struct {
 	NextRetryAt           time.Time
 	ForwardedTotal        int64
 	FailedTotal           int64
+	NotifyFailures        bool
+	FailingSince          time.Time // zero while passes succeed
+	NotifiedProblem       string    // the rule-level problem already mailed
 	CreatedAt             time.Time
 	UpdatedAt             time.Time
 }
@@ -86,8 +90,8 @@ type rowScanner interface {
 
 func scanRule(row rowScanner) (rule, error) {
 	var out rule
-	var enabled, imapTLS, smtpTLS int
-	var checked, forwarded, retry, created, updated, watchStarted, recoverFrom int64
+	var enabled, imapTLS, smtpTLS, notify int
+	var checked, forwarded, retry, created, updated, watchStarted, recoverFrom, failingSince int64
 	err := row.Scan(
 		&out.ID, &out.UserID, &out.Name, &enabled, &out.IMAPHost, &out.IMAPPort, &imapTLS,
 		&out.Username, &out.EncryptedPassword, &out.Mailbox, &out.SMTPHost, &out.SMTPPort, &smtpTLS,
@@ -95,8 +99,11 @@ func scanRule(row rowScanner) (rule, error) {
 		&out.RelayToken, &out.SourceUIDValidity, &out.LastSourceUID, &watchStarted,
 		&recoverFrom, &out.RecoverUntilUID, &out.State, &out.LastError,
 		&checked, &forwarded, &retry, &out.ForwardedTotal,
-		&out.FailedTotal, &created, &updated,
+		&out.FailedTotal, &notify, &failingSince, &out.NotifiedProblem,
+		&created, &updated,
 	)
+	out.NotifyFailures = notify != 0
+	out.FailingSince = unixTime(failingSince)
 	out.Enabled = enabled != 0
 	out.IMAPUseTLS = imapTLS != 0
 	out.SMTPUseTLS = smtpTLS != 0
@@ -146,14 +153,15 @@ func insertRule(ctx context.Context, db *sql.DB, item rule) (rule, error) {
 		(user_id, name, enabled, imap_host, imap_port, imap_use_tls, username,
 		 encrypted_password, mailbox, smtp_host, smtp_port, smtp_use_tls, smtp_username,
 		 encrypted_smtp_password, from_name, from_address, forward_to, relay_token,
-		 source_uidvalidity, last_source_uid, watch_started_at, state, last_checked_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 source_uidvalidity, last_source_uid, watch_started_at, state, last_checked_at,
+		 notify_failures, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		RETURNING id`,
 		item.UserID, item.Name, boolInt(item.Enabled), item.IMAPHost, item.IMAPPort, boolInt(item.IMAPUseTLS),
 		item.Username, item.EncryptedPassword, item.Mailbox, item.SMTPHost, item.SMTPPort,
 		boolInt(item.SMTPUseTLS), item.SMTPUsername, item.EncryptedSMTPPassword, item.FromName,
 		item.FromAddress, item.ForwardTo, item.RelayToken, item.SourceUIDValidity, item.LastSourceUID,
-		now, stateFor(item.Enabled), unixOrZero(item.LastCheckedAt), now, now).Scan(&item.ID)
+		now, stateFor(item.Enabled), unixOrZero(item.LastCheckedAt), boolInt(item.NotifyFailures), now, now).Scan(&item.ID)
 	if err != nil {
 		return rule{}, err
 	}
@@ -178,7 +186,8 @@ func updateRule(ctx context.Context, db *sql.DB, expected, item rule, sourceChan
 		name = ?, enabled = ?, imap_host = ?, imap_port = ?, imap_use_tls = ?, username = ?,
 		encrypted_password = ?, mailbox = ?, smtp_host = ?, smtp_port = ?, smtp_use_tls = ?,
 		smtp_username = ?, encrypted_smtp_password = ?, from_name = ?, from_address = ?,
-		forward_to = ?, state = ?, last_error = '', next_retry_at = 0, updated_at = ?
+		forward_to = ?, notify_failures = ?, state = ?, last_error = '', next_retry_at = 0,
+		failing_since = 0, notified_problem = '', updated_at = ?
 		WHERE user_id = ? AND id = ?
 		  AND imap_host = ? AND imap_port = ? AND username = ? AND mailbox = ?
 		  AND encrypted_password = ? AND smtp_host = ? AND smtp_port = ?
@@ -186,7 +195,7 @@ func updateRule(ctx context.Context, db *sql.DB, expected, item rule, sourceChan
 		item.Name, boolInt(item.Enabled), item.IMAPHost, item.IMAPPort, boolInt(item.IMAPUseTLS),
 		item.Username, item.EncryptedPassword, item.Mailbox, item.SMTPHost, item.SMTPPort,
 		boolInt(item.SMTPUseTLS), item.SMTPUsername, item.EncryptedSMTPPassword, item.FromName,
-		item.FromAddress, item.ForwardTo, stateFor(item.Enabled), now, item.UserID, item.ID,
+		item.FromAddress, item.ForwardTo, boolInt(item.NotifyFailures), stateFor(item.Enabled), now, item.UserID, item.ID,
 		// The save was decided -- source changed or not, which password to
 		// keep -- against what it read. Another save in between makes that
 		// decision stale, and writing it would pair one folder with another's
@@ -246,7 +255,8 @@ func deleteRule(ctx context.Context, db *sql.DB, userID, ruleID int64) error {
 
 func setRuleEnabled(ctx context.Context, db *sql.DB, userID, ruleID int64, enabled bool) error {
 	res, err := db.ExecContext(ctx, `UPDATE plugin_forward_relay_rules
-		SET enabled = ?, state = ?, last_error = '', next_retry_at = 0, updated_at = ?
+		SET enabled = ?, state = ?, last_error = '', next_retry_at = 0,
+		failing_since = 0, notified_problem = '', updated_at = ?
 		WHERE user_id = ? AND id = ?`, boolInt(enabled), stateFor(enabled), time.Now().UTC().Unix(), userID, ruleID)
 	if err != nil {
 		return err
@@ -261,13 +271,20 @@ func setRuleEnabled(ctx context.Context, db *sql.DB, userID, ruleID int64, enabl
 }
 
 // setRuleState records how the last pass went. checked is zero when the pass
-// never got as far as reading the mailbox.
-func setRuleState(ctx context.Context, db *sql.DB, item rule, state, message string, checked, retryAt time.Time) error {
+// never got as far as reading the mailbox. A failed pass starts the rule's run
+// of failures at now unless one is already running; a pass that worked ends it.
+func setRuleState(ctx context.Context, db *sql.DB, item rule, state, message string, checked, retryAt, now time.Time) error {
+	failed := 0
+	if state == "retrying" {
+		failed = 1
+	}
 	_, err := db.ExecContext(ctx, `UPDATE plugin_forward_relay_rules SET
 		state = ?, last_error = ?, next_retry_at = ?,
-		last_checked_at = CASE WHEN ? > 0 THEN ? ELSE last_checked_at END
+		last_checked_at = CASE WHEN ? > 0 THEN ? ELSE last_checked_at END,
+		failing_since = CASE WHEN ? = 0 THEN 0 WHEN failing_since = 0 THEN ? ELSE failing_since END
 		WHERE user_id = ? AND id = ? AND enabled = 1`,
-		state, message, unixOrZero(retryAt), unixOrZero(checked), unixOrZero(checked), item.UserID, item.ID)
+		state, message, unixOrZero(retryAt), unixOrZero(checked), unixOrZero(checked),
+		failed, unixOrZero(now), item.UserID, item.ID)
 	return err
 }
 

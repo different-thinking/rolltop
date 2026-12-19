@@ -38,6 +38,8 @@ type forwardRelayBackend struct {
 	// a test sets them first to stand in for both servers.
 	source mailboxSource
 	sender relaySender
+	// notices is the host's way to mail the reader, or a test's stand-in.
+	notices noticeSender
 }
 
 var _ plugins.BackendPlugin = (*forwardRelayBackend)(nil)
@@ -75,7 +77,13 @@ func (p *forwardRelayBackend) Start(host plugins.BackendStartHost) error {
 	if lifecycle, ok := host.(plugins.LifecycleHost); ok && lifecycle.Lifetime() != nil {
 		base = lifecycle.Lifetime()
 	}
+	if p.notices == nil {
+		if host, ok := host.(plugins.UserNoticeHost); ok {
+			p.notices = host
+		}
+	}
 	p.manager = newRelayManager(base, st, p.source, p.sender)
+	p.manager.notices = p.notices
 	p.manager.Start()
 	return nil
 }
@@ -124,6 +132,9 @@ type ruleInput struct {
 	FromName    string    `json:"from_name"`
 	FromAddress string    `json:"from_address"`
 	ForwardTo   string    `json:"forward_to"`
+	// NotifyFailures absent keeps what the rule had; a new rule mails its
+	// owner about failures unless told not to.
+	NotifyFailures *bool `json:"notify_failures"`
 }
 
 type imapView struct {
@@ -160,6 +171,7 @@ type ruleView struct {
 	NextRetryAt     int64         `json:"next_retry_at"`
 	ForwardedTotal  int64         `json:"forwarded_total"`
 	FailedTotal     int64         `json:"failed_total"`
+	NotifyFailures  bool          `json:"notify_failures"`
 	Recent          []ledgerEntry `json:"recent"`
 }
 
@@ -384,12 +396,15 @@ func (p *forwardRelayBackend) apiSave(host plugins.APIHost, db *sql.DB, userID, 
 // left empty keeps the stored one, but only while the login it belongs to is
 // unchanged: a password typed for one server must never be sent to another.
 func prepareRule(masterKey []byte, userID int64, existing *rule, in ruleInput) (rule, error) {
-	item := rule{UserID: userID, Enabled: true}
+	item := rule{UserID: userID, Enabled: true, NotifyFailures: true}
 	if existing != nil {
 		item = *existing
 	}
 	if in.Enabled != nil {
 		item.Enabled = *in.Enabled
+	}
+	if in.NotifyFailures != nil {
+		item.NotifyFailures = *in.NotifyFailures
 	}
 	item.Name = strings.TrimSpace(in.Name)
 	if item.Name == "" {
@@ -575,6 +590,7 @@ func presentRule(ctx context.Context, db *sql.DB, item rule, recent int) (ruleVi
 		State: item.State, LastError: item.LastError,
 		LastCheckedAt: unixOrZero(item.LastCheckedAt), LastForwardedAt: unixOrZero(item.LastForwardedAt),
 		NextRetryAt: unixOrZero(item.NextRetryAt), ForwardedTotal: item.ForwardedTotal, FailedTotal: item.FailedTotal,
+		NotifyFailures: item.NotifyFailures,
 	}
 	entries, err := recentLedger(ctx, db, item.UserID, item.ID, recent)
 	if err != nil {

@@ -68,6 +68,17 @@ upload mail, for example).
   rule began watching it. That look back is stored with the new numbering, so a
   pass interrupted part way resumes it, and its messages are retried like any
   other.
+- A rule mails its owner when something goes wrong (on by default, "Email me"
+  in the rule's form): when a login is refused and the rule switches itself
+  off, when it has failed for two hours (and again once it works), and when
+  messages could not be forwarded (one mail per sweep, naming up to twenty of
+  them by subject, sender and reason). Each is sent once. The notice goes from
+  the reader's primary sending identity to that same address, through that
+  identity's outgoing server -- never through the rule's own server, which may
+  be the thing that failed -- and is marked `Auto-Submitted: auto-generated`. A
+  notice that cannot be sent is tried again every 30 minutes, and nothing is
+  marked as reported until it went out. Failures from before notices existed,
+  or from while they were switched off, are not mailed afterwards.
 
 ## Build
 

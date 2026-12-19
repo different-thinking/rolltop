@@ -72,6 +72,8 @@ type relayManager struct {
 	store  *store.Store
 	source mailboxSource
 	sender relaySender
+	// notices mails the reader about failures; nil on a host that cannot.
+	notices noticeSender
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -95,6 +97,13 @@ func newRelayManager(base context.Context, st *store.Store, source mailboxSource
 }
 
 func (m *relayManager) Start() {
+	if m.notices != nil {
+		m.wg.Add(1)
+		go func() {
+			defer m.wg.Done()
+			m.noticeLoop()
+		}()
+	}
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
@@ -357,7 +366,7 @@ func (w *relayWorker) runOnce() (more bool, err error) {
 	pass := relayPass{db: db, source: w.source, sender: w.sender, item: item, now: w.now}
 	more, err = pass.run(w.ctx)
 	if err == nil {
-		_ = setRuleState(context.Background(), db, item, "watching", "", w.now(), time.Time{})
+		_ = setRuleState(context.Background(), db, item, "watching", "", w.now(), time.Time{}, w.now())
 		_ = pruneLedger(context.Background(), db, item, w.now())
 		return more, nil
 	}
@@ -373,7 +382,7 @@ func (w *relayWorker) runOnce() (more bool, err error) {
 			return false, err
 		}
 	}
-	_ = setRuleState(context.Background(), db, item, "retrying", message, time.Time{}, w.now().Add(retryDelay(1)))
+	_ = setRuleState(context.Background(), db, item, "retrying", message, time.Time{}, w.now().Add(retryDelay(1)), w.now())
 	return false, err
 }
 
