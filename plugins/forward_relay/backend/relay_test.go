@@ -842,3 +842,49 @@ func TestPreparedRuleRejectsUnsafeInput(t *testing.T) {
 		}
 	}
 }
+
+func TestRecipientsAreOneSpellingWhateverTheOrder(t *testing.T) {
+	prepared := func(forwardTo string) string {
+		form := ruleForm()
+		form["forward_to"] = forwardTo
+		encoded, _ := json.Marshal(form)
+		var in ruleInput
+		_ = json.Unmarshal(encoded, &in)
+		item, err := prepareRule(testMasterKey, 1, nil, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return item.ForwardTo
+	}
+	// Local parts differing only in case may be two mailboxes; both stay, and
+	// either order is the same rule.
+	a := prepared("Upload@DATEV.example, upload@datev.example, upload@datev.example")
+	b := prepared("upload@datev.example, Upload@datev.example")
+	if a != b || a != "Upload@datev.example, upload@datev.example" {
+		t.Fatalf("forward_to %q and %q, want both addresses once in one order", a, b)
+	}
+}
+
+func TestInboxSpelledAnotherWayIsTheSameSource(t *testing.T) {
+	stored := rule{IMAPHost: "w0123.kasserver.example", IMAPPort: 993, Username: "m0123", IMAPUseTLS: true, Mailbox: "inbox"}
+	edited := stored
+	edited.Mailbox = canonicalMailbox("Inbox")
+	if sourceIdentityChanged(stored, edited) {
+		t.Fatal("a rule stored as \"inbox\" lost its position on being saved as INBOX")
+	}
+	edited.Mailbox = "Rechnungen"
+	if !sourceIdentityChanged(stored, edited) {
+		t.Fatal("another folder was taken for the same source")
+	}
+}
+
+func TestLongMessageIDsSharingAPrefixStayApart(t *testing.T) {
+	prefix := "<" + strings.Repeat("x", maxMessageIDBytes)
+	a, b := ledgerMessageID(prefix+"a@example>"), ledgerMessageID(prefix+"b@example>")
+	if a == b || len(a) > maxMessageIDBytes {
+		t.Fatalf("ids %q / %q: two messages compared equal or the stored id was not bounded", a, b)
+	}
+	if short := "<abc@example>"; ledgerMessageID(short) != short {
+		t.Fatal("an ordinary Message-ID was not stored as written")
+	}
+}

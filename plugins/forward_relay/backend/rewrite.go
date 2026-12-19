@@ -9,6 +9,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"mime"
 	"net/mail"
@@ -26,9 +28,19 @@ import (
 // never sent again.
 const relayHeader = "X-Rolltop-Relay"
 
-// maxMessageIDBytes bounds a Message-ID at the longest header line RFC 5322
-// allows; a real one is far shorter, so nothing that compares them is cut.
+// maxMessageIDBytes bounds the Message-ID the ledger stores. A real one is far
+// shorter and is stored as written; a longer field (folded comments can make
+// one any length) is stored as a digest of the whole value, so two fields that
+// share a long prefix still compare as two messages.
 const maxMessageIDBytes = 998
+
+func ledgerMessageID(value string) string {
+	if len(value) <= maxMessageIDBytes {
+		return value
+	}
+	sum := sha256.Sum256([]byte(value))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
 
 // droppedHeaders are removed from the copy rather than carried over.
 //
@@ -274,9 +286,9 @@ func summarize(fields []headerField) sourceSummary {
 		switch field.name {
 		case "Message-Id":
 			if out.MessageID == "" {
-				// Kept whole: recovery after a renumbering compares it, and
+				// Never cut: recovery after a renumbering compares it, and
 				// two IDs sharing a long prefix are two messages.
-				out.MessageID = truncate(mailparse.SanitizeText(fieldValue(field)), maxMessageIDBytes)
+				out.MessageID = ledgerMessageID(mailparse.SanitizeText(fieldValue(field)))
 			}
 		case "From":
 			if out.From == "" {

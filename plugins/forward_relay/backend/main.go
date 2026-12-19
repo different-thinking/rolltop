@@ -406,11 +406,7 @@ func prepareRule(masterKey []byte, userID int64, existing *rule, in ruleInput) (
 	}
 	item.Username = strings.TrimSpace(in.IMAP.Username)
 	item.Mailbox = strings.TrimSpace(in.IMAP.Mailbox)
-	if item.Mailbox == "" || strings.EqualFold(item.Mailbox, "INBOX") {
-		// INBOX is the one folder name IMAP matches in any case; every other
-		// name is the server's to compare.
-		item.Mailbox = "INBOX"
-	}
+	item.Mailbox = canonicalMailbox(item.Mailbox)
 	switch strings.ToLower(strings.TrimSpace(in.IMAP.Security)) {
 	case "", "tls", "ssl":
 		item.IMAPUseTLS = true
@@ -542,14 +538,19 @@ func prepareRule(masterKey []byte, userID int64, existing *rule, in ruleInput) (
 		if at := strings.LastIndex(address, "@"); at >= 0 {
 			address = address[:at] + strings.ToLower(address[at:])
 		}
-		key := strings.ToLower(address)
-		if seen[key] {
+		if seen[address] {
 			continue
 		}
-		seen[key] = true
+		seen[address] = true
 		addresses = append(addresses, address)
 	}
-	sort.Slice(addresses, func(i, j int) bool { return strings.ToLower(addresses[i]) < strings.ToLower(addresses[j]) })
+	sort.Slice(addresses, func(i, j int) bool {
+		a, b := strings.ToLower(addresses[i]), strings.ToLower(addresses[j])
+		if a != b {
+			return a < b
+		}
+		return addresses[i] < addresses[j]
+	})
 	item.ForwardTo = strings.Join(addresses, ", ")
 
 	if item.RelayToken == "" {
@@ -586,7 +587,17 @@ func presentRule(ctx context.Context, db *sql.DB, item rule, recent int) (ruleVi
 // sourceIdentityChanged reports a different mailbox: the rule's position and
 // ledger then describe a folder it no longer watches.
 func sourceIdentityChanged(a, b rule) bool {
-	return imapLoginChanged(a, b) || a.Mailbox != b.Mailbox
+	return imapLoginChanged(a, b) || canonicalMailbox(a.Mailbox) != canonicalMailbox(b.Mailbox)
+}
+
+// canonicalMailbox spells INBOX, the one folder name IMAP matches in any case,
+// one way; every other name is the server's to compare and is kept as given.
+func canonicalMailbox(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" || strings.EqualFold(name, "INBOX") {
+		return "INBOX"
+	}
+	return name
 }
 
 func imapLoginChanged(a, b rule) bool {
