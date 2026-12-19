@@ -2,7 +2,7 @@
 // not mirror, whose new mail is forwarded with a sender address of the
 // reader's choosing.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Icon } from "../../../frontend/src/components/Icon";
 import { SettingsEmpty, SettingsError, SettingsLoading, SettingsPage } from "../../../frontend/src/features/settings/SettingsUI";
@@ -229,37 +229,41 @@ function PasswordField({ label, value, onChange, placeholder = "", required = fa
   required?: boolean;
 }) {
   const [visible, setVisible] = useState(false);
+  const id = useId();
   const padded = value !== "" && value !== value.trim();
+  // The button sits beside the label rather than inside it, so it is not read
+  // out as part of the field's name.
   return (
     <div>
-      <label>
-        {label}
-        <span style={{ display: "flex", gap: "6px", alignItems: "center" }}>
-          <input
-            style={{ flex: 1, minWidth: 0 }}
-            type={visible ? "text" : "password"}
-            value={value}
-            placeholder={placeholder}
-            required={required}
-            autoComplete="new-password"
-            autoCapitalize="off"
-            autoCorrect="off"
-            spellCheck={false}
-            {...passwordManagerIgnore}
-            onChange={(event) => onChange(event.target.value)}
-          />
-          <button
-            type="button"
-            className="secondary"
-            aria-label={visible ? "Hide password" : "Show password"}
-            aria-pressed={visible}
-            title={visible ? "Hide password" : "Show password"}
-            onClick={() => setVisible((shown) => !shown)}
-          >
-            <Icon name={visible ? "eye_slash" : "eye"} />
-          </button>
-        </span>
-      </label>
+      {/* The host spaces a label holding its input; these keep the same spacing for one beside it. */}
+      <label htmlFor={id} style={{ marginBottom: 0 }}>{label}</label>
+      <span style={{ display: "flex", gap: "6px", alignItems: "center", marginBottom: "8px" }}>
+        <input
+          id={id}
+          style={{ flex: 1, minWidth: 0 }}
+          type={visible ? "text" : "password"}
+          value={value}
+          placeholder={placeholder}
+          required={required}
+          autoComplete="new-password"
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+          {...passwordManagerIgnore}
+          onChange={(event) => onChange(event.target.value)}
+        />
+        <button
+          type="button"
+          className="secondary"
+          aria-controls={id}
+          aria-label={visible ? "Hide password" : "Show password"}
+          aria-pressed={visible}
+          title={visible ? "Hide password" : "Show password"}
+          onClick={() => setVisible((shown) => !shown)}
+        >
+          <Icon name={visible ? "eye_slash" : "eye"} />
+        </button>
+      </span>
       {padded ? <p className="muted">The password starts or ends with a space. It is sent exactly as written.</p> : null}
     </div>
   );
@@ -571,6 +575,9 @@ function ForwardRelaySettings({ csrf, navigate, addToast }: AccountSettingsRoute
     >
       {draft ? (
         <RuleForm
+          // A form per rule: a password shown for one rule must not stay shown
+          // when the reader goes on to edit another.
+          key={draft.id ? `rule-${draft.id}` : "new"}
           draft={draft}
           existing={editing}
           saving={saving}
