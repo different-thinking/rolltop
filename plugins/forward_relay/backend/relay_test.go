@@ -759,8 +759,9 @@ func TestSaveTriesBothLoginsAndNeverReturnsPasswords(t *testing.T) {
 	f := newFixture(t)
 	f.mailbox.loginErr = errors.New("login to IMAP server x: Authentication failed.")
 	code, out := f.call(t, f.owner.ID, http.MethodPost, "plugins/forward_relay/rules", ruleForm())
-	if code != http.StatusUnprocessableEntity || !strings.Contains(fmt.Sprint(out["error"]), "refused the login") {
-		t.Fatalf("bad IMAP login saved: %d %v", code, out)
+	if code != http.StatusUnprocessableEntity || !strings.Contains(fmt.Sprint(out["error"]), "refused the login") ||
+		!strings.Contains(fmt.Sprint(out["error"]), "The server answered: Authentication failed.") {
+		t.Fatalf("bad IMAP login saved without the server's own answer: %d %v", code, out)
 	}
 	f.mailbox.loginErr = nil
 	f.sender.verifyErr = &textproto.Error{Code: 535, Msg: "5.7.8 authentication failed"}
