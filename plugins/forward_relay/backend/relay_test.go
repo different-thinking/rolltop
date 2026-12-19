@@ -650,6 +650,29 @@ func TestRecoveryNeverForwardsMailFromBeforeTheRule(t *testing.T) {
 	}
 }
 
+// The rule's start and a message's INTERNALDATE are both whole seconds, read
+// off two different clocks. A message stamped with the very second the rule
+// was saved counts as having arrived after it: of the two mistakes the
+// boundary can make, sending on one message that was already there costs a
+// duplicate upload, while skipping one that arrived after the save loses it.
+func TestRecoveryForwardsMailFromTheSecondTheRuleStarted(t *testing.T) {
+	f := newFixture(t)
+	item := f.createRule(t)
+	if _, err := f.pass(t, item); err != nil {
+		t.Fatal(err)
+	}
+	item, _ = getRule(context.Background(), f.db(t), item.UserID, item.ID)
+	// Delivered in the save's own second and renumbered before a pass saw it.
+	f.mailbox.deliver(invoice(1), item.WatchStartedAt)
+	f.mailbox.renumber(99)
+	if _, err := f.pass(t, item); err != nil {
+		t.Fatal(err)
+	}
+	if f.sender.count() != 1 {
+		t.Fatalf("sent %d, want the message from the rule's first second forwarded once", f.sender.count())
+	}
+}
+
 func TestSameSourceSpelledDifferentlyIsTheSameRule(t *testing.T) {
 	f := newFixture(t)
 	item := f.createRule(t)

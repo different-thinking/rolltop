@@ -570,6 +570,9 @@ func (p relayPass) relayOne(ctx context.Context, item rule, message syncer.Fetch
 		return recordOutcome(ctx, p.db, item, uidValidity, message.UID, summary, size, statusSkipped, skip)
 	}
 	if recovering {
+		// Both stamps are whole seconds from two clocks; a message from the
+		// save's own second is taken as arriving after it, because skipping
+		// one that did loses it.
 		if !message.InternalDate.IsZero() && !item.WatchStartedAt.IsZero() && message.InternalDate.Before(item.WatchStartedAt) {
 			return recordOutcome(ctx, p.db, item, uidValidity, message.UID, summary, size, statusSkipped,
 				"It was in the folder before the rule began watching it.")
