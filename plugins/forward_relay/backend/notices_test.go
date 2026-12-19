@@ -342,3 +342,36 @@ func TestFailureDuringANoticeIsMailedNextTime(t *testing.T) {
 		t.Fatalf("second notice = %+v, want the failure that arrived mid-send", sent)
 	}
 }
+
+// A sweep that read the rule with notices off must not count as told a failure
+// the reader switched notices on for in the meantime.
+func TestSwitchingNoticesOnMidSweepKeepsTheFailure(t *testing.T) {
+	f := newFixture(t)
+	item := f.createRule(t)
+	db := f.db(t)
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, `UPDATE plugin_forward_relay_rules SET notify_failures = 0 WHERE user_id = ? AND id = ?`,
+		f.owner.ID, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	rules, err := listRules(ctx, db, f.owner.ID, false)
+	if err != nil || len(rules) != 1 || rules[0].NotifyFailures {
+		t.Fatalf("rules = %+v, err = %v; want the rule with notices off", rules, err)
+	}
+	stale := rules[0]
+	if _, err := db.ExecContext(ctx, `UPDATE plugin_forward_relay_rules SET notify_failures = 1 WHERE user_id = ? AND id = ?`,
+		f.owner.ID, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.failOneMessage(t, item, 1)
+	notices := &fakeNotices{}
+	if err := ruleNotices(ctx, db, notices, stale, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.sweep(t, notices, f.owner.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if sent := notices.take(); len(sent) != 1 || !strings.Contains(sent[0].notice.BodyText, "Rechnung 1") {
+		t.Fatalf("notices = %+v, want the failure mailed once notices were on", sent)
+	}
+}

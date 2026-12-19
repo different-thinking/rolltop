@@ -115,7 +115,7 @@ func ruleNotices(ctx context.Context, db *sql.DB, notices noticeSender, item rul
 		if err := notices.SendUserNotice(ctx, item.UserID, credentialsNotice(item)); err != nil {
 			return err
 		}
-		if err := setNotifiedProblem(ctx, db, item, problemCredentials); err != nil {
+		if err := setNotifiedProblem(recordContext(ctx), db, item, problemCredentials); err != nil {
 			return err
 		}
 	case item.Enabled && !item.FailingSince.IsZero() && item.NotifiedProblem == "" &&
@@ -123,14 +123,14 @@ func ruleNotices(ctx context.Context, db *sql.DB, notices noticeSender, item rul
 		if err := notices.SendUserNotice(ctx, item.UserID, stalledNotice(item)); err != nil {
 			return err
 		}
-		if err := setNotifiedProblem(ctx, db, item, problemStalled); err != nil {
+		if err := setNotifiedProblem(recordContext(ctx), db, item, problemStalled); err != nil {
 			return err
 		}
 	case item.Enabled && item.FailingSince.IsZero() && item.NotifiedProblem == problemStalled && item.State == "watching":
 		if err := notices.SendUserNotice(ctx, item.UserID, recoveredNotice(item)); err != nil {
 			return err
 		}
-		if err := setNotifiedProblem(ctx, db, item, ""); err != nil {
+		if err := setNotifiedProblem(recordContext(ctx), db, item, ""); err != nil {
 			return err
 		}
 	}
@@ -141,7 +141,14 @@ func ruleNotices(ctx context.Context, db *sql.DB, notices noticeSender, item rul
 	if err := notices.SendUserNotice(ctx, item.UserID, failuresNotice(item, failed, len(ids))); err != nil {
 		return err
 	}
-	return markFailuresReported(ctx, db, item, ids, now)
+	return markFailuresReported(recordContext(ctx), db, item, ids, now)
+}
+
+// recordContext outlives the sweep's own context for the write that follows a
+// notice the host accepted: a shutdown between the two would otherwise leave
+// the notice unrecorded and mail it again after the restart.
+func recordContext(ctx context.Context) context.Context {
+	return context.WithoutCancel(ctx)
 }
 
 // setNotifiedProblem records the rule-level problem just mailed. It is held
@@ -209,10 +216,16 @@ func markFailuresReported(ctx context.Context, db *sql.DB, item rule, ids []int6
 	return nil
 }
 
-// markAllFailuresReported marks every failed message of a rule as mailed.
+// markAllFailuresReported marks every failed message of a rule as mailed, as
+// long as the rule still has notices switched off: the sweep read the rule a
+// moment ago, and a reader who switched them on since must not lose the
+// failures that come after.
 func markAllFailuresReported(ctx context.Context, db *sql.DB, item rule, now time.Time) error {
 	_, err := db.ExecContext(ctx, `UPDATE plugin_forward_relay_messages SET notified_at = ?
-		WHERE user_id = ? AND rule_id = ? AND status = ? AND notified_at = 0`,
+		WHERE user_id = ? AND rule_id = ? AND status = ? AND notified_at = 0
+		AND EXISTS (SELECT 1 FROM plugin_forward_relay_rules r
+			WHERE r.user_id = plugin_forward_relay_messages.user_id
+			AND r.id = plugin_forward_relay_messages.rule_id AND r.notify_failures = 0)`,
 		now.UTC().Unix(), item.UserID, item.ID, statusFailed)
 	return err
 }
