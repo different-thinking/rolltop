@@ -541,6 +541,19 @@ site and in review.
   (`Sender.Verify`) is that same login stopped before `MAIL FROM`: a test that
   offers a message would deliver one, and pressing a button in settings must
   not write to anybody.
+- **Forwarding with a chosen sender reads a mailbox Rolltop does not mirror,
+  and only reads it** (`plugins/forward_relay`). It is the procmail
+  `formail -i "From: ..."` plus `!` recipe: the original goes out byte for byte
+  below its header with `From` replaced, for recipients (DATEV's upload mail)
+  that accept only a registered sender. Three properties keep it safe. The
+  watched folder is selected read-only and nothing is ever flagged, moved or
+  expunged there -- this is not a second door to remote writes. A rule starts at
+  the end of the folder when it is saved and restarts at the end after a
+  `UIDVALIDITY` change, so years of mail already in the box are never sent on.
+  And a message is decided once (`plugin_forward_relay_messages`), the position
+  moves only over the decided prefix so a retrying message holds everything
+  behind it, and a copy carrying the rule's own `X-Rolltop-Relay` token is never
+  sent again. Nothing of the mail enters the mirror, the blob store or search.
 - Keep IMAP credentials and OAuth tokens encrypted with `ROLLTOP_MASTER_KEY`.
 - **The compose editor renders line breaks that are not in the markup, so the
   outgoing HTML has to be given them** (`convertTextNewlinesToBreaks`, called
