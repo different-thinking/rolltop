@@ -557,7 +557,17 @@ site and in review.
   receiving server called spam, because the copy goes out under the reader's
   own sender. Only the server's answer to a message counts as an attempt on it;
   an outage waits with backoff and costs no mail. Nothing of the mail enters the
-  mirror, the blob store or search.
+  mirror, the blob store or search. What goes wrong is mailed to the rule's
+  owner (`notices.go`, through `plugins.UserNoticeHost`), and the host decides
+  the address, not the plugin: `syncer.SendUserNotice` sends only to the
+  reader's primary address, from the first of their identities that can send,
+  so a plugin can say what it likes and still never mail anybody else. Each
+  notice is recorded as sent only after the host accepted it, and goes the way
+  the reader's own mail goes rather than over the rule's outgoing login -- the
+  connection that failed cannot be the one to say so. A notice lands in the
+  primary inbox, which a rule may be watching, so it carries
+  `plugins.UserNoticeHeader` and the relay never sends one on: it names the
+  subjects, senders and errors of what failed.
 - Keep IMAP credentials and OAuth tokens encrypted with `ROLLTOP_MASTER_KEY`.
 - **The compose editor renders line breaks that are not in the markup, so the
   outgoing HTML has to be given them** (`convertTextNewlinesToBreaks`, called

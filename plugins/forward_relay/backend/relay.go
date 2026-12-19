@@ -21,6 +21,7 @@ import (
 
 	"rolltop/backend/googletoken"
 	"rolltop/backend/imapclient"
+	"rolltop/backend/mailparse"
 	"rolltop/backend/store"
 	"rolltop/backend/syncer"
 )
@@ -72,6 +73,8 @@ type relayManager struct {
 	store  *store.Store
 	source mailboxSource
 	sender relaySender
+	// notices mails the reader about failures; nil on a host that cannot.
+	notices noticeSender
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -95,6 +98,13 @@ func newRelayManager(base context.Context, st *store.Store, source mailboxSource
 }
 
 func (m *relayManager) Start() {
+	if m.notices != nil {
+		m.wg.Add(1)
+		go func() {
+			defer m.wg.Done()
+			m.noticeLoop()
+		}()
+	}
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
@@ -357,7 +367,7 @@ func (w *relayWorker) runOnce() (more bool, err error) {
 	pass := relayPass{db: db, source: w.source, sender: w.sender, item: item, now: w.now}
 	more, err = pass.run(w.ctx)
 	if err == nil {
-		_ = setRuleState(context.Background(), db, item, "watching", "", w.now(), time.Time{})
+		_ = setRuleState(context.Background(), db, item, "watching", "", w.now(), time.Time{}, w.now())
 		_ = pruneLedger(context.Background(), db, item, w.now())
 		return more, nil
 	}
@@ -373,7 +383,7 @@ func (w *relayWorker) runOnce() (more bool, err error) {
 			return false, err
 		}
 	}
-	_ = setRuleState(context.Background(), db, item, "retrying", message, time.Time{}, w.now().Add(retryDelay(1)))
+	_ = setRuleState(context.Background(), db, item, "retrying", message, time.Time{}, w.now().Add(retryDelay(1)), w.now())
 	return false, err
 }
 
@@ -798,6 +808,25 @@ func describeError(err error) string {
 	return describeIMAPError(err)
 }
 
+// imapLoginReply is what the server said when it refused a login, read off
+// the error the client wraps it in ("login to IMAP server host:993: <reply>").
+// It is the one clue to *why* -- a wrong password, a locked mailbox, a host the
+// mailbox does not live on, an address blocked after too many attempts -- and
+// it never carries the password, which goes to the server and not back.
+func imapLoginReply(message string) string {
+	const marker = "login to IMAP server "
+	i := strings.Index(message, marker)
+	if i < 0 {
+		return ""
+	}
+	rest := message[i+len(marker):]
+	j := strings.Index(rest, ": ")
+	if j < 0 {
+		return ""
+	}
+	return truncate(strings.Join(strings.Fields(mailparse.SanitizeText(rest[j+2:])), " "), 200)
+}
+
 func describeIMAPError(err error) string {
 	if err == nil {
 		return ""
@@ -805,7 +834,11 @@ func describeIMAPError(err error) string {
 	message := strings.ToLower(err.Error())
 	switch {
 	case strings.Contains(message, "login to imap server"):
-		return "The mail server refused the login. Check the username and password."
+		described := "The mail server refused the login. Check the username and password."
+		if reply := imapLoginReply(err.Error()); reply != "" {
+			described += " The server answered: " + reply
+		}
+		return described
 	case errors.Is(err, context.DeadlineExceeded), strings.Contains(message, "timeout"), strings.Contains(message, "deadline"):
 		return "The mail server timed out."
 	case strings.Contains(message, "certificate"), strings.Contains(message, "tls"):

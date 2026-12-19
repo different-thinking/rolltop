@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"rolltop/backend/mailparse"
+	"rolltop/backend/plugins"
 	"rolltop/backend/smtpclient"
 )
 
@@ -221,6 +222,7 @@ const (
 	skipOwnCopy = "This rule sent this message itself, or it answers a copy the rule sent; forwarding it would loop."
 	skipBounce  = "A delivery report or automatic reply is not forwarded, so a refusal cannot bounce back and forth."
 	skipSpam    = "The mail server marked this message as spam. Spam is not sent on under your sender address."
+	skipNotice  = "This is Rolltop's own notice to you. It reports on your rules and is not sent on."
 )
 
 // skipReason says why a message must not be relayed, or "" when it may be.
@@ -236,6 +238,9 @@ const (
 //     out under the reader's own sender, which the recipient trusts. Only a
 //     "yes" is read (mailparse.SpamVerdict), so a forged header can keep mail
 //     back but never push it through.
+//   - Rolltop's own notice to the reader is not sent on. It lands in their
+//     primary inbox, which may be the very folder a rule watches, and it
+//     names the subjects, senders and errors of what failed.
 func skipReason(raw []byte, fields []headerField, token string) string {
 	if token != "" && bytes.Contains(raw, []byte(token)) {
 		return skipOwnCopy
@@ -256,6 +261,9 @@ func skipReason(raw []byte, fields []headerField, token string) string {
 	}
 	if mailparse.SpamVerdict(header) {
 		return skipSpam
+	}
+	if strings.TrimSpace(header.Get(plugins.UserNoticeHeader)) != "" {
+		return skipNotice
 	}
 	return ""
 }

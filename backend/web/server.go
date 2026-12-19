@@ -506,6 +506,15 @@ func New(opts Options) (*Server, error) {
 		opts.Syncer.Notify = srv.notifyUserChanged
 		opts.Syncer.NotifyProgress = srv.notifySyncProgress
 		opts.Syncer.NotifyRestoredState = srv.notifySnoozeStateChanged
+		// A sync service handed in without a sender sends through the
+		// server's. Filled once here, before any request or plugin runs, so
+		// the plugin host methods read these fields and never write them.
+		if opts.Syncer.Sender == nil {
+			opts.Syncer.Sender = opts.Sender
+		}
+		if len(opts.Syncer.MasterKey) == 0 {
+			opts.Syncer.MasterKey = opts.MasterKey
+		}
 	}
 	if opts.SyncRunner != nil {
 		// These sweeps visit every tenant, so a database that breaks between

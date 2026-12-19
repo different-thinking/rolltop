@@ -257,6 +257,31 @@ type StoredMessageHost interface {
 	ArchiveMailboxID(context.Context, int64, int64) (int64, error)
 }
 
+// UserNotice is a plain-text message a plugin sends to the reader themselves.
+type UserNotice struct {
+	Subject  string
+	BodyText string
+}
+
+// UserNoticeHeader names the header every UserNotice carries. A plugin that
+// sends mail on by itself skips mail carrying it: a notice lands in the
+// reader's own inbox, and one sent on from there would hand what it reports to
+// whoever the plugin sends to. Anybody can write the header, which only ever
+// keeps their own message back.
+const UserNoticeHeader = "X-Rolltop-Notice"
+
+// UserNoticeHost is an optional capability for plugins that work while nobody
+// is looking -- a background job that can fail where no page shows it. The
+// notice goes to the reader's primary address, from the first of their
+// identities that can send (the primary one when it can), marked as
+// automatically generated and with UserNoticeHeader, so it arrives as ordinary
+// mail in their own inbox and is never sent to anybody else. The host answers
+// an error when the reader has no identity it can send from.
+type UserNoticeHost interface {
+	BackendHost
+	SendUserNotice(ctx context.Context, userID int64, notice UserNotice) error
+}
+
 // MailFolderHost is an optional capability for plugins that file mail into a
 // folder of their own. EnsureMailFolder answers the folder named name in one of
 // the user's accounts, creating it on the IMAP server first when the account
