@@ -315,7 +315,7 @@ function RuleForm({ draft, existing, saving, onChange, onSubmit, onCancel }: {
         refused, when forwarding has not worked for two hours (and again once it works), and when a
         message could not be forwarded. Each is sent once.
       </p>
-      <div className="form-actions">
+      <div className="actions">
         <button type="submit" disabled={saving}>{saving ? "Checking…" : existing ? "Save" : "Create rule"}</button>
         <button className="secondary" type="button" onClick={onCancel} disabled={saving}>Cancel</button>
       </div>
@@ -377,10 +377,10 @@ function RuleCard({ rule, busy, onEdit, onToggle, onRun, onDelete }: {
         {rule.last_checked_at ? ` · checked ${when(rule.last_checked_at)}` : ""}
         {rule.state === "retrying" && rule.next_retry_at ? ` · next try ${when(rule.next_retry_at)}` : ""}
       </p>
-      <div className="form-actions">
+      <div className="actions">
         <button className="secondary" type="button" onClick={onEdit} disabled={busy}><Icon name="edit" />Edit</button>
         <button className="secondary" type="button" onClick={onToggle} disabled={busy}>
-          {rule.enabled ? "Pause" : "Resume"}
+          <Icon name={rule.enabled ? "pause" : "play"} />{rule.enabled ? "Pause" : "Resume"}
         </button>
         <button className="secondary" type="button" onClick={onRun} disabled={busy || !rule.enabled}><Icon name="sync" />Check now</button>
         <button className="ghost" type="button" onClick={onDelete} disabled={busy}><Icon name="delete" />Delete</button>
