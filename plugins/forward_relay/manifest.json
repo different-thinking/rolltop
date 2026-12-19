@@ -1,0 +1,15 @@
+{
+  "id": "forward_relay",
+  "name": "Forward with sender",
+  "description": "Watches an IMAP inbox that Rolltop does not mirror and forwards every new message unchanged except for a sender address you choose.",
+  "version": "1.0.0",
+  "enabled_by_default": false,
+  "auto_start": true,
+  "backend": {
+    "kind": "go-plugin",
+    "binary": "backend/forward_relay.so"
+  },
+  "frontend": {
+    "module": "frontend_dist/index.js"
+  }
+}

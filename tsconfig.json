@@ -22,6 +22,7 @@
     "plugins/bimi_brand_icons/frontend",
     "plugins/client_side_pgp/frontend",
     "plugins/experimental_spam_filter/frontend",
+    "plugins/forward_relay/frontend",
     "plugins/gravatar_sender_icons/frontend",
     "plugins/language_search/frontend",
     "plugins/mail_filters/frontend",
