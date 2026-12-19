@@ -45,6 +45,9 @@ const (
 	// recoveryLookback reaches back past the last check after a renumbering,
 	// because SEARCH SINCE counts whole days in the server's zone.
 	recoveryLookback = 24 * time.Hour
+	// sentRecordAttempts is how often an accepted send's ledger row is
+	// written before the pass gives up on it.
+	sentRecordAttempts = 5
 )
 
 // mailboxSource is the IMAP side a rule needs; *imapclient.Fetcher provides it.
@@ -591,7 +594,7 @@ func (p relayPass) relayOne(ctx context.Context, item rule, message syncer.Fetch
 	// sent a second time by the next pass.
 	recordCtx := context.WithoutCancel(ctx)
 	if sendErr == nil {
-		return recordOutcome(recordCtx, p.db, item, uidValidity, message.UID, summary, size, statusSent, "")
+		return recordSent(recordCtx, p.db, item, uidValidity, message.UID, summary, size)
 	}
 	if errors.Is(sendErr, context.Canceled) || ctx.Err() != nil {
 		return sendErr
@@ -620,6 +623,23 @@ func (p relayPass) relayOne(ctx context.Context, item rule, message syncer.Fetch
 	return nil
 }
 
+// recordSent records a send the server accepted. That row is the only thing
+// that keeps the next pass from sending the message again, so a database that
+// fails to take it is asked again, for a while, before the pass gives up.
+func recordSent(ctx context.Context, db *sql.DB, item rule, uidValidity, uid uint32, summary sourceSummary, size int64) error {
+	var err error
+	for attempt := 0; attempt < sentRecordAttempts; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * time.Second)
+		}
+		if err = recordOutcome(ctx, db, item, uidValidity, uid, summary, size, statusSent, ""); err == nil {
+			return nil
+		}
+		log.Printf("forward relay user_id=%d rule_id=%d: recording sent uid=%d failed (attempt %d): %v", item.UserID, item.ID, uid, attempt+1, err)
+	}
+	return err
+}
+
 // baselineUID is the last UID in the folder: the rule forwards what arrives
 // after it. UIDNEXT answers that without a search on every server that sends
 // it; one that does not is asked for its UIDs.
@@ -630,6 +650,10 @@ func baselineUID(ctx context.Context, source mailboxSource, account store.MailAc
 	all, err := source.SearchMailboxUIDsSince(ctx, account, mailbox, 0, time.Time{})
 	if err != nil {
 		return 0, err
+	}
+	if all.UIDValidity != search.UIDValidity {
+		// The highest UID of another numbering says nothing about this one.
+		return 0, errors.New("the folder was renumbered while it was being read; try again")
 	}
 	var highest uint32
 	for _, uid := range all.UIDs {
@@ -661,6 +685,7 @@ func smtpAccount(item rule) store.MailAccount {
 	}
 }
 
+// recipientList splits a rule's stored recipients for the SMTP envelope.
 func recipientList(value string) []string {
 	var out []string
 	for _, part := range strings.Split(value, ",") {

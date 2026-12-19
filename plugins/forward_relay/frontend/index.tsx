@@ -2,7 +2,7 @@
 // not mirror, whose new mail is forwarded with a sender address of the
 // reader's choosing.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Icon } from "../../../frontend/src/components/Icon";
 import { SettingsEmpty, SettingsError, SettingsLoading, SettingsPage } from "../../../frontend/src/features/settings/SettingsUI";
@@ -293,8 +293,9 @@ function RuleForm({ draft, existing, saving, onChange, onSubmit, onCancel }: {
         </div>
       ) : null}
       <p className="muted">
-        Saving logs in to both servers once to check the settings. The outgoing server has to allow
-        sending as the From address above.
+        Creating a rule logs in to both servers once to check the settings; saving an edit checks
+        again whichever connection it changed. The outgoing server has to allow sending as the From
+        address above.
       </p>
       <div className="form-actions">
         <button type="submit" disabled={saving}>{saving ? "Checking…" : existing ? "Save" : "Create rule"}</button>
@@ -302,6 +303,16 @@ function RuleForm({ draft, existing, saving, onChange, onSubmit, onCancel }: {
       </div>
     </form>
   );
+}
+
+function mergeHistory(recent: HistoryEntry[], full: HistoryEntry[]): HistoryEntry[] {
+  const fresh = new Map(recent.map((entry) => [entry.id, entry]));
+  const merged = full.map((entry) => fresh.get(entry.id) || entry);
+  const known = new Set(full.map((entry) => entry.id));
+  for (const entry of recent) {
+    if (!known.has(entry.id)) merged.push(entry);
+  }
+  return merged.sort((a, b) => b.id - a.id);
 }
 
 function RuleCard({ rule, busy, onEdit, onToggle, onRun, onDelete }: {
@@ -315,14 +326,16 @@ function RuleCard({ rule, busy, onEdit, onToggle, onRun, onDelete }: {
   const [showAll, setShowAll] = useState(false);
   const [history, setHistory] = useState<HistoryEntry[] | null>(null);
   const [historyError, setHistoryError] = useState("");
-  const entries = showAll && history ? history : rule.recent;
+  // The full history is fetched once; the rows the list refresh brings back
+  // are newer copies of some of them and replace them by ledger id.
+  const entries = showAll && history ? mergeHistory(rule.recent, history) : rule.recent;
 
   async function loadAll() {
-    setShowAll(true);
     try {
       const data = await requestJSON<{ history: HistoryEntry[] }>(`${apiBase}/rules/${rule.id}/history`);
       setHistory(data.history || []);
       setHistoryError("");
+      setShowAll(true);
     } catch (err) {
       setHistoryError(err instanceof Error ? err.message : String(err));
     }
@@ -391,14 +404,20 @@ function ForwardRelaySettings({ csrf, navigate, addToast }: AccountSettingsRoute
   const [loadError, setLoadError] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
   const [saving, setSaving] = useState(false);
-  const [busyID, setBusyID] = useState(0);
+  const [busyIDs, setBusyIDs] = useState<ReadonlySet<number>>(() => new Set());
+  // Only the newest list request may draw: the poll and the refresh after an
+  // action overlap, and an older answer would bring back a deleted rule.
+  const loadSeq = useRef(0);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     try {
       const data = await requestJSON<{ rules: Rule[] }>(`${apiBase}/rules`);
+      if (seq !== loadSeq.current) return;
       setRules(data.rules || []);
       setLoadError("");
     } catch (err) {
+      if (seq !== loadSeq.current) return;
       setLoadError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoaded(true);
@@ -416,15 +435,17 @@ function ForwardRelaySettings({ csrf, navigate, addToast }: AccountSettingsRoute
   async function save(event: FormEvent) {
     event.preventDefault();
     if (!draft) return;
+    const submitted = draft;
     setSaving(true);
     try {
-      await requestJSON(draft.id ? `${apiBase}/rules/${draft.id}` : `${apiBase}/rules`, {
-        method: draft.id ? "PUT" : "POST",
+      await requestJSON(submitted.id ? `${apiBase}/rules/${submitted.id}` : `${apiBase}/rules`, {
+        method: submitted.id ? "PUT" : "POST",
         headers: { "X-CSRF-Token": csrf },
-        body: JSON.stringify(payload(draft))
+        body: JSON.stringify(payload(submitted))
       });
-      addToast(draft.id ? "Forwarding rule saved." : "Forwarding rule created. New mail will be forwarded from now on.");
-      setDraft(null);
+      addToast(submitted.id ? "Forwarding rule saved." : "Forwarding rule created. New mail will be forwarded from now on.");
+      // Close the form only if it still holds what was submitted.
+      setDraft((current) => (current === submitted ? null : current));
       await load();
     } catch (err) {
       addToast(err instanceof Error ? err.message : String(err), "error");
@@ -434,7 +455,7 @@ function ForwardRelaySettings({ csrf, navigate, addToast }: AccountSettingsRoute
   }
 
   async function act(rule: Rule, action: () => Promise<unknown>, done: string) {
-    setBusyID(rule.id);
+    setBusyIDs((current) => new Set(current).add(rule.id));
     try {
       await action();
       if (done) addToast(done);
@@ -442,7 +463,11 @@ function ForwardRelaySettings({ csrf, navigate, addToast }: AccountSettingsRoute
     } catch (err) {
       addToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
-      setBusyID(0);
+      setBusyIDs((current) => {
+        const next = new Set(current);
+        next.delete(rule.id);
+        return next;
+      });
     }
   }
 
@@ -500,7 +525,7 @@ function ForwardRelaySettings({ csrf, navigate, addToast }: AccountSettingsRoute
         <RuleCard
           key={rule.id}
           rule={rule}
-          busy={busyID === rule.id}
+          busy={busyIDs.has(rule.id)}
           onEdit={() => setDraft(draftFromRule(rule))}
           onToggle={() => void toggle(rule)}
           onRun={() => void run(rule)}

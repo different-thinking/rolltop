@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/mail"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -352,7 +353,7 @@ func (p *forwardRelayBackend) apiSave(host plugins.APIHost, db *sql.DB, userID, 
 		if existing == nil {
 			saved, err = insertRule(r.Context(), db, item)
 		} else {
-			saved, err = updateRule(r.Context(), db, item, sourceChanged)
+			saved, err = updateRule(r.Context(), db, *existing, item, sourceChanged)
 		}
 		return err
 	}
@@ -364,6 +365,10 @@ func (p *forwardRelayBackend) apiSave(host plugins.APIHost, db *sql.DB, userID, 
 	if err != nil {
 		if isUniqueError(err) {
 			host.WriteAPIError(w, http.StatusConflict, "a rule already forwards that folder to that address")
+			return
+		}
+		if errors.Is(err, errRuleChanged) {
+			host.WriteAPIError(w, http.StatusConflict, "the rule was changed in another window; reload it and save again")
 			return
 		}
 		writeScopedError(host, w, err)
@@ -394,14 +399,16 @@ func prepareRule(masterKey []byte, userID int64, existing *rule, in ruleInput) (
 		return rule{}, errors.New("the name is too long")
 	}
 
-	item.IMAPHost = strings.TrimSpace(in.IMAP.Host)
+	item.IMAPHost = strings.ToLower(strings.TrimSpace(in.IMAP.Host))
 	item.IMAPPort = in.IMAP.Port
 	if item.IMAPPort == 0 {
 		item.IMAPPort = 993
 	}
 	item.Username = strings.TrimSpace(in.IMAP.Username)
 	item.Mailbox = strings.TrimSpace(in.IMAP.Mailbox)
-	if item.Mailbox == "" {
+	if item.Mailbox == "" || strings.EqualFold(item.Mailbox, "INBOX") {
+		// INBOX is the one folder name IMAP matches in any case; every other
+		// name is the server's to compare.
 		item.Mailbox = "INBOX"
 	}
 	switch strings.ToLower(strings.TrimSpace(in.IMAP.Security)) {
@@ -435,7 +442,7 @@ func prepareRule(masterKey []byte, userID int64, existing *rule, in ruleInput) (
 		return rule{}, errors.New("the mailbox password is required")
 	}
 
-	item.SMTPHost = strings.TrimSpace(in.SMTP.Host)
+	item.SMTPHost = strings.ToLower(strings.TrimSpace(in.SMTP.Host))
 	if item.SMTPHost == "" {
 		item.SMTPHost = item.IMAPHost
 	}
@@ -524,10 +531,25 @@ func prepareRule(masterKey []byte, userID int64, existing *rule, in ruleInput) (
 	if len(recipients) > maxRecipient {
 		return rule{}, fmt.Errorf("a rule forwards to at most %d addresses", maxRecipient)
 	}
+	// One spelling per set of recipients, so the same addresses in another
+	// order or case are the same rule to the uniqueness check.
+	seen := make(map[string]bool, len(recipients))
 	addresses := make([]string, 0, len(recipients))
 	for _, recipient := range recipients {
-		addresses = append(addresses, recipient.Address)
+		// A domain is case-insensitive; a local part is the receiving
+		// server's to interpret, so it is kept as written.
+		address := recipient.Address
+		if at := strings.LastIndex(address, "@"); at >= 0 {
+			address = address[:at] + strings.ToLower(address[at:])
+		}
+		key := strings.ToLower(address)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		addresses = append(addresses, address)
 	}
+	sort.Slice(addresses, func(i, j int) bool { return strings.ToLower(addresses[i]) < strings.ToLower(addresses[j]) })
 	item.ForwardTo = strings.Join(addresses, ", ")
 
 	if item.RelayToken == "" {

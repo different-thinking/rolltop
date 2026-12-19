@@ -26,6 +26,10 @@ import (
 // never sent again.
 const relayHeader = "X-Rolltop-Relay"
 
+// maxMessageIDBytes bounds a Message-ID at the longest header line RFC 5322
+// allows; a real one is far shorter, so nothing that compares them is cut.
+const maxMessageIDBytes = 998
+
 // droppedHeaders are removed from the copy rather than carried over.
 //
 //   - Return-Path and Delivered-To describe the delivery into the watched
@@ -270,7 +274,9 @@ func summarize(fields []headerField) sourceSummary {
 		switch field.name {
 		case "Message-Id":
 			if out.MessageID == "" {
-				out.MessageID = truncate(mailparse.SanitizeText(fieldValue(field)), 300)
+				// Kept whole: recovery after a renumbering compares it, and
+				// two IDs sharing a long prefix are two messages.
+				out.MessageID = truncate(mailparse.SanitizeText(fieldValue(field)), maxMessageIDBytes)
 			}
 		case "From":
 			if out.From == "" {

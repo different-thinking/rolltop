@@ -163,7 +163,11 @@ func insertRule(ctx context.Context, db *sql.DB, item rule) (rule, error) {
 // updateRule writes an edited rule. A rule whose source changed starts over
 // from the position the save just read: the ledger of the old source says
 // nothing about the new one, and mail already in the new one is not forwarded.
-func updateRule(ctx context.Context, db *sql.DB, item rule, sourceChanged bool) (rule, error) {
+// errRuleChanged reports a save made from a copy of the rule that another save
+// has since replaced.
+var errRuleChanged = errors.New("rule changed since it was read")
+
+func updateRule(ctx context.Context, db *sql.DB, expected, item rule, sourceChanged bool) (rule, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return rule{}, err
@@ -175,19 +179,37 @@ func updateRule(ctx context.Context, db *sql.DB, item rule, sourceChanged bool) 
 		encrypted_password = ?, mailbox = ?, smtp_host = ?, smtp_port = ?, smtp_use_tls = ?,
 		smtp_username = ?, encrypted_smtp_password = ?, from_name = ?, from_address = ?,
 		forward_to = ?, state = ?, last_error = '', next_retry_at = 0, updated_at = ?
-		WHERE user_id = ? AND id = ?`,
+		WHERE user_id = ? AND id = ?
+		  AND imap_host = ? AND imap_port = ? AND username = ? AND mailbox = ?
+		  AND encrypted_password = ? AND smtp_host = ? AND smtp_port = ?
+		  AND smtp_username = ? AND encrypted_smtp_password = ?`,
 		item.Name, boolInt(item.Enabled), item.IMAPHost, item.IMAPPort, boolInt(item.IMAPUseTLS),
 		item.Username, item.EncryptedPassword, item.Mailbox, item.SMTPHost, item.SMTPPort,
 		boolInt(item.SMTPUseTLS), item.SMTPUsername, item.EncryptedSMTPPassword, item.FromName,
-		item.FromAddress, item.ForwardTo, stateFor(item.Enabled), now, item.UserID, item.ID)
+		item.FromAddress, item.ForwardTo, stateFor(item.Enabled), now, item.UserID, item.ID,
+		// The save was decided -- source changed or not, which password to
+		// keep -- against what it read. Another save in between makes that
+		// decision stale, and writing it would pair one folder with another's
+		// position.
+		expected.IMAPHost, expected.IMAPPort, expected.Username, expected.Mailbox,
+		expected.EncryptedPassword, expected.SMTPHost, expected.SMTPPort,
+		expected.SMTPUsername, expected.EncryptedSMTPPassword)
 	if err != nil {
 		return rule{}, err
 	}
 	if n, err := res.RowsAffected(); err != nil || n == 0 {
-		if err == nil {
-			err = sql.ErrNoRows
+		if err != nil {
+			return rule{}, err
 		}
-		return rule{}, err
+		var exists bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM plugin_forward_relay_rules WHERE user_id = ? AND id = ?)`,
+			item.UserID, item.ID).Scan(&exists); err != nil {
+			return rule{}, err
+		}
+		if exists {
+			return rule{}, errRuleChanged
+		}
+		return rule{}, sql.ErrNoRows
 	}
 	if sourceChanged {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_forward_relay_messages

@@ -650,6 +650,60 @@ func TestRecoveryNeverForwardsMailFromBeforeTheRule(t *testing.T) {
 	}
 }
 
+func TestSameSourceSpelledDifferentlyIsTheSameRule(t *testing.T) {
+	f := newFixture(t)
+	item := f.createRule(t)
+	form := ruleForm()
+	form["imap"] = map[string]any{"host": "W0123.KasServer.example", "username": "m0123", "password": "secret-imap", "mailbox": "inbox"}
+	form["forward_to"] = "upload@DATEV.example"
+	if code, out := f.call(t, f.owner.ID, http.MethodPost, "plugins/forward_relay/rules", form); code != http.StatusConflict {
+		t.Fatalf("a second rule for the same folder and recipient was created: %d %v", code, out)
+	}
+	// Renaming the folder to another spelling of INBOX keeps its position.
+	f.mailbox.deliver(invoice(1), time.Now())
+	form = ruleForm()
+	form["imap"] = map[string]any{"host": "w0123.kasserver.example", "username": "m0123", "mailbox": "Inbox"}
+	path := fmt.Sprintf("plugins/forward_relay/rules/%d", item.ID)
+	if code, out := f.call(t, f.owner.ID, http.MethodPut, path, form); code != http.StatusOK {
+		t.Fatalf("edit: %d %v", code, out)
+	}
+	fresh, _ := getRule(context.Background(), f.db(t), item.UserID, item.ID)
+	if fresh.Mailbox != "INBOX" || fresh.LastSourceUID != item.LastSourceUID {
+		t.Fatalf("mailbox=%q position=%d, want INBOX at %d", fresh.Mailbox, fresh.LastSourceUID, item.LastSourceUID)
+	}
+}
+
+func TestStaleSaveIsRefused(t *testing.T) {
+	f := newFixture(t)
+	item := f.createRule(t)
+	// Another window moved the rule to another folder after this save read it.
+	moved := item
+	moved.Mailbox = "Rechnungen"
+	if _, err := updateRule(context.Background(), f.db(t), item, moved, true); err != nil {
+		t.Fatal(err)
+	}
+	renamed := item
+	renamed.Name = "renamed"
+	if _, err := updateRule(context.Background(), f.db(t), item, renamed, false); !errors.Is(err, errRuleChanged) {
+		t.Fatalf("stale save err = %v, want errRuleChanged", err)
+	}
+	fresh, _ := getRule(context.Background(), f.db(t), item.UserID, item.ID)
+	if fresh.Mailbox != "Rechnungen" {
+		t.Fatalf("the stale save wrote the old folder back: %q", fresh.Mailbox)
+	}
+}
+
+func TestBaselineIsReadFromOneNumbering(t *testing.T) {
+	f := newFixture(t)
+	f.mailbox.deliver(invoice(1), time.Now())
+	// The first answer named UIDVALIDITY 6 and no UIDNEXT; the folder the
+	// fallback search reads is numbered 7.
+	_, err := baselineUID(context.Background(), f.mailbox, store.MailAccount{}, "INBOX", imapclient.MailboxUIDSearch{UIDValidity: 6})
+	if err == nil {
+		t.Fatal("a baseline from another numbering was accepted")
+	}
+}
+
 func TestRefusedLoginSwitchesTheRuleOff(t *testing.T) {
 	f := newFixture(t)
 	item := f.createRule(t)
@@ -701,7 +755,7 @@ func TestSaveTriesBothLoginsAndNeverReturnsPasswords(t *testing.T) {
 	if fresh.EncryptedPassword != item.EncryptedPassword || fresh.LastSourceUID != item.LastSourceUID {
 		t.Fatal("an edit that kept the login lost the password or the position")
 	}
-	if fresh.ForwardTo != "upload@datev.example, buchhaltung@different.example" {
+	if fresh.ForwardTo != "buchhaltung@different.example, upload@datev.example" {
 		t.Fatalf("forward_to = %q", fresh.ForwardTo)
 	}
 	// Pointing the rule at another server needs that server's password: the

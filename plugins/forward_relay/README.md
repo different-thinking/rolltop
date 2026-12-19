@@ -24,9 +24,15 @@ upload mail, for example).
   the same host on port 465 with the same login), the From address to send as,
   and the recipients. Passwords are encrypted with `ROLLTOP_MASTER_KEY` and never
   returned by the API.
-- Saving a rule logs in to both servers once, so a wrong password is reported by
-  the form rather than by a rule that keeps retrying. The rule starts at the
-  current end of the folder: **mail already in the mailbox is never forwarded.**
+- Creating a rule logs in to both servers once, so a wrong password is reported
+  by the form rather than by a rule that keeps retrying; an edit logs in again
+  to whichever server's settings or password it changed, and an edit that
+  changes neither (a new name or recipient) checks nothing. The rule starts at
+  the current end of the folder: **mail already in the mailbox is never
+  forwarded.**
+- A rule is one folder forwarded to one set of recipients. Server names, the
+  `INBOX` name and recipient domains are compared without case, and the
+  recipients in any order, so the same forward cannot be set up twice.
 - The mailbox is read-only to the rule. It is selected `EXAMINE`-style and
   fetched with `BODY.PEEK`, so nothing is marked read, moved or deleted. Nothing
   of the mail is stored in Rolltop's mirror, blob store or search index; the
