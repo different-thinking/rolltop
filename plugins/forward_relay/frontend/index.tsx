@@ -2,7 +2,7 @@
 // not mirror, whose new mail is forwarded with a sender address of the
 // reader's choosing.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Icon } from "../../../frontend/src/components/Icon";
 import { SettingsEmpty, SettingsError, SettingsLoading, SettingsPage } from "../../../frontend/src/features/settings/SettingsUI";
@@ -211,6 +211,64 @@ function Field({ label, value, onChange, type = "text", placeholder = "", requir
   );
 }
 
+// Password managers do not ignore autoComplete="new-password" in every case,
+// and these are not the reader's own Rolltop login: a manager that fills the
+// first rule's password into the second rule's form produces a refusal that
+// looks like a wrong password typed by hand. These attributes are the opt-outs
+// the common managers read.
+const passwordManagerIgnore = { "data-1p-ignore": "true", "data-lpignore": "true", "data-bwignore": "true", "data-form-type": "other" };
+
+// PasswordField can show what it holds, because what the server refused is
+// exactly what is in the field, and dots cannot show a pasted space or a
+// password the browser filled in by itself.
+function PasswordField({ label, value, onChange, placeholder = "", required = false }: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+  required?: boolean;
+}) {
+  const [visible, setVisible] = useState(false);
+  const id = useId();
+  const padded = value !== "" && value !== value.trim();
+  // The button sits beside the label rather than inside it, so it is not read
+  // out as part of the field's name.
+  return (
+    <div>
+      {/* The host spaces a label holding its input; these keep the same spacing for one beside it. */}
+      <label htmlFor={id} style={{ marginBottom: 0 }}>{label}</label>
+      <span style={{ display: "flex", gap: "6px", alignItems: "center", marginBottom: "8px" }}>
+        <input
+          id={id}
+          style={{ flex: 1, minWidth: 0 }}
+          type={visible ? "text" : "password"}
+          value={value}
+          placeholder={placeholder}
+          required={required}
+          autoComplete="new-password"
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+          {...passwordManagerIgnore}
+          onChange={(event) => onChange(event.target.value)}
+        />
+        <button
+          type="button"
+          className="secondary"
+          aria-controls={id}
+          aria-label={visible ? "Hide password" : "Show password"}
+          aria-pressed={visible}
+          title={visible ? "Hide password" : "Show password"}
+          onClick={() => setVisible((shown) => !shown)}
+        >
+          <Icon name={visible ? "eye_slash" : "eye"} />
+        </button>
+      </span>
+      {padded ? <p className="muted">The password starts or ends with a space. It is sent exactly as written.</p> : null}
+    </div>
+  );
+}
+
 function RuleForm({ draft, existing, saving, onChange, onSubmit, onCancel }: {
   draft: Draft;
   existing: Rule | null;
@@ -235,11 +293,9 @@ function RuleForm({ draft, existing, saving, onChange, onSubmit, onCancel }: {
         <Field label="IMAP server" value={draft.imap_host} required placeholder="w0123456.kasserver.com" onChange={(imap_host) => onChange({ imap_host })} />
         <Field label="Port (SSL/TLS)" value={draft.imap_port} type="number" onChange={(imap_port) => onChange({ imap_port })} />
         <Field label="Username" value={draft.imap_username} required autoComplete="off" onChange={(imap_username) => onChange({ imap_username })} />
-        <Field
+        <PasswordField
           label="Password"
           value={draft.imap_password}
-          type="password"
-          autoComplete="new-password"
           required={!existing}
           placeholder={existing?.imap.has_password ? "Unchanged" : ""}
           onChange={(imap_password) => onChange({ imap_password })}
@@ -287,11 +343,9 @@ function RuleForm({ draft, existing, saving, onChange, onSubmit, onCancel }: {
       {!draft.smtp_same_login ? (
         <div className="grid">
           <Field label="SMTP username" value={draft.smtp_username} required autoComplete="off" onChange={(smtp_username) => onChange({ smtp_username })} />
-          <Field
+          <PasswordField
             label="SMTP password"
             value={draft.smtp_password}
-            type="password"
-            autoComplete="new-password"
             placeholder={existing?.smtp.has_password ? "Unchanged" : ""}
             onChange={(smtp_password) => onChange({ smtp_password })}
           />
@@ -521,6 +575,9 @@ function ForwardRelaySettings({ csrf, navigate, addToast }: AccountSettingsRoute
     >
       {draft ? (
         <RuleForm
+          // A form per rule: a password shown for one rule must not stay shown
+          // when the reader goes on to edit another.
+          key={draft.id ? `rule-${draft.id}` : "new"}
           draft={draft}
           existing={editing}
           saving={saving}
