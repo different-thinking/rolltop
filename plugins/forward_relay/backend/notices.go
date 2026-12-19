@@ -108,8 +108,7 @@ func ruleNotices(ctx context.Context, db *sql.DB, notices noticeSender, item rul
 	if !item.NotifyFailures {
 		// Nothing is mailed, and what failed meanwhile is counted as told, so
 		// switching notices on later does not mail old news.
-		_, err := markFailuresReported(ctx, db, item, 0, now)
-		return err
+		return markAllFailuresReported(ctx, db, item, now)
 	}
 	switch {
 	case item.State == "needs_credentials" && item.NotifiedProblem != problemCredentials:
@@ -135,15 +134,14 @@ func ruleNotices(ctx context.Context, db *sql.DB, notices noticeSender, item rul
 			return err
 		}
 	}
-	failed, total, lastID, err := unreportedFailures(ctx, db, item, maxNoticeListed)
-	if err != nil || total == 0 {
+	failed, ids, err := unreportedFailures(ctx, db, item, maxNoticeListed)
+	if err != nil || len(ids) == 0 {
 		return err
 	}
-	if err := notices.SendUserNotice(ctx, item.UserID, failuresNotice(item, failed, total)); err != nil {
+	if err := notices.SendUserNotice(ctx, item.UserID, failuresNotice(item, failed, len(ids))); err != nil {
 		return err
 	}
-	_, err = markFailuresReported(ctx, db, item, lastID, now)
-	return err
+	return markFailuresReported(ctx, db, item, ids, now)
 }
 
 // setNotifiedProblem records the rule-level problem just mailed. It is held
@@ -159,53 +157,64 @@ func setNotifiedProblem(ctx context.Context, db *sql.DB, item rule, problem stri
 	return err
 }
 
-// unreportedFailures answers the oldest failed messages not yet mailed, how
-// many there are in all, and the newest of their ids.
-func unreportedFailures(ctx context.Context, db *sql.DB, item rule, limit int) ([]ledgerEntry, int, int64, error) {
-	var total int
-	var lastID sql.NullInt64
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*), MAX(id) FROM plugin_forward_relay_messages
-		WHERE user_id = ? AND rule_id = ? AND status = ? AND notified_at = 0`,
-		item.UserID, item.ID, statusFailed).Scan(&total, &lastID); err != nil || total == 0 {
-		return nil, 0, 0, err
-	}
+// unreportedFailures answers the oldest failed messages not yet mailed and the
+// ids of all of them. The ids are what the notice counts, and so exactly what
+// is marked once it was sent: a message that fails while the notice is on its
+// way is not in them, whatever its id, and is mailed next time.
+func unreportedFailures(ctx context.Context, db *sql.DB, item rule, limit int) ([]ledgerEntry, []int64, error) {
 	rows, err := db.QueryContext(ctx, `SELECT id, source_uid, message_id, original_from, subject,
 		size_bytes, status, attempts, error, created_at, updated_at
 		FROM plugin_forward_relay_messages
-		WHERE user_id = ? AND rule_id = ? AND status = ? AND notified_at = 0 AND id <= ?
-		ORDER BY id LIMIT ?`, item.UserID, item.ID, statusFailed, lastID.Int64, limit)
+		WHERE user_id = ? AND rule_id = ? AND status = ? AND notified_at = 0
+		ORDER BY id`, item.UserID, item.ID, statusFailed)
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, nil, err
 	}
 	defer rows.Close()
-	out := make([]ledgerEntry, 0, limit)
+	var listed []ledgerEntry
+	var ids []int64
 	for rows.Next() {
 		var entry ledgerEntry
 		if err := rows.Scan(&entry.ID, &entry.SourceUID, &entry.MessageID, &entry.OriginalFrom,
 			&entry.Subject, &entry.SizeBytes, &entry.Status, &entry.Attempts, &entry.Error,
 			&entry.CreatedAt, &entry.UpdatedAt); err != nil {
-			return nil, 0, 0, err
+			return nil, nil, err
 		}
-		out = append(out, entry)
+		ids = append(ids, entry.ID)
+		if len(listed) < limit {
+			listed = append(listed, entry)
+		}
 	}
-	return out, total, lastID.Int64, rows.Err()
+	return listed, ids, rows.Err()
 }
 
-// markFailuresReported marks failed messages up to upToID as mailed; zero
-// marks every one there is.
-func markFailuresReported(ctx context.Context, db *sql.DB, item rule, upToID int64, now time.Time) (int64, error) {
-	query := `UPDATE plugin_forward_relay_messages SET notified_at = ?
-		WHERE user_id = ? AND rule_id = ? AND status = ? AND notified_at = 0`
-	args := []any{now.UTC().Unix(), item.UserID, item.ID, statusFailed}
-	if upToID > 0 {
-		query += ` AND id <= ?`
-		args = append(args, upToID)
+// markFailuresBatch bounds how many ids one statement names.
+const markFailuresBatch = 500
+
+// markFailuresReported marks the given failed messages as mailed.
+func markFailuresReported(ctx context.Context, db *sql.DB, item rule, ids []int64, now time.Time) error {
+	for len(ids) > 0 {
+		n := min(len(ids), markFailuresBatch)
+		args := []any{now.UTC().Unix(), item.UserID, item.ID}
+		for _, id := range ids[:n] {
+			args = append(args, id)
+		}
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", n), ",")
+		if _, err := db.ExecContext(ctx, `UPDATE plugin_forward_relay_messages SET notified_at = ?
+			WHERE user_id = ? AND rule_id = ? AND notified_at = 0 AND id IN (`+placeholders+`)`, args...); err != nil {
+			return err
+		}
+		ids = ids[n:]
 	}
-	res, err := db.ExecContext(ctx, query, args...)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
+	return nil
+}
+
+// markAllFailuresReported marks every failed message of a rule as mailed.
+func markAllFailuresReported(ctx context.Context, db *sql.DB, item rule, now time.Time) error {
+	_, err := db.ExecContext(ctx, `UPDATE plugin_forward_relay_messages SET notified_at = ?
+		WHERE user_id = ? AND rule_id = ? AND status = ? AND notified_at = 0`,
+		now.UTC().Unix(), item.UserID, item.ID, statusFailed)
+	return err
 }
 
 const noticeWhere = "Settings > Account > Plugins > Forward with sender"

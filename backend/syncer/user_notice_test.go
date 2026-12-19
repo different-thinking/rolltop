@@ -61,14 +61,63 @@ func TestUserNoticeIsMailedToTheReaderThemselves(t *testing.T) {
 	if sender.envelopes[0].SMTPAccountID != smtpAccount.ID {
 		t.Fatalf("sent through smtp account %d, want the identity's %d", sender.envelopes[0].SMTPAccountID, smtpAccount.ID)
 	}
-	auto := false
+	auto, marked := false, false
 	for _, header := range msg.ExtraHeaders {
 		if header.Name == "Auto-Submitted" && header.Value == "auto-generated" {
 			auto = true
 		}
+		if header.Name == plugins.UserNoticeHeader {
+			marked = true
+		}
 	}
-	if !auto {
-		t.Fatal("the notice is not marked Auto-Submitted")
+	if !auto || !marked {
+		t.Fatalf("the notice is not marked Auto-Submitted and %s: %+v", plugins.UserNoticeHeader, msg.ExtraHeaders)
+	}
+}
+
+// A primary address whose outgoing server cannot be used is still the inbox the
+// reader reads: the notice goes there, sent through the identity that can send.
+func TestUserNoticeGoesToThePrimaryAddressWhateverSendsIt(t *testing.T) {
+	ctx := context.Background()
+	fixture := newMoveTestFixture(t)
+	if _, err := fixture.store.CreateMailIdentityForUser(ctx, fixture.userID, store.MailIdentity{
+		Email: "primary@example.test", DisplayName: "Reader", IsPrimary: true,
+		IMAPAccountID: fixture.account.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	smtpAccount, err := fixture.store.CreateSMTPAccount(ctx, store.SMTPAccount{
+		UserID: fixture.userID, Label: "Outgoing", Host: "smtp.example.test", Port: 587,
+		Username: "second@example.test", EncryptedPassword: "encrypted-test-value", UseTLS: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.store.CreateMailIdentityForUser(ctx, fixture.userID, store.MailIdentity{
+		Email: "second@example.test", DisplayName: "Reader",
+		IMAPAccountID: fixture.account.ID, SMTPAccountID: smtpAccount.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The primary address names an outgoing server that is gone.
+	if _, err := fixture.store.DB().Exec(`UPDATE mail_identities SET smtp_account_id = 999999 WHERE user_id = ? AND lower(email) = ?`,
+		fixture.userID, "primary@example.test"); err != nil {
+		t.Fatal(err)
+	}
+	sender := &noticeTestSender{}
+	fixture.service.Sender = sender
+	if err := fixture.service.SendUserNotice(ctx, fixture.userID, plugins.UserNotice{Subject: "x", BodyText: "y"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(sender.sent) != 1 {
+		t.Fatalf("sent %d, want 1", len(sender.sent))
+	}
+	msg := sender.sent[0]
+	if len(msg.To) != 1 || !strings.Contains(msg.To[0], "primary@example.test") || !strings.Contains(msg.From, "second@example.test") {
+		t.Fatalf("from %q to %v, want from the identity that can send to the primary address", msg.From, msg.To)
+	}
+	if sender.envelopes[0].SMTPAccountID != smtpAccount.ID {
+		t.Fatalf("sent through smtp account %d, want %d", sender.envelopes[0].SMTPAccountID, smtpAccount.ID)
 	}
 }
 

@@ -22,7 +22,7 @@ const maxUserNoticeBytes = 64 << 10
 // to say, not to whom. The notice is marked Auto-Submitted so an auto-reply
 // on the reader's own mailbox does not answer it.
 func (s *Service) SendUserNotice(ctx context.Context, userID int64, notice plugins.UserNotice) error {
-	if s == nil || s.Sender == nil {
+	if s == nil || s.Sender == nil || s.Store == nil {
 		return errors.New("SMTP sending is not configured")
 	}
 	subject := strings.Join(strings.Fields(notice.Subject), " ")
@@ -33,13 +33,13 @@ func (s *Service) SendUserNotice(ctx context.Context, userID int64, notice plugi
 	if len(body) > maxUserNoticeBytes {
 		return errors.New("the notice is too long")
 	}
-	identity, smtpAccount, err := s.noticeIdentity(ctx, userID)
+	identity, recipient, smtpAccount, err := s.noticeIdentity(ctx, userID)
 	if err != nil {
 		return err
 	}
 	out := smtpclient.Message{
 		From:      mailAddressHeader("Rolltop", identity.Email),
-		To:        []string{mailAddressHeader(identity.DisplayName, identity.Email)},
+		To:        []string{mailAddressHeader(recipient.DisplayName, recipient.Email)},
 		Subject:   subject,
 		BodyText:  body + "\n",
 		MessageID: smtpclient.NewMessageID(identity.Email),
@@ -47,6 +47,7 @@ func (s *Service) SendUserNotice(ctx context.Context, userID int64, notice plugi
 		ExtraHeaders: []smtpclient.Header{
 			{Name: "Auto-Submitted", Value: "auto-generated"},
 			{Name: "X-Auto-Response-Suppress", Value: "All"},
+			{Name: plugins.UserNoticeHeader, Value: "1"},
 		},
 	}
 	envelope := store.MailAccount{
@@ -73,21 +74,34 @@ func (s *Service) SendUserNotice(ctx context.Context, userID int64, notice plugi
 	return err
 }
 
-// noticeIdentity is the reader's primary identity when it can send, otherwise
-// the first one that can, in the order the From menu offers them.
-func (s *Service) noticeIdentity(ctx context.Context, userID int64) (store.MailIdentity, store.SMTPAccount, error) {
+// noticeIdentity answers who sends a notice and who receives it. It is
+// received at the reader's primary address -- the first identity in the order
+// the From menu offers them -- and sent from that identity when it can send,
+// otherwise from the first one that can: a primary address without an
+// outgoing server is still the inbox the reader reads.
+func (s *Service) noticeIdentity(ctx context.Context, userID int64) (sender, recipient store.MailIdentity, smtpAccount store.SMTPAccount, err error) {
 	identities, err := s.Store.ListMailIdentitiesForUser(ctx, userID)
 	if err != nil {
-		return store.MailIdentity{}, store.SMTPAccount{}, err
+		return sender, recipient, smtpAccount, err
 	}
+	found := false
 	for _, identity := range identities {
-		if identity.SMTPAccountID <= 0 || strings.TrimSpace(identity.Email) == "" {
+		if strings.TrimSpace(identity.Email) == "" {
 			continue
 		}
-		smtpAccount, err := s.Store.GetSMTPAccountForUser(ctx, userID, identity.SMTPAccountID)
-		if err == nil {
-			return identity, smtpAccount, nil
+		if recipient.Email == "" {
+			recipient = identity
+		}
+		if found || identity.SMTPAccountID <= 0 {
+			continue
+		}
+		account, lookupErr := s.Store.GetSMTPAccountForUser(ctx, userID, identity.SMTPAccountID)
+		if lookupErr == nil {
+			sender, smtpAccount, found = identity, account, true
 		}
 	}
-	return store.MailIdentity{}, store.SMTPAccount{}, errors.New("no sending identity is configured to mail notices from")
+	if !found {
+		return sender, recipient, smtpAccount, errors.New("no sending identity is configured to mail notices from")
+	}
+	return sender, recipient, smtpAccount, nil
 }

@@ -122,6 +122,7 @@ func TestRelayedCopySkipsWhatMustNotGoOut(t *testing.T) {
 		"spam status":             {"From: a@b.example\r\nX-Spam-Status: Yes, score=9.1\r\nSubject: Rechnung\r\n\r\nbody", skipSpam},
 		"not spam":                {"From: a@b.example\r\nX-Spam-Flag: NO\r\nSubject: Rechnung\r\n\r\nbody", ""},
 		"auto generated":          {"From: a@b.example\r\nAuto-Submitted: auto-generated\r\nSubject: Rechnung\r\n\r\nbody", ""},
+		"rolltop notice":          {"From: Rolltop <gw@different.example>\r\nAuto-Submitted: auto-generated\r\nX-Rolltop-Notice: 1\r\nSubject: Forwarding failed\r\n\r\nbody", skipNotice},
 	}
 	for name, tc := range cases {
 		_, _, skip, err := relayedCopy([]byte(tc.raw), "gw@different.example", "tok1", time.Now())

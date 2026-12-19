@@ -297,3 +297,48 @@ func TestRecoveryDuringTheOutageNoticeIsStillAnnounced(t *testing.T) {
 		t.Fatalf("notices = %q, want the outage and then its end", subjects)
 	}
 }
+
+// A message that fails while a notice is on its way is not in that notice, so
+// it must not be counted as told -- even when its ledger row is older than the
+// ones the notice named, as a message that was retrying for a while is.
+func TestFailureDuringANoticeIsMailedNextTime(t *testing.T) {
+	f := newFixture(t)
+	item := f.createRule(t)
+	f.failOneMessage(t, item, 1)
+	db := f.db(t)
+	ctx := context.Background()
+	var newest int64
+	if err := db.QueryRowContext(ctx, `SELECT MAX(id) FROM plugin_forward_relay_messages WHERE user_id = ? AND rule_id = ?`,
+		f.owner.ID, item.ID).Scan(&newest); err != nil {
+		t.Fatal(err)
+	}
+	// An older row, still retrying, turns failed mid-send.
+	var older int64
+	if err := db.QueryRowContext(ctx, `INSERT INTO plugin_forward_relay_messages
+		(id, user_id, rule_id, source_uidvalidity, source_uid, message_id, original_from, subject, size_bytes,
+		 status, attempts, error, created_at, updated_at)
+		SELECT id - 1000, user_id, rule_id, source_uidvalidity, source_uid + 1000, message_id, original_from,
+		 'Rechnung retried', size_bytes, 'retrying', attempts, error, created_at, updated_at
+		FROM plugin_forward_relay_messages WHERE id = ? RETURNING id`, newest).Scan(&older); err != nil {
+		t.Fatal(err)
+	}
+	notices := &fakeNotices{onSend: func() {
+		if _, err := db.ExecContext(ctx, `UPDATE plugin_forward_relay_messages SET status = ? WHERE id = ?`,
+			statusFailed, older); err != nil {
+			t.Error(err)
+		}
+	}}
+	if err := f.sweep(t, notices, f.owner.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if sent := notices.take(); len(sent) != 1 || strings.Contains(sent[0].notice.BodyText, "Rechnung retried") {
+		t.Fatalf("first notice = %+v, want one naming only the failure it saw", sent)
+	}
+	notices.onSend = nil
+	if err := f.sweep(t, notices, f.owner.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if sent := notices.take(); len(sent) != 1 || !strings.Contains(sent[0].notice.BodyText, "Rechnung retried") {
+		t.Fatalf("second notice = %+v, want the failure that arrived mid-send", sent)
+	}
+}
