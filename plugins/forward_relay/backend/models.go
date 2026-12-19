@@ -16,7 +16,8 @@ import (
 const ruleColumns = `id, user_id, name, enabled, imap_host, imap_port, imap_use_tls,
 	username, encrypted_password, mailbox, smtp_host, smtp_port, smtp_use_tls,
 	smtp_username, encrypted_smtp_password, from_name, from_address, forward_to,
-	relay_token, source_uidvalidity, last_source_uid, state, last_error,
+	relay_token, source_uidvalidity, last_source_uid, watch_started_at,
+	recover_from, recover_until_uid, state, last_error,
 	last_checked_at, last_forwarded_at, next_retry_at, forwarded_total,
 	failed_total, created_at, updated_at`
 
@@ -51,6 +52,9 @@ type rule struct {
 	RelayToken            string
 	SourceUIDValidity     uint32
 	LastSourceUID         uint32
+	WatchStartedAt        time.Time
+	RecoverFrom           time.Time // zero: no renumbering left to recover
+	RecoverUntilUID       uint32
 	State                 string
 	LastError             string
 	LastCheckedAt         time.Time
@@ -83,12 +87,13 @@ type rowScanner interface {
 func scanRule(row rowScanner) (rule, error) {
 	var out rule
 	var enabled, imapTLS, smtpTLS int
-	var checked, forwarded, retry, created, updated int64
+	var checked, forwarded, retry, created, updated, watchStarted, recoverFrom int64
 	err := row.Scan(
 		&out.ID, &out.UserID, &out.Name, &enabled, &out.IMAPHost, &out.IMAPPort, &imapTLS,
 		&out.Username, &out.EncryptedPassword, &out.Mailbox, &out.SMTPHost, &out.SMTPPort, &smtpTLS,
 		&out.SMTPUsername, &out.EncryptedSMTPPassword, &out.FromName, &out.FromAddress, &out.ForwardTo,
-		&out.RelayToken, &out.SourceUIDValidity, &out.LastSourceUID, &out.State, &out.LastError,
+		&out.RelayToken, &out.SourceUIDValidity, &out.LastSourceUID, &watchStarted,
+		&recoverFrom, &out.RecoverUntilUID, &out.State, &out.LastError,
 		&checked, &forwarded, &retry, &out.ForwardedTotal,
 		&out.FailedTotal, &created, &updated,
 	)
@@ -98,6 +103,8 @@ func scanRule(row rowScanner) (rule, error) {
 	out.LastCheckedAt = unixTime(checked)
 	out.LastForwardedAt = unixTime(forwarded)
 	out.NextRetryAt = unixTime(retry)
+	out.WatchStartedAt = unixTime(watchStarted)
+	out.RecoverFrom = unixTime(recoverFrom)
 	out.CreatedAt = unixTime(created)
 	out.UpdatedAt = unixTime(updated)
 	return out, err
@@ -139,14 +146,14 @@ func insertRule(ctx context.Context, db *sql.DB, item rule) (rule, error) {
 		(user_id, name, enabled, imap_host, imap_port, imap_use_tls, username,
 		 encrypted_password, mailbox, smtp_host, smtp_port, smtp_use_tls, smtp_username,
 		 encrypted_smtp_password, from_name, from_address, forward_to, relay_token,
-		 source_uidvalidity, last_source_uid, state, last_checked_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 source_uidvalidity, last_source_uid, watch_started_at, state, last_checked_at, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		RETURNING id`,
 		item.UserID, item.Name, boolInt(item.Enabled), item.IMAPHost, item.IMAPPort, boolInt(item.IMAPUseTLS),
 		item.Username, item.EncryptedPassword, item.Mailbox, item.SMTPHost, item.SMTPPort,
 		boolInt(item.SMTPUseTLS), item.SMTPUsername, item.EncryptedSMTPPassword, item.FromName,
 		item.FromAddress, item.ForwardTo, item.RelayToken, item.SourceUIDValidity, item.LastSourceUID,
-		stateFor(item.Enabled), unixOrZero(item.LastCheckedAt), now, now).Scan(&item.ID)
+		now, stateFor(item.Enabled), unixOrZero(item.LastCheckedAt), now, now).Scan(&item.ID)
 	if err != nil {
 		return rule{}, err
 	}
@@ -188,9 +195,10 @@ func updateRule(ctx context.Context, db *sql.DB, item rule, sourceChanged bool) 
 			return rule{}, err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE plugin_forward_relay_rules SET
-			source_uidvalidity = ?, last_source_uid = ?, last_checked_at = ?
+			source_uidvalidity = ?, last_source_uid = ?, last_checked_at = ?,
+			watch_started_at = ?, recover_from = 0, recover_until_uid = 0
 			WHERE user_id = ? AND id = ?`, item.SourceUIDValidity, item.LastSourceUID,
-			unixOrZero(item.LastCheckedAt), item.UserID, item.ID); err != nil {
+			unixOrZero(item.LastCheckedAt), now, item.UserID, item.ID); err != nil {
 			return rule{}, err
 		}
 	}
@@ -251,11 +259,21 @@ func suspendRule(ctx context.Context, db *sql.DB, item rule, message string) err
 }
 
 // adoptGeneration moves a rule onto a new UIDVALIDITY. The position it had
-// counts UIDs of the old generation and says nothing about the new one.
-func adoptGeneration(ctx context.Context, db *sql.DB, item rule, uidValidity, lastUID uint32) error {
+// counts UIDs of the old generation and says nothing about the new one. The
+// look back over what arrived since recoverFrom is recorded in the same write,
+// so a pass that fails half way through it resumes it rather than losing it.
+func adoptGeneration(ctx context.Context, db *sql.DB, item rule, uidValidity, lastUID uint32, recoverFrom time.Time) error {
 	_, err := db.ExecContext(ctx, `UPDATE plugin_forward_relay_rules SET
-		source_uidvalidity = ?, last_source_uid = ?
-		WHERE user_id = ? AND id = ?`, uidValidity, lastUID, item.UserID, item.ID)
+		source_uidvalidity = ?, last_source_uid = ?, recover_from = ?, recover_until_uid = ?
+		WHERE user_id = ? AND id = ?`, uidValidity, lastUID, unixOrZero(recoverFrom), lastUID, item.UserID, item.ID)
+	return err
+}
+
+// finishRecovery records that every message a renumbering left to look at
+// again has been decided.
+func finishRecovery(ctx context.Context, db *sql.DB, item rule, uidValidity uint32) error {
+	_, err := db.ExecContext(ctx, `UPDATE plugin_forward_relay_rules SET recover_from = 0, recover_until_uid = 0
+		WHERE user_id = ? AND id = ? AND source_uidvalidity = ?`, item.UserID, item.ID, uidValidity)
 	return err
 }
 
@@ -304,18 +322,19 @@ func decidedUIDs(ctx context.Context, db *sql.DB, item rule, uidValidity uint32,
 	return decided, attempts, rows.Err()
 }
 
-// sentMessageID reports whether the rule already sent a message carrying this
-// Message-ID. Only the recovery after a UIDVALIDITY change asks: there the
-// UIDs the ledger knows mean nothing any more and the header is all that is
-// left to recognise a message by.
-func sentMessageID(ctx context.Context, db *sql.DB, item rule, messageID string) (bool, error) {
+// decidedMessageID reports whether the rule already decided, for good, on a
+// message carrying this Message-ID, under any numbering of the folder. Only
+// the recovery after a UIDVALIDITY change asks: there the UIDs the ledger
+// knows mean nothing any more and the header is all that is left to recognise
+// a message by.
+func decidedMessageID(ctx context.Context, db *sql.DB, item rule, messageID string) (bool, error) {
 	if strings.TrimSpace(messageID) == "" {
 		return false, nil
 	}
 	var found bool
 	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM plugin_forward_relay_messages
-		WHERE user_id = ? AND rule_id = ? AND message_id = ? AND status = ?)`,
-		item.UserID, item.ID, messageID, statusSent).Scan(&found)
+		WHERE user_id = ? AND rule_id = ? AND message_id = ? AND status <> ?)`,
+		item.UserID, item.ID, messageID, statusRetrying).Scan(&found)
 	return found, err
 }
 

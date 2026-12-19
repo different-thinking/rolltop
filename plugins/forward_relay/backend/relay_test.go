@@ -325,6 +325,12 @@ func (f *fixture) ledger(t *testing.T, item rule) []ledgerEntry {
 	return entries
 }
 
+// refusal is the outgoing server answering code at stage, wrapped the way
+// smtpclient wraps it.
+func refusal(stage string, code int, msg string) error {
+	return fmt.Errorf("%s: %w", stage, &textproto.Error{Code: code, Msg: msg})
+}
+
 func invoice(n int) string {
 	return fmt.Sprintf("From: billing@vendor.example\r\nTo: rechnung@different.example\r\nSubject: Rechnung %d\r\nMessage-ID: <inv-%d@vendor.example>\r\n\r\nPDF %d\r\n", n, n, n)
 }
@@ -384,7 +390,7 @@ func TestPassingRefusalHoldsThePositionUntilItSends(t *testing.T) {
 	item := f.createRule(t)
 	f.mailbox.deliver(invoice(1), time.Now())
 	f.mailbox.deliver(invoice(2), time.Now())
-	f.sender.errs = []error{&textproto.Error{Code: 451, Msg: "4.3.0 try again later"}}
+	f.sender.errs = []error{refusal("SMTP RCPT TO", 451, "4.3.0 try again later")}
 	if _, err := f.pass(t, item); err == nil {
 		t.Fatal("a passing refusal did not stop the pass")
 	}
@@ -412,7 +418,7 @@ func TestPermanentRefusalIsRecordedAndTheRuleMovesOn(t *testing.T) {
 	item := f.createRule(t)
 	f.mailbox.deliver(invoice(1), time.Now())
 	f.mailbox.deliver(invoice(2), time.Now())
-	f.sender.errs = []error{&textproto.Error{Code: 552, Msg: "5.3.4 message too big"}}
+	f.sender.errs = []error{refusal("finish SMTP message", 552, "5.3.4 message too big")}
 	if _, err := f.pass(t, item); err != nil {
 		t.Fatal(err)
 	}
@@ -438,7 +444,7 @@ func TestRetryingGivesUpAfterMaxAttempts(t *testing.T) {
 	item := f.createRule(t)
 	f.mailbox.deliver(invoice(1), time.Now())
 	for i := 0; i < maxAttempts; i++ {
-		f.sender.errs = []error{&textproto.Error{Code: 452, Msg: "4.2.2 mailbox full"}}
+		f.sender.errs = []error{refusal("SMTP DATA", 452, "4.2.2 mailbox full")}
 		_, _ = f.pass(t, item)
 	}
 	entries := f.ledger(t, item)
@@ -456,7 +462,10 @@ func TestOutgoingServerOutageCostsNoMail(t *testing.T) {
 	f.mailbox.deliver(invoice(1), time.Now())
 	outages := []error{
 		errors.New("connect to SMTP server: dial tcp: connection refused"),
-		&textproto.Error{Code: 421, Msg: "4.7.0 too many connections"},
+		refusal("SMTP MAIL FROM", 421, "4.7.0 too many connections"),
+		refusal("SMTP greeting", 554, "5.3.2 no service here"),
+		refusal("SMTP hello", 451, "4.3.0 try later"),
+		refusal("start SMTP TLS", 454, "4.7.0 TLS not available"),
 		googletoken.AuthError{Err: &textproto.Error{Code: 454, Msg: "4.7.0 temporary authentication failure"}},
 	}
 	for i := 0; i < 3*maxAttempts; i++ {
@@ -580,6 +589,64 @@ func TestRenumberedFolderIsNotForwardedAgain(t *testing.T) {
 	fresh, _ := getRule(context.Background(), f.db(t), item.UserID, item.ID)
 	if fresh.SourceUIDValidity != 99 || fresh.LastSourceUID != 3 {
 		t.Fatalf("rule after renumbering: validity=%d position=%d", fresh.SourceUIDValidity, fresh.LastSourceUID)
+	}
+}
+
+func TestInterruptedRecoveryResumesAndKeepsRetrying(t *testing.T) {
+	f := newFixture(t)
+	f.mailbox.deliver(invoice(1), time.Now().Add(-72*time.Hour))
+	item := f.createRule(t)
+	if _, err := f.pass(t, item); err != nil {
+		t.Fatal(err)
+	}
+	f.mailbox.renumber(99)
+	f.mailbox.deliver(invoice(2), time.Now())
+	f.mailbox.deliver(invoice(3), time.Now())
+	// The renumbering is adopted, then the outgoing server answers 4xx for
+	// the first message the recovery reaches.
+	f.sender.errs = []error{refusal("SMTP RCPT TO", 451, "4.3.0 try again later")}
+	if _, err := f.pass(t, item); err == nil {
+		t.Fatal("a refusal during recovery did not stop the pass")
+	}
+	fresh, _ := getRule(context.Background(), f.db(t), item.UserID, item.ID)
+	if fresh.SourceUIDValidity != 99 || fresh.RecoverFrom.IsZero() {
+		t.Fatalf("recovery not kept: validity=%d recover_from=%v", fresh.SourceUIDValidity, fresh.RecoverFrom)
+	}
+	if entries := f.ledger(t, item); len(entries) != 1 || entries[0].Status != statusRetrying {
+		t.Fatalf("a passing refusal during recovery was final: %+v", entries)
+	}
+	if _, err := f.pass(t, item); err != nil {
+		t.Fatal(err)
+	}
+	var subjects []string
+	for _, sent := range f.sender.sent {
+		msg, _ := mail.ReadMessage(bytes.NewReader(sent.raw))
+		subjects = append(subjects, msg.Header.Get("Subject"))
+	}
+	if strings.Join(subjects, ",") != "Rechnung 2,Rechnung 3" {
+		t.Fatalf("sent %v, want both invoices of the interrupted recovery and nothing older", subjects)
+	}
+	fresh, _ = getRule(context.Background(), f.db(t), item.UserID, item.ID)
+	if !fresh.RecoverFrom.IsZero() {
+		t.Fatal("recovery was not cleared once everything was decided")
+	}
+}
+
+func TestRecoveryNeverForwardsMailFromBeforeTheRule(t *testing.T) {
+	f := newFixture(t)
+	// In the folder an hour before the rule was saved: inside the recovery's
+	// look back, but older than the rule.
+	f.mailbox.deliver(invoice(1), time.Now().Add(-time.Hour))
+	item := f.createRule(t)
+	if _, err := f.pass(t, item); err != nil {
+		t.Fatal(err)
+	}
+	f.mailbox.renumber(99)
+	if _, err := f.pass(t, item); err != nil {
+		t.Fatal(err)
+	}
+	if f.sender.count() != 0 {
+		t.Fatal("the recovery forwarded mail that was in the folder before the rule")
 	}
 }
 

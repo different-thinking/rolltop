@@ -20,6 +20,14 @@ CREATE TABLE IF NOT EXISTS plugin_forward_relay_rules (
   relay_token TEXT NOT NULL,
   source_uidvalidity BIGINT NOT NULL DEFAULT 0,
   last_source_uid BIGINT NOT NULL DEFAULT 0,
+  -- When the rule began watching this folder: mail that arrived before it is
+  -- never forwarded, not even by the recovery after a renumbering.
+  watch_started_at INTEGER NOT NULL DEFAULT 0,
+  -- A renumbering (new UIDVALIDITY) still being worked off: mail at or below
+  -- recover_until_uid that arrived after recover_from (the last check under
+  -- the old numbering) is looked at again. 0 = nothing to recover.
+  recover_from INTEGER NOT NULL DEFAULT 0,
+  recover_until_uid BIGINT NOT NULL DEFAULT 0,
   state TEXT NOT NULL DEFAULT 'queued',
   last_error TEXT NOT NULL DEFAULT '',
   last_checked_at INTEGER NOT NULL DEFAULT 0,

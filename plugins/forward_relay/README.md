@@ -45,10 +45,11 @@ upload mail, for example).
   auto-replied`), and mail the receiving server marked as spam — the copy goes
   out under your own sender, which the recipient trusts.
 - A message the outgoing server refuses for a passing reason (a 4xx answer to
-  the message) holds the rule's position and is retried with backoff, up to
+  `MAIL FROM`, `RCPT TO` or `DATA`) holds the rule's position and is retried with backoff, up to
   twelve attempts; a 5xx refusal is final. Either way it is recorded, and the
   rule moves on, so one bad message never stops the rule. An outage — the server
-  unreachable, a dropped connection, a 421, a login it cannot check right now —
+  unreachable, a dropped connection, a 421, a refused greeting, EHLO or
+  STARTTLS, a login it cannot check right now —
   counts against no message: the rule waits with backoff and sends when the
   server is back. A refused login switches the rule off with "Login refused"
   until it is saved with the right password; opening the rule to do that turns
@@ -57,7 +58,10 @@ upload mail, for example).
   outgoing server at another host needs the mailbox password typed again.
 - If the server renumbers the folder (a new `UIDVALIDITY`), the rule restarts at
   the new end of the folder and looks back to its last check, skipping what it
-  already sent by Message-ID.
+  already handled by Message-ID and anything that was in the folder before the
+  rule began watching it. That look back is stored with the new numbering, so a
+  pass interrupted part way resumes it, and its messages are retried like any
+  other.
 
 ## Build
 

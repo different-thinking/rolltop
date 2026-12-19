@@ -42,6 +42,9 @@ const (
 	maxRelayBytes   = 50 << 20
 	maxRetryDelay   = 30 * time.Minute
 	ledgerRetention = 180 * 24 * time.Hour
+	// recoveryLookback reaches back past the last check after a renumbering,
+	// because SEARCH SINCE counts whole days in the server's zone.
+	recoveryLookback = 24 * time.Hour
 )
 
 // mailboxSource is the IMAP side a rule needs; *imapclient.Fetcher provides it.
@@ -391,32 +394,34 @@ func (p relayPass) run(ctx context.Context) (bool, error) {
 	if search.UIDValidity == 0 {
 		return false, errors.New("the mail server did not report the folder's UIDVALIDITY")
 	}
-	recovering := false
 	if item.SourceUIDValidity == 0 || item.SourceUIDValidity != search.UIDValidity {
 		// The folder was renumbered (or the rule never saw it, which the save
 		// prevents). The old position counts UIDs that no longer exist, so the
 		// rule restarts at the current end of the folder -- never at its start,
 		// which would forward the whole folder -- and looks back only as far as
-		// the last time it checked, recognising what it sent by Message-ID.
+		// the last time it checked, recognising what it decided by Message-ID.
 		baseline, err := baselineUID(ctx, p.source, source, item.Mailbox, search)
 		if err != nil {
 			return false, err
 		}
-		if err := adoptGeneration(ctx, p.db, item, search.UIDValidity, baseline); err != nil {
+		var recoverFrom time.Time
+		if item.SourceUIDValidity != 0 && !item.LastCheckedAt.IsZero() {
+			recoverFrom = item.LastCheckedAt
+		}
+		if err := adoptGeneration(ctx, p.db, item, search.UIDValidity, baseline, recoverFrom); err != nil {
 			return false, err
 		}
 		log.Printf("forward relay user_id=%d rule_id=%d: folder generation changed, restarting at uid=%d", item.UserID, item.ID, baseline)
 		item.SourceUIDValidity = search.UIDValidity
 		item.LastSourceUID = baseline
-		if item.LastCheckedAt.IsZero() || p.item.SourceUIDValidity == 0 {
-			return false, nil
+		item.RecoverFrom = recoverFrom
+		item.RecoverUntilUID = baseline
+		if recoverFrom.IsZero() {
+			return true, nil
 		}
-		since := item.LastCheckedAt.Add(-24 * time.Hour)
-		search, err = p.source.SearchMailboxUIDsSince(ctx, source, item.Mailbox, 0, since)
-		if err != nil {
-			return false, err
-		}
-		recovering = true
+	}
+	if !item.RecoverFrom.IsZero() {
+		return p.recover(ctx, item)
 	}
 	uids := make([]uint32, 0, len(search.UIDs))
 	for _, uid := range search.UIDs {
@@ -424,7 +429,7 @@ func (p relayPass) run(ctx context.Context) (bool, error) {
 		// n, because "*" is that UID. Outside recovery nothing at or below the
 		// position is ever a candidate: it is decided, or it was in the folder
 		// before the rule began.
-		if recovering || uid > item.LastSourceUID {
+		if uid > item.LastSourceUID {
 			uids = append(uids, uid)
 		}
 	}
@@ -439,7 +444,7 @@ func (p relayPass) run(ctx context.Context) (bool, error) {
 			todo = append(todo, uid)
 		}
 	}
-	more := !recovering && len(todo) > maxPerPass
+	more := len(todo) > maxPerPass
 	if more {
 		todo = todo[:maxPerPass]
 	}
@@ -450,7 +455,7 @@ func (p relayPass) run(ctx context.Context) (bool, error) {
 		fetched := make(map[uint32]bool, len(todo))
 		err = p.source.FetchUIDsWithUIDValidity(ctx, source, item.Mailbox, todo, search.UIDValidity, func(message syncer.FetchedMessage) error {
 			fetched[message.UID] = true
-			return p.relayOne(ctx, item, message, search.UIDValidity, from, envelope, recipients, attempts[message.UID], recovering)
+			return p.relayOne(ctx, item, message, search.UIDValidity, from, envelope, recipients, attempts[message.UID], false)
 		})
 		if err != nil {
 			return false, err
@@ -485,6 +490,64 @@ func (p relayPass) run(ctx context.Context) (bool, error) {
 	return more, nil
 }
 
+// recover works off what a renumbering left to look at again: the messages
+// at or below the position the new numbering started at that arrived since the
+// rule last checked under the old one. It runs before anything newer, and the
+// recovery is cleared only once every one of them is decided, so a pass that
+// fails part way -- a lost connection, a server answering 4xx, a restart --
+// picks up where it stopped instead of leaving the rest behind.
+func (p relayPass) recover(ctx context.Context, item rule) (bool, error) {
+	source := imapAccount(item)
+	// SEARCH SINCE counts whole days, in the server's zone.
+	since := item.RecoverFrom.Add(-recoveryLookback)
+	if !item.WatchStartedAt.IsZero() && since.Before(item.WatchStartedAt) {
+		since = item.WatchStartedAt
+	}
+	search, err := p.source.SearchMailboxUIDsSince(ctx, source, item.Mailbox, 0, since)
+	if err != nil {
+		return false, err
+	}
+	if search.UIDValidity != item.SourceUIDValidity {
+		// Renumbered again; the next pass adopts the new numbering.
+		return true, nil
+	}
+	uids := make([]uint32, 0, len(search.UIDs))
+	for _, uid := range search.UIDs {
+		if uid <= item.RecoverUntilUID {
+			uids = append(uids, uid)
+		}
+	}
+	sort.Slice(uids, func(i, j int) bool { return uids[i] < uids[j] })
+	decided, attempts, err := decidedUIDs(ctx, p.db, item, search.UIDValidity, uids)
+	if err != nil {
+		return false, err
+	}
+	var todo []uint32
+	for _, uid := range uids {
+		if !decided[uid] {
+			todo = append(todo, uid)
+		}
+	}
+	if len(todo) > 0 {
+		recipients := recipientList(item.ForwardTo)
+		from := formatFrom(item.FromName, item.FromAddress)
+		envelope := smtpAccount(item)
+		// relayOne returns an error for every outcome that leaves a message
+		// undecided, so a fetch that completes has decided all of them (or
+		// found them expunged).
+		err = p.source.FetchUIDsWithUIDValidity(ctx, source, item.Mailbox, todo, search.UIDValidity, func(message syncer.FetchedMessage) error {
+			return p.relayOne(ctx, item, message, search.UIDValidity, from, envelope, recipients, attempts[message.UID], true)
+		})
+		if err != nil {
+			return false, err
+		}
+	}
+	if err := finishRecovery(ctx, p.db, item, search.UIDValidity); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // relayOne sends one message on and records what happened. It returns an
 // error only for what should stop the pass: a refused login, a lost
 // connection, or a database that cannot record the outcome. A refusal that
@@ -504,15 +567,19 @@ func (p relayPass) relayOne(ctx context.Context, item rule, message syncer.Fetch
 		return recordOutcome(ctx, p.db, item, uidValidity, message.UID, summary, size, statusSkipped, skip)
 	}
 	if recovering {
-		sent, err := sentMessageID(ctx, p.db, item, summary.MessageID)
+		if !message.InternalDate.IsZero() && !item.WatchStartedAt.IsZero() && message.InternalDate.Before(item.WatchStartedAt) {
+			return recordOutcome(ctx, p.db, item, uidValidity, message.UID, summary, size, statusSkipped,
+				"It was in the folder before the rule began watching it.")
+		}
+		known, err := decidedMessageID(ctx, p.db, item, summary.MessageID)
 		if err != nil {
 			return err
 		}
-		if sent {
+		if known {
 			return recordOutcome(ctx, p.db, item, uidValidity, message.UID, summary, size, statusSkipped,
-				"Already forwarded before the folder was renumbered.")
+				"Already handled before the folder was renumbered.")
 		}
-		arrivedBefore := !message.InternalDate.IsZero() && message.InternalDate.Before(item.LastCheckedAt)
+		arrivedBefore := !message.InternalDate.IsZero() && message.InternalDate.Before(item.RecoverFrom)
 		if summary.MessageID == "" && arrivedBefore {
 			return recordOutcome(ctx, p.db, item, uidValidity, message.UID, summary, size, statusSkipped,
 				"The folder was renumbered and this message has no Message-ID, so it cannot be told apart from one already forwarded. Not sent again.")
@@ -534,15 +601,12 @@ func (p relayPass) relayOne(ctx context.Context, item rule, message syncer.Fetch
 	// (the server closing the session) say nothing about the message: they
 	// stop the pass, the message keeps the rule's position, and an outage of
 	// any length costs no mail.
-	code, answered := smtpReplyCode(sendErr)
-	var auth googletoken.AuthError
-	if errors.As(sendErr, &auth) || !answered || code == 421 {
+	code, answered := messageReplyCode(sendErr)
+	if !answered || code == 421 {
 		return sendErr
 	}
-	// A message read during recovery sits below the rule's new position, where
-	// no later pass looks, so it gets one attempt and its outcome is final.
 	status := statusRetrying
-	if recovering || code >= 500 || priorAttempts+1 >= maxAttempts {
+	if code >= 500 || priorAttempts+1 >= maxAttempts {
 		status = statusFailed
 	}
 	if err := recordOutcome(recordCtx, p.db, item, uidValidity, message.UID, summary, size, status, describeError(sendErr)); err != nil {
@@ -625,6 +689,29 @@ func smtpReplyCode(err error) (int, bool) {
 	var protocol *textproto.Error
 	if errors.As(err, &protocol) && protocol.Code >= 400 && protocol.Code < 600 {
 		return protocol.Code, true
+	}
+	return 0, false
+}
+
+// messageReplyCode is the outgoing server's answer to this message: a reply
+// to MAIL FROM, RCPT TO or DATA, or to the message's content. A greeting, an
+// EHLO, a STARTTLS or a login the server refuses happens before the message
+// is named at all and says nothing about it -- the next message would meet the
+// same refusal -- so those count as the server's state, like an outage.
+func messageReplyCode(err error) (int, bool) {
+	code, answered := smtpReplyCode(err)
+	if !answered {
+		return 0, false
+	}
+	var auth googletoken.AuthError
+	if errors.As(err, &auth) {
+		return 0, false
+	}
+	message := err.Error()
+	for _, stage := range []string{"SMTP MAIL FROM:", "SMTP RCPT TO:", "SMTP DATA:", "finish SMTP message:"} {
+		if strings.Contains(message, stage) {
+			return code, true
+		}
 	}
 	return 0, false
 }
