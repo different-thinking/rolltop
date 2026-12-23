@@ -530,10 +530,22 @@ site and in review.
   only stand-in for the password is a sign-in younger than `freshSignIn`, for
   readers whose provider is their login. An administrator cannot switch off
   their own second factor through the admin route.
+- **Signing somebody out ends every way that device had into the mail, not its
+  session alone.** A push names sender and subject and needs no session, and an
+  app connected through a plugin reads with a token of its own, so a new
+  password, "Sign out everywhere else" and switching on two-factor sign-in all go
+  through `endUserAccess` (sessions and push endpoints, but for the device that
+  asked) and `revokePluginAccess` (`plugins.UserAccessRevoker`). A new kind of
+  access to an account joins one of the two. An open password-reset link ends
+  with the password or the recovery address it was sent for
+  (`spendPasswordResetTokens`).
 - **Every password or code check charges its limit before it does the work**
   (`backoffGate.reserve`, given back by `refund` or `recordSuccess`). Checking
   first and counting afterwards let any number of parallel guesses through on
-  one attempt. Argon2 runs in a fixed number of slots (`auth.ErrBusy` answers
+  one attempt. The sign-in gate counts per client address, so a success there
+  forgives only the failures made against the same account
+  (`recordSuccessFor`): forgetting the address would let anybody with an account
+  of their own guess at the others for free. Argon2 runs in a fixed number of slots (`auth.ErrBusy` answers
   503) because 64 MB per guess is otherwise the caller's to multiply, and the
   client's address comes from `Server.clientIP` alone, which believes
   `X-Forwarded-For` only from `ROLLTOP_TRUSTED_PROXIES`.
@@ -552,8 +564,8 @@ site and in review.
   server fetch it. Fetching on arrival told every sender that the address is
   live, about mail nobody had opened, and rendering is not opening either: the
   offline copy and the prefetched neighbour render too. The route redirects to
-  the sender's address only for a request the browser marks as an image, or it
-  would be an open redirect under Rolltop's name.
+  the sender's address only for a request that is a picture's (`asksForImage`),
+  or it would be an open redirect under Rolltop's name.
 - Do not log app passwords, IMAP passwords, OAuth access or refresh tokens,
   authorization codes, session tokens, or raw message bodies.
 - **The SMTP conversation is recorded and shown to the user whose mail it is**

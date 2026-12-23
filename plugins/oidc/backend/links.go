@@ -4,12 +4,15 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"time"
 
 	"rolltop/backend/store"
 )
+
+// errOIDCUserNotCreated marks a user the store did not take, which is where two
+// sign-ins that create the same one meet.
+var errOIDCUserNotCreated = errors.New("OIDC user was not created")
 
 // refusedError is an answer for the person signing in, not a failure.
 type refusedError string
@@ -24,21 +27,23 @@ func (e refusedError) Error() string { return string(e) }
 // once. After that a different account carrying the same address is refused,
 // not let in.
 func resolveOIDCUser(ctx context.Context, st *store.Store, cfg oidcConfig, subject, email, name string) (store.User, error) {
-	var userID int64
-	err := st.DB().QueryRowContext(ctx, `SELECT user_id FROM plugin_oidc_links WHERE issuer = ? AND subject = ?`, cfg.Issuer, subject).Scan(&userID)
-	if err == nil {
-		return st.GetUserByID(ctx, userID)
+	user, err := linkedOIDCUser(ctx, st, cfg, subject)
+	if !store.IsNotFound(err) {
+		return user, err
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return store.User{}, err
-	}
-	user, err := st.GetUserByEmail(ctx, email)
+	user, err = st.GetUserByEmail(ctx, email)
 	if store.IsNotFound(err) {
 		admin, refused := cfg.mayCreate(ctx, st, email)
 		if refused != nil {
 			return store.User{}, refused
 		}
 		user, err = createOIDCUser(ctx, st, email, firstNonEmpty(name, email), admin)
+		if errors.Is(err, errOIDCUserNotCreated) {
+			// The same sign-in from a second tab may have been faster.
+			if existing, lookupErr := st.GetUserByEmail(ctx, email); lookupErr == nil {
+				user, err = existing, nil
+			}
+		}
 	}
 	if err != nil {
 		return store.User{}, err
@@ -50,10 +55,27 @@ func resolveOIDCUser(ctx context.Context, st *store.Store, cfg oidcConfig, subje
 	}
 	if n, err := linked.RowsAffected(); err != nil {
 		return store.User{}, err
-	} else if n == 0 {
+	} else if n > 0 {
+		return user, nil
+	}
+	// Something is linked already: this very account, by a sign-in that ran
+	// beside this one, or another one.
+	user, err = linkedOIDCUser(ctx, st, cfg, subject)
+	if store.IsNotFound(err) {
 		return store.User{}, refusedError("This Rolltop user is already connected to a different account at the sign-in provider. Ask your administrator.")
 	}
-	return user, nil
+	return user, err
+}
+
+// linkedOIDCUser returns the user an account at the provider is connected to,
+// or an error store.IsNotFound knows.
+func linkedOIDCUser(ctx context.Context, st *store.Store, cfg oidcConfig, subject string) (store.User, error) {
+	var userID int64
+	err := st.DB().QueryRowContext(ctx, `SELECT user_id FROM plugin_oidc_links WHERE issuer = ? AND subject = ?`, cfg.Issuer, subject).Scan(&userID)
+	if err != nil {
+		return store.User{}, err
+	}
+	return st.GetUserByID(ctx, userID)
 }
 
 // mayCreate decides whether an address nobody here has yet gets a user, and

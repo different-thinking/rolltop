@@ -851,14 +851,16 @@ export const api = {
   security: () => getJSON<SecurityState>("/api/profile/security"),
   setupTwoFactor: (csrf: string, password: string) =>
     postJSON<SecurityState>("/api/profile/security/two-factor/setup", csrf, { password }),
-  enableTwoFactor: (csrf: string, code: string) =>
-    postJSON<SecurityState>("/api/profile/security/two-factor/enable", csrf, { code }),
+  /** Both this and revokeOtherSessions sign every other device out;
+   * pushEndpoint names where this one gets its notifications. */
+  enableTwoFactor: (csrf: string, code: string, pushEndpoint: string) =>
+    postJSON<SecurityState>("/api/profile/security/two-factor/enable", csrf, { code, push_endpoint: pushEndpoint }),
   disableTwoFactor: (csrf: string, password: string, code: string) =>
     postJSON<SecurityState>("/api/profile/security/two-factor/disable", csrf, { password, code }),
   replaceRecoveryCodes: (csrf: string, password: string, code: string) =>
     postJSON<SecurityState>("/api/profile/security/two-factor/recovery-codes", csrf, { password, code }),
-  revokeOtherSessions: (csrf: string) =>
-    postJSON<SecurityState>("/api/profile/security/sessions/revoke-others", csrf),
+  revokeOtherSessions: (csrf: string, pushEndpoint: string) =>
+    postJSON<SecurityState>("/api/profile/security/sessions/revoke-others", csrf, { push_endpoint: pushEndpoint }),
   logout: (csrf: string) => postJSON<{ ok: boolean }>("/api/logout", csrf),
   pushVAPIDPublicKey: () => getJSON<{ public_key: string }>("/api/push/vapid-public-key"),
   savePushSubscription: (csrf: string, subscription: unknown) =>
@@ -1146,8 +1148,9 @@ export const api = {
     }>("/api/storage/search-index/rebuild", csrf),
   plugins: () => getJSON<{ enabled: string[] }>("/api/plugins"),
   saveProfile: (csrf: string, profile: {
-    /** Changing the backup address needs current_password beside it. */
-    backup_email: string;
+    /** Left out, the address stays as it is. Changing it needs current_password
+     * beside it. */
+    backup_email?: string;
     current_password?: string;
     date_locale: string;
     date_format: string;

@@ -76,7 +76,7 @@ func (f *twoFactorFixture) enableDirectly(userID int64) (string, string) {
 	if err := f.db.StartTwoFactorSetup(ctx, userID, encrypted); err != nil {
 		f.t.Fatal(err)
 	}
-	if err := f.db.EnableTwoFactor(ctx, userID, encrypted, 0, hashes, ""); err != nil {
+	if err := f.db.EnableTwoFactor(ctx, userID, encrypted, 0, hashes, "", ""); err != nil {
 		f.t.Fatal(err)
 	}
 	return secret, codes[0]
@@ -494,5 +494,123 @@ func TestLoginFailsClosedWhenTheSecondFactorCannotBeRead(t *testing.T) {
 	}
 	if len(rec.Result().Cookies()) != 0 {
 		t.Fatal("a cookie was set")
+	}
+}
+
+func TestWaitingSignInEndsWithTheSecondFactor(t *testing.T) {
+	f := newTwoFactorFixture(t)
+	user, other := f.user("me@example.test", false), f.user("other@example.test", false)
+	f.enableDirectly(user.ID)
+
+	// Somebody else signing in on the same browser ends it.
+	b := f.browser()
+	b.login(user.Email)
+	b.login(other.Email)
+	if b.signedInAs() != other.Email || b.cookies[loginChallengeCookie] != "" {
+		t.Fatalf("signed in as %q with challenge %q", b.signedInAs(), b.cookies[loginChallengeCookie])
+	}
+
+	// An administrator switching the second factor off ends it too: the code
+	// the page asks for does not exist any more.
+	b = f.browser()
+	b.login(user.Email)
+	if err := f.db.DisableTwoFactor(context.Background(), user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, out := b.do("GET", "/api/bootstrap", nil); out["second_factor_pending"] != false {
+		t.Fatalf("still asking for a code: %v", out["second_factor_pending"])
+	}
+	b.cookies[loginChallengeCookie] = f.server.signLoginChallenge(user, time.Now().Add(time.Minute))
+	if status, out := b.do("POST", "/api/login/second-factor", map[string]string{"code": "123456"}); status != http.StatusUnauthorized || out["code"] != "login_expired" {
+		t.Fatalf("a code for nothing answered %d %v", status, out)
+	}
+	if b.login(user.Email); b.signedInAs() != user.Email {
+		t.Fatal("the password alone does not sign in")
+	}
+}
+
+func TestSigningOutADeviceStopsItsNotifications(t *testing.T) {
+	f := newTwoFactorFixture(t)
+	ctx := context.Background()
+	user, other := f.user("me@example.test", false), f.user("other@example.test", false)
+	const here, lost = "https://push.example.test/here", "https://push.example.test/lost"
+	key := validPushSubscriptionBody(t)
+	subscribe := func(userID int64, endpoint string) {
+		t.Helper()
+		var sub struct {
+			Keys struct{ P256DH, Auth string }
+		}
+		if err := json.Unmarshal([]byte(key), &sub); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.db.SaveWebPushSubscription(ctx, userID, store.WebPushSubscription{Endpoint: endpoint, P256DH: sub.Keys.P256DH, Auth: sub.Keys.Auth}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	endpoints := func(userID int64) (out []string) {
+		t.Helper()
+		subs, err := f.db.ListWebPushSubscriptions(ctx, userID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, sub := range subs {
+			out = append(out, sub.Endpoint)
+		}
+		return out
+	}
+	subscribe(user.ID, here)
+	subscribe(user.ID, lost)
+	subscribe(other.ID, "https://push.example.test/other")
+	b := f.browser()
+	b.login(user.Email)
+	if status, _ := b.do("POST", "/api/profile/security/sessions/revoke-others", map[string]string{"push_endpoint": here}); status != http.StatusOK {
+		t.Fatalf("revoke = %d", status)
+	}
+	if got := endpoints(user.ID); len(got) != 1 || got[0] != here {
+		t.Fatalf("endpoints after signing out elsewhere = %v", got)
+	}
+	if err := f.db.UpdateUserPasswordHash(ctx, user.ID, f.hash); err != nil {
+		t.Fatal(err)
+	}
+	if got := endpoints(user.ID); len(got) != 0 {
+		t.Fatalf("endpoints after a new password = %v", got)
+	}
+	if got := endpoints(other.ID); len(got) != 1 {
+		t.Fatalf("another user's endpoints = %v", got)
+	}
+}
+
+func TestResetLinksEndWithWhatTheyWereSentFor(t *testing.T) {
+	f := newTwoFactorFixture(t)
+	ctx := context.Background()
+	user, other := f.user("me@example.test", false), f.user("other@example.test", false)
+	open := func(userID int64, token string) {
+		t.Helper()
+		if err := f.db.CreatePasswordResetToken(ctx, userID, token, time.Now().Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	valid := func(token string) bool {
+		t.Helper()
+		ok, err := f.db.PasswordResetTokenValid(ctx, token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	open(other.ID, "other")
+	open(user.ID, "address")
+	if _, err := f.db.UpdateUserBackupEmail(ctx, user.ID, "new@example.test"); err != nil {
+		t.Fatal(err)
+	}
+	open(user.ID, "password")
+	if valid("address") || !valid("password") {
+		t.Fatal("a new recovery address must end the links sent to the old one, and no later ones")
+	}
+	if err := f.db.UpdateUserPasswordHash(ctx, user.ID, f.hash); err != nil {
+		t.Fatal(err)
+	}
+	if valid("password") || !valid("other") {
+		t.Fatal("a new password must end the user's own open links and nobody else's")
 	}
 }

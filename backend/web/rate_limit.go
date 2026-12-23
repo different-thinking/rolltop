@@ -15,8 +15,8 @@ import (
 // backoffGate throttles repeated attempts for a key (typically client IP plus
 // the submitted email). A configurable burst passes freely; past it, each
 // further failure pushes the next allowed time out by an exponentially growing
-// delay, capped at max. A success clears the key. Entries idle past decay are
-// swept so the map cannot grow without bound.
+// delay, capped at max. A success clears what it answers for. Entries idle past
+// decay start over, and are swept so the map cannot grow without bound.
 type backoffGate struct {
 	burst int
 	base  time.Duration
@@ -31,7 +31,13 @@ type backoffState struct {
 	failures     int
 	blockedUntil time.Time
 	lastSeen     time.Time
+	// wrong counts the failures by the account they were made against, where
+	// the caller said (recordFailure).
+	wrong map[string]int
 }
+
+// maxGateAccountBytes bounds the account name a caller can make the gate hold.
+const maxGateAccountBytes = 320
 
 const (
 	// backoffGateSweep triggers the decay-based cleanup once the map holds more
@@ -68,7 +74,7 @@ func (g *backoffGate) reserve(key string, now time.Time) (bool, time.Duration) {
 	defer g.mu.Unlock()
 	g.sweepLocked(now)
 	st := g.state[key]
-	if st == nil {
+	if st == nil || now.Sub(st.lastSeen) >= g.decay && !now.Before(st.blockedUntil) {
 		st = &backoffState{}
 		g.state[key] = st
 	}
@@ -84,25 +90,55 @@ func (g *backoffGate) reserve(key string, now time.Time) (bool, time.Duration) {
 }
 
 // refund takes back a charge for an attempt that ended without a verdict, such
-// as one the database could not answer.
+// as one the database could not answer, together with the wait it started: the
+// caller was just told to try again.
 func (g *backoffGate) refund(key string) {
+	g.takeBack(key, "")
+}
+
+// recordFailure notes which account a failed attempt was made against, so that
+// recordSuccessFor can tell a caller's own typos from guesses at somebody else.
+func (g *backoffGate) recordFailure(key, account string) {
+	if account == "" || len(account) > maxGateAccountBytes {
+		return
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	st := g.state[key]
 	if st == nil {
 		return
 	}
-	st.failures--
-	if st.failures <= g.burst {
-		st.blockedUntil = time.Time{}
+	if st.wrong == nil {
+		st.wrong = map[string]int{}
 	}
+	st.wrong[account]++
+}
+
+// recordSuccessFor forgives a key the failures made against one account, for a
+// gate whose key covers more than one. Forgetting the key instead would let
+// anybody with an account of their own guess at the others for free, by signing
+// in to it in between.
+func (g *backoffGate) recordSuccessFor(key, account string) {
+	g.takeBack(key, account)
+}
+
+func (g *backoffGate) takeBack(key, account string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	st := g.state[key]
+	if st == nil {
+		return
+	}
+	st.failures -= 1 + st.wrong[account]
+	delete(st.wrong, account)
+	st.blockedUntil = time.Time{}
 	if st.failures <= 0 {
 		delete(g.state, key)
 	}
 }
 
 // recordSuccess forgets a key, so a user who eventually authenticates is not
-// held back by earlier typos.
+// held back by earlier typos. It is for a gate whose key is one account.
 func (g *backoffGate) recordSuccess(key string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

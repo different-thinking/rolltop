@@ -115,7 +115,7 @@ export function LoginPage({
   }
 
   if (secondFactorPending) {
-    return <SecondFactorForm csrf={csrf} onReady={onReady} navigate={navigate} />;
+    return <SecondFactorForm csrf={csrf} onReady={onReady} onExpired={setError} navigate={navigate} />;
   }
 
   return (
@@ -150,9 +150,11 @@ export function LoginPage({
   );
 }
 
-function SecondFactorForm({ csrf, onReady, navigate }: {
+function SecondFactorForm({ csrf, onReady, onExpired, navigate }: {
   csrf: string;
   onReady: () => Promise<Bootstrap | null>;
+  /** Takes the reason to the password form, which replaces this one. */
+  onExpired: (message: string) => void;
   navigate: (url: string) => void;
 }) {
   const [code, setCode] = useState("");
@@ -172,7 +174,10 @@ function SecondFactorForm({ csrf, onReady, navigate }: {
       setCode("");
       // The time for this step ran out: the refreshed state shows the password
       // form again.
-      if (err instanceof ApiError && err.payload.code === "login_expired") await onReady();
+      if (err instanceof ApiError && err.payload.code === "login_expired") {
+        onExpired(messageFromError(err));
+        await onReady();
+      }
     } finally {
       setBusy(false);
     }

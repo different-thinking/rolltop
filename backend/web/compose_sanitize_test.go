@@ -82,3 +82,36 @@ func TestSanitizeComposeHTMLKeepsTextNestedPastTheParserLimit(t *testing.T) {
 		t.Fatalf("deeply nested text = %.200q", got)
 	}
 }
+
+// What counts as leaving Rolltop is what a browser makes of the address on a
+// page served over https.
+func TestLinksThatWouldOpenRolltopAreTakenOut(t *testing.T) {
+	for link, leads := range map[string]bool{
+		"https://example.test/a": false,
+		"HTTP://example.test":    false,
+		`https:\\example.test`:   false,
+		"//example.test/a":       false,
+		"mailto:a@example.test":  false,
+		"#part":                  false,
+		"":                       false,
+		"/settings":              true,
+		"settings":               true,
+		"https:/settings":        true,
+		"https:settings":         true,
+		`https:\settings`:        true,
+		" https:\t/settings":     true,
+		"https: //example.test":  true,
+		"ht tps://example.test":  true,
+	} {
+		if got := linkLeadsIntoApp(link); got != leads {
+			t.Errorf("linkLeadsIntoApp(%q) = %v", link, got)
+		}
+		tag := `<a href="` + link + `">x</a>`
+		if blocked := strings.Contains(neutralizeAppLinks(tag), "data-rolltop-unresolved-href"); blocked != leads {
+			t.Errorf("mail link %q taken out = %v", link, blocked)
+		}
+		if blocked := strings.Contains(sanitizeComposeHTML(tag), `href="#"`); blocked != leads {
+			t.Errorf("quoted link %q taken out = %v", link, blocked)
+		}
+	}
+}

@@ -48,6 +48,15 @@ func TestAnonymousRequestBodyIsBounded(t *testing.T) {
 	if readErr != nil || read != int64(len(big)) {
 		t.Fatalf("signed in: read %d bytes, err %v", read, readErr)
 	}
+
+	// One whose session the store could not answer for is not a stranger.
+	req = httptest.NewRequest("POST", "/api/compose", bytes.NewReader(big))
+	req = req.WithContext(context.WithValue(req.Context(), sessionErrorContextKey, errors.New("store is away")))
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || read != int64(len(big)) {
+		t.Fatalf("unanswered session: status %d after %d bytes", rec.Code, read)
+	}
 }
 
 // The deadline on a body must be gone once the body is through. net/http keeps

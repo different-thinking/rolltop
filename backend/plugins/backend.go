@@ -225,6 +225,15 @@ type MessageAnnotationProvider interface {
 	MessageAnnotations(context.Context, BackendHost, int64, []int64) (map[int64][]MessageAnnotation, error)
 }
 
+// UserAccessRevoker ends every access a user handed out through the plugin, such
+// as an app that reads their mail with a token of its own. The host calls it
+// where it ends the user's sessions: after a password reset and when they sign
+// out everywhere else.
+type UserAccessRevoker interface {
+	BackendPlugin
+	RevokeUserAccess(context.Context, BackendHost, int64) error
+}
+
 // UserChangeHost is an optional web-host capability for plugin writes that
 // invalidate message-list caches and should wake user event streams.
 type UserChangeHost interface {
@@ -743,6 +752,9 @@ func backendHookNames(plugin BackendPlugin) []string {
 	}
 	if _, ok := plugin.(MessageAnnotationProvider); ok {
 		names = append(names, "message-annotations")
+	}
+	if _, ok := plugin.(UserAccessRevoker); ok {
+		names = append(names, "user-access-revoker")
 	}
 	if _, ok := plugin.(AttachmentActionProvider); ok {
 		names = append(names, "attachment-actions")

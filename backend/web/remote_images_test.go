@@ -5,6 +5,7 @@ package web
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -65,5 +66,38 @@ func TestRemoteImagesAreOnlyFetchedWhenTheBrowserAsks(t *testing.T) {
 	f.server.remoteImageURLs(ctx, user.ID, `<img src="`+address+`">`, nil)
 	if row, _ := f.db.GetRemoteImageCacheByHash(ctx, user.ID, hash); row.Status != store.RemoteImageStatusError {
 		t.Fatalf("rendering reset the status to %s", row.Status)
+	}
+
+	// A row that outlived its file is fetched again, which here ends like every
+	// other fetch: at the sender's address.
+	row.Status, row.BlobPath = store.RemoteImageStatusOK, fmt.Sprintf("users/%d/blobs/remote-images/gone", user.ID)
+	if _, err := f.db.UpsertRemoteImageCache(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	if rec := get(user.Email, "image"); rec.Code != http.StatusFound {
+		t.Fatalf("an image whose file is gone answered %d", rec.Code)
+	}
+}
+
+// Plain http and older browsers come without Sec-Fetch-Dest.
+func TestAsksForImageWithoutFetchMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		dest, accept string
+		want         bool
+	}{
+		{"image", "", true},
+		{"document", "image/*", false},
+		{"", "image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5", true},
+		{"", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,*/*;q=0.8", false},
+		{"", "image/gif, image/jpeg, text/html", false},
+		{"", "*/*", false},
+		{"", "", false},
+	} {
+		req := httptest.NewRequest("GET", "/remote-images/x", nil)
+		req.Header.Set("Sec-Fetch-Dest", tc.dest)
+		req.Header.Set("Accept", tc.accept)
+		if got := asksForImage(req); got != tc.want {
+			t.Errorf("dest %q accept %q = %v", tc.dest, tc.accept, got)
+		}
 	}
 }

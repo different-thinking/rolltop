@@ -44,7 +44,9 @@ services:
     # Built from the checkout this file sits in, so what runs is the source you
     # can read here. A published image would be upstream's, without the changes
     # made in this repository.
+    # The image gets a name of its own for the one-off commands in the README.
     build: .
+    image: rolltop:local
     restart: unless-stopped
     depends_on:
       db:

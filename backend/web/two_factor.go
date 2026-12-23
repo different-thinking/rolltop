@@ -3,6 +3,7 @@
 package web
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -14,6 +15,7 @@ import (
 
 	"rolltop/backend/auth"
 	mmcrypto "rolltop/backend/crypto"
+	"rolltop/backend/plugins"
 	"rolltop/backend/store"
 )
 
@@ -82,7 +84,9 @@ func (s *Server) signLoginChallenge(user store.User, expires time.Time) string {
 }
 
 // pendingLogin returns the user this browser's challenge was made out to. A
-// missing, expired or altered one is store.ErrNotFound.
+// missing, expired or altered one is store.ErrNotFound, and so is one whose user
+// has no second factor any more: an administrator switched it off for them, and
+// the password alone signs them in again.
 func (s *Server) pendingLogin(r *http.Request) (store.User, error) {
 	cookie, err := r.Cookie(loginChallengeCookie)
 	if err != nil {
@@ -102,6 +106,13 @@ func (s *Server) pendingLogin(r *http.Request) (store.User, error) {
 		return store.User{}, err
 	}
 	if !hmac.Equal([]byte(cookie.Value), []byte(s.signLoginChallenge(user, time.Unix(expires, 0)))) {
+		return store.User{}, store.ErrNotFound
+	}
+	twoFactor, err := s.store.GetTwoFactor(r.Context(), user.ID)
+	if err != nil {
+		return store.User{}, err
+	}
+	if !twoFactor.Enabled() {
 		return store.User{}, store.ErrNotFound
 	}
 	return user, nil
@@ -144,7 +155,6 @@ func (s *Server) apiLoginSecondFactor(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	s.clearCookie(w, r, loginChallengeCookie)
 	writeJSON(w, map[string]any{"ok": true})
 }
 
@@ -232,6 +242,23 @@ func (s *Server) confirmPassword(w http.ResponseWriter, r *http.Request, cu curr
 	return true
 }
 
+// revokePluginAccess ends what a user allowed apps to do through plugins. A
+// session is not the only way to go on reading an account: whoever held one
+// may have connected an app of their own with it, so ending the sessions ends
+// this too.
+func (s *Server) revokePluginAccess(ctx context.Context, userID int64) error {
+	backendPlugins, err := s.enabledBackendPlugins(ctx)
+	if err != nil {
+		return err
+	}
+	for _, backendPlugin := range backendPlugins {
+		if revoker, ok := backendPlugin.(plugins.UserAccessRevoker); ok {
+			err = errors.Join(err, revoker.RevokeUserAccess(ctx, s, userID))
+		}
+	}
+	return err
+}
+
 // apiProfileSecurity serves everything under /api/profile/security. All of it
 // concerns the signed-in user alone; no route here takes a user id.
 func (s *Server) apiProfileSecurity(w http.ResponseWriter, r *http.Request, rest string) {
@@ -257,13 +284,20 @@ func (s *Server) apiProfileSecurity(w http.ResponseWriter, r *http.Request, rest
 	var in struct {
 		Password string `json:"password"`
 		Code     string `json:"code"`
+		// PushEndpoint is where this device gets its notifications. It is the
+		// one that stays when the others are signed out.
+		PushEndpoint string `json:"push_endpoint"`
 	}
 	if !decodeJSON(w, r, &in) {
 		return
 	}
 	switch rest {
 	case "sessions/revoke-others":
-		if err := s.store.DeleteOtherSessions(r.Context(), cu.User.ID, cu.SessionHash); err != nil {
+		if err := s.revokePluginAccess(r.Context(), cu.User.ID); err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		if err := s.store.DeleteOtherSessions(r.Context(), cu.User.ID, cu.SessionHash, in.PushEndpoint); err != nil {
 			s.serverError(w, r, err)
 			return
 		}
@@ -271,7 +305,7 @@ func (s *Server) apiProfileSecurity(w http.ResponseWriter, r *http.Request, rest
 	case "two-factor/setup":
 		s.startTwoFactorSetup(w, r, cu, in.Password)
 	case "two-factor/enable":
-		s.enableTwoFactor(w, r, cu, in.Code)
+		s.enableTwoFactor(w, r, cu, in.Code, in.PushEndpoint)
 	case "two-factor/disable":
 		if !s.confirmPassword(w, r, cu, in.Password) || !s.checkSecondFactor(w, r, cu.User.ID, in.Code) {
 			return
@@ -323,7 +357,7 @@ func (s *Server) startTwoFactorSetup(w http.ResponseWriter, r *http.Request, cu 
 	})
 }
 
-func (s *Server) enableTwoFactor(w http.ResponseWriter, r *http.Request, cu currentUser, code string) {
+func (s *Server) enableTwoFactor(w http.ResponseWriter, r *http.Request, cu currentUser, code, pushEndpoint string) {
 	twoFactor, err := s.store.GetTwoFactor(r.Context(), cu.User.ID)
 	if err != nil {
 		s.serverError(w, r, err)
@@ -345,9 +379,13 @@ func (s *Server) enableTwoFactor(w http.ResponseWriter, r *http.Request, cu curr
 		writeAPIError(w, http.StatusBadRequest, "That code does not match. Check that the clock of your phone is right and enter the current code.")
 		return
 	}
+	if err := s.revokePluginAccess(r.Context(), cu.User.ID); err != nil {
+		s.serverError(w, r, err)
+		return
+	}
 	codes, hashes, err := s.newRecoveryCodes()
 	if err == nil {
-		err = s.store.EnableTwoFactor(r.Context(), cu.User.ID, twoFactor.SecretEncrypted, step, hashes, cu.SessionHash)
+		err = s.store.EnableTwoFactor(r.Context(), cu.User.ID, twoFactor.SecretEncrypted, step, hashes, cu.SessionHash, pushEndpoint)
 	}
 	if err != nil {
 		s.twoFactorError(w, r, err)

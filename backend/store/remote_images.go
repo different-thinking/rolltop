@@ -47,6 +47,16 @@ func (s *Store) RememberRemoteImage(ctx context.Context, userID int64, urlHash, 
 	return err
 }
 
+// ForgetRemoteImageFile puts an image whose stored file is gone back to not
+// fetched yet.
+func (s *Store) ForgetRemoteImageFile(ctx context.Context, userID int64, urlHash string) error {
+	_, err := s.mustDataDB(ctx, userID).ExecContext(ctx, `UPDATE remote_image_cache
+		SET status = ?, blob_id = 0, blob_path = '', size = 0, expires_at = 0, updated_at = ?
+		WHERE user_id = ? AND url_hash = ? AND status = ?`,
+		RemoteImageStatusPending, nowUnix(), userID, urlHash, RemoteImageStatusOK)
+	return err
+}
+
 // UpsertRemoteImageCache records the latest fetch/block/failure state for a URL.
 func (s *Store) UpsertRemoteImageCache(ctx context.Context, item RemoteImageCache) (RemoteImageCache, error) {
 	ts := nowUnix()

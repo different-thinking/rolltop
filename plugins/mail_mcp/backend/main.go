@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -577,6 +578,24 @@ func (p *mailMCPPlugin) revokeTokens(userID, grantID int64) {
 	}
 }
 
+// RevokeUserAccess disconnects every app a user connected. The rows go first: a
+// token whose grant is revoked opens nothing any more.
+func (p *mailMCPPlugin) RevokeUserAccess(ctx context.Context, host plugins.BackendHost, userID int64) error {
+	st, ok := host.Store().(*store.Store)
+	if !ok || st == nil {
+		return errors.New("store is not available")
+	}
+	if err := revokeAllMailMCPGrants(ctx, st, userID); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	maps.DeleteFunc(p.codes, func(_ string, code oauthCode) bool { return code.UserID == userID })
+	maps.DeleteFunc(p.access, func(_ string, token oauthToken) bool { return token.UserID == userID })
+	maps.DeleteFunc(p.refresh, func(_ string, token oauthToken) bool { return token.UserID == userID })
+	return nil
+}
+
 func (p *mailMCPPlugin) pruneLocked(now time.Time) {
 	for key, code := range p.codes {
 		if now.After(code.ExpiresAt) {
@@ -1080,6 +1099,8 @@ func writeConsentPage(host plugins.APIHost, w http.ResponseWriter, r *http.Reque
 </html>`, client, scope, redirect, action, token)
 }
 
+// consentPageCSP lets the form send the reader on to the client: a browser holds
+// the redirect after a submit to form-action as well.
 func consentPageCSP(redirectURI string) string {
 	const policy = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'"
 	parsed, err := url.Parse(strings.TrimSpace(redirectURI))
@@ -1087,7 +1108,15 @@ func consentPageCSP(redirectURI string) string {
 		return policy + "; base-uri 'none'"
 	}
 	scheme := strings.ToLower(parsed.Scheme)
-	if parsed.User != nil || (scheme != "http" && scheme != "https") || !validCSPHost(parsed.Host) {
+	if scheme != "http" && scheme != "https" {
+		// An app's own scheme. The parser let nothing but letters, digits and
+		// "+-." into it, and the client registered the address.
+		if _, ok := parseRedirectURI(redirectURI); ok {
+			return policy + " " + scheme + ":; base-uri 'none'"
+		}
+		return policy + "; base-uri 'none'"
+	}
+	if parsed.User != nil || !validCSPHost(parsed.Host) {
 		return policy + "; base-uri 'none'"
 	}
 	return policy + " " + scheme + "://" + parsed.Host + "; base-uri 'none'"
@@ -1250,6 +1279,15 @@ func touchMailMCPGrant(ctx context.Context, st *store.Store, userID, grantID int
 		return err
 	}
 	_, err = db.ExecContext(ctx, `UPDATE plugin_mail_mcp_grants SET last_used_at = ? WHERE user_id = ? AND id = ? AND revoked_at = 0`, time.Now().Unix(), userID, grantID)
+	return err
+}
+
+func revokeAllMailMCPGrants(ctx context.Context, st *store.Store, userID int64) error {
+	db, err := st.UserDB(ctx, userID)
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `UPDATE plugin_mail_mcp_grants SET revoked_at = ? WHERE user_id = ? AND revoked_at = 0`, time.Now().Unix(), userID)
 	return err
 }
 

@@ -1326,7 +1326,9 @@ func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, userID int
 		SameSite: http.SameSiteLaxMode,
 		Secure:   s.cookieSecureFor(r),
 	})
-	http.SetCookie(w, &http.Cookie{Name: csrfCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: s.cookieSecureFor(r)})
+	s.clearCookie(w, r, csrfCookie)
+	// A sign-in somebody gave up at the code step is over once anybody is in.
+	s.clearCookie(w, r, loginChallengeCookie)
 	return nil
 }
 

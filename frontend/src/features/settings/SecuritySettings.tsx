@@ -8,6 +8,7 @@ import type { Toast } from "../../appTypes";
 import type { SecurityState } from "../../types";
 import { copyText } from "../../lib/clipboard";
 import { messageFromError } from "../../lib/errors";
+import { currentPushEndpoint } from "../../lib/pushEndpoint";
 import { SettingsError, SettingsLoading } from "./SettingsUI";
 
 type Task = "setup" | "disable" | "recovery" | null;
@@ -18,6 +19,9 @@ export function SecuritySettingsPanel({ csrf, addToast }: {
   addToast: (message: string, kind?: Toast["kind"]) => number;
 }) {
   const [state, setState] = useState<SecurityState | null>(null);
+  // Apart from the state: the next answer no longer carries them, and they are
+  // the reader's only copy until they say it is saved.
+  const [newCodes, setNewCodes] = useState<string[]>();
   const [loadError, setLoadError] = useState("");
   const [task, setTask] = useState<Task>(null);
   const [password, setPassword] = useState("");
@@ -47,11 +51,14 @@ export function SecuritySettingsPanel({ csrf, addToast }: {
     setBusy(true);
     setError("");
     try {
-      setState(await request());
+      const answer = await request();
+      setState(answer);
+      if (answer.recovery_codes || !answer.two_factor_enabled) setNewCodes(answer.recovery_codes);
       begin(next);
       if (done) addToast(done);
     } catch (err) {
-      setError(messageFromError(err));
+      if (task) setError(messageFromError(err));
+      else addToast(messageFromError(err), "error");
     } finally {
       setBusy(false);
     }
@@ -60,7 +67,7 @@ export function SecuritySettingsPanel({ csrf, addToast }: {
   function submit(event: FormEvent) {
     event.preventDefault();
     if (task === "setup" && state?.secret) {
-      void run(() => api.enableTwoFactor(csrf, code), "Two-factor sign-in is on.");
+      void run(async () => api.enableTwoFactor(csrf, code, await currentPushEndpoint()), "Two-factor sign-in is on.");
     } else if (task === "setup") {
       void run(() => api.setupTwoFactor(csrf, password), "", "setup");
     } else if (task === "disable") {
@@ -86,7 +93,7 @@ export function SecuritySettingsPanel({ csrf, addToast }: {
             ? `On. Signing in takes your password and a code from your authenticator app. ${state.recovery_codes_left} recovery ${state.recovery_codes_left === 1 ? "code is" : "codes are"} left.`
             : "Off. Turn it on so that your password alone is not enough to get into your mail."}
         </p>
-        {state.recovery_codes ? <RecoveryCodes codes={state.recovery_codes} addToast={addToast} onDone={() => setState({ ...state, recovery_codes: undefined })} /> : null}
+        {newCodes ? <RecoveryCodes codes={newCodes} addToast={addToast} onDone={() => setNewCodes(undefined)} /> : null}
         {confirming ? <AuthenticatorSetup secret={state.secret || ""} url={state.otpauth_url || ""} /> : null}
         {task ? (
           <form className="security-form" onSubmit={submit}>
@@ -127,9 +134,10 @@ export function SecuritySettingsPanel({ csrf, addToast }: {
           {state.other_sessions === 0
             ? "You are signed in only here."
             : `You are signed in in ${state.other_sessions} other ${state.other_sessions === 1 ? "place" : "places"}.`}
+          {" "}Signing out everywhere else also stops notifications on those devices and disconnects apps that read your mail through Mail MCP.
         </p>
         <div className="actions">
-          <button className="secondary" type="button" disabled={busy || state.other_sessions === 0} onClick={() => void run(() => api.revokeOtherSessions(csrf), "Signed out everywhere else.")}>
+          <button className="secondary" type="button" disabled={busy} onClick={() => void run(async () => api.revokeOtherSessions(csrf, await currentPushEndpoint()), "Signed out everywhere else.")}>
             Sign out everywhere else
           </button>
         </div>

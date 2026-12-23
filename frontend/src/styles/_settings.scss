@@ -788,6 +788,8 @@
   min-height: 86px;
   padding: 10px 12px;
   outline: none;
+  // As in .compose-editor: what is pasted here stays in here.
+  will-change: transform;
 
   &:focus {
     box-shadow: inset 3px 0 0 var(--accent);

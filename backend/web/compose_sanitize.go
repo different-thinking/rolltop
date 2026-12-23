@@ -133,32 +133,54 @@ func sanitizedComposeAttrs(element string, attrs []nethtml.Attribute) []nethtml.
 	return kept
 }
 
-// urlScheme reads the scheme a browser would act on: it ignores whitespace and
-// control characters in front of and inside it. A reference without one is
-// relative and answers "".
+// browserURL drops what a browser drops before it reads an address: whitespace
+// and control characters around it, tabs and line breaks anywhere in it.
+func browserURL(value string) string {
+	value = strings.TrimFunc(value, func(r rune) bool { return r <= ' ' })
+	return strings.NewReplacer("\t", "", "\n", "", "\r", "").Replace(value)
+}
+
+// urlScheme reads the scheme a browser would act on. A reference without one is
+// relative and answers "", and so does one whose scheme no browser would take
+// for one.
 func urlScheme(value string) string {
-	value = strings.Map(func(r rune) rune {
-		if r <= ' ' || r == 0x7f {
-			return -1
-		}
-		return r
-	}, value)
-	end := strings.IndexAny(value, ":/?#")
-	if end < 0 || value[end] != ':' {
+	scheme, _, ok := strings.Cut(strings.ToLower(browserURL(value)), ":")
+	if !ok || scheme == "" || scheme[0] < 'a' || scheme[0] > 'z' {
 		return ""
 	}
-	return strings.ToLower(value[:end])
+	if strings.ContainsFunc(scheme, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '+' && r != '-' && r != '.'
+	}) {
+		return ""
+	}
+	return scheme
+}
+
+// linkLeadsIntoApp reports whether a browser would resolve a link against the
+// page it stands in, which here is Rolltop's. That is not only a link without a
+// scheme: https:/path and https:path name no host either, and a browser takes
+// them for a path on the server the page came from. Only two slashes, in either
+// direction, start a host. A fragment stays inside the message.
+func linkLeadsIntoApp(value string) bool {
+	rest := browserURL(value)
+	if rest == "" || rest[0] == '#' {
+		return false
+	}
+	switch scheme := urlScheme(rest); scheme {
+	case "":
+	case "http", "https":
+		rest = rest[len(scheme)+1:]
+	default:
+		return false
+	}
+	slash := func(i int) bool { return len(rest) > i && (rest[i] == '/' || rest[i] == '\\') }
+	return !slash(0) || !slash(1)
 }
 
 func composeLinkAllowed(value string) bool {
 	switch urlScheme(value) {
-	case "http", "https", "mailto", "tel", "sms", "cid":
-		return true
-	case "":
-		// A fragment stays inside the message. Anything else relative was
-		// written for the sender's server and would lead into Rolltop.
-		trimmed := strings.TrimSpace(value)
-		return trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "//")
+	case "", "http", "https", "mailto", "tel", "sms", "cid":
+		return !linkLeadsIntoApp(value)
 	}
 	return false
 }

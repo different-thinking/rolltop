@@ -134,3 +134,67 @@ func TestBackoffGateKeysAreIndependent(t *testing.T) {
 		t.Fatal("failures on one key must not block a different key")
 	}
 }
+
+func TestBackoffGateRefundLiftsTheWaitItStarted(t *testing.T) {
+	now := time.UnixMilli(0)
+	g := newBackoffGate(1, time.Second, time.Minute, time.Hour)
+	for i := 0; i < 4; i++ {
+		g.reserve("k", now)
+		now = now.Add(time.Minute)
+	}
+	if ok, _ := g.reserve("k", now); !ok {
+		t.Fatal("the wait has passed")
+	}
+	g.refund("k")
+	if ok, wait := g.reserve("k", now); !ok {
+		t.Fatalf("an attempt nobody judged left a wait of %v", wait)
+	}
+	if ok, _ := g.reserve("k", now); ok {
+		t.Fatal("the failures before it were forgotten")
+	}
+}
+
+func TestBackoffGateSuccessForgivesOneAccountOnly(t *testing.T) {
+	now := time.UnixMilli(0)
+	g := newBackoffGate(3, time.Second, time.Minute, time.Hour)
+	fail := func(account string) bool {
+		ok, _ := g.reserve("ip", now)
+		if ok {
+			g.recordFailure("ip", account)
+		}
+		return ok
+	}
+	fail("me")
+	fail("me")
+	g.reserve("ip", now)
+	g.recordSuccessFor("ip", "me")
+	if len(g.state) != 0 {
+		t.Fatalf("the caller's own typos were kept: %+v", g.state["ip"])
+	}
+	guesses := 0
+	for i := 0; i < 20; i++ {
+		if fail("victim") {
+			guesses++
+		}
+		if ok, _ := g.reserve("ip", now); ok {
+			g.recordSuccessFor("ip", "me")
+		}
+	}
+	if guesses > 4 {
+		t.Fatalf("%d guesses went through at once between sign-ins of the caller's own", guesses)
+	}
+}
+
+func TestBackoffGateStartsOverAfterDecay(t *testing.T) {
+	now := time.UnixMilli(0)
+	g := newBackoffGate(1, time.Second, time.Minute, time.Hour)
+	for i := 0; i < 5; i++ {
+		g.reserve("k", now)
+		now = now.Add(time.Minute)
+	}
+	now = now.Add(time.Hour)
+	g.reserve("k", now)
+	if failures := g.state["k"].failures; failures != 1 {
+		t.Fatalf("failures after an idle hour = %d", failures)
+	}
+}

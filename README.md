@@ -142,7 +142,7 @@ setting is missing.
 
 ### Two-factor sign-in
 
-Every user can switch it on under Settings -> Account -> Security with any
+Every user can switch it on under Settings -> General -> Security with any
 authenticator app. After that a sign-in takes the password and a six-digit code,
 whichever way it starts: password, password reset, or OIDC. Switching it on ends
 all other sessions and shows ten recovery codes once; each of them replaces the
@@ -156,6 +156,12 @@ the database:
 ```sql
 DELETE FROM user_totp WHERE user_id = (SELECT id FROM users WHERE email = 'me@example.com');
 ```
+
+The same page signs a user out everywhere else. That, switching on two-factor
+sign-in, and a new password end more than the sessions: the other devices stop
+getting notifications, and apps connected through Mail MCP have to be connected
+again. A password-reset link sent earlier no longer works once the password or
+the recovery address has changed.
 
 Changing the recovery address, creating users, and setting another user's
 password also ask for the current password. A user who signs in through OIDC and

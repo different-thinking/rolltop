@@ -19,8 +19,8 @@ process-local and are invalidated when Rolltop restarts.
 A client registers itself before the first authorization and names its return
 addresses there. Its client id carries that registration under the server's
 signature, so nothing is stored for it and an authorization is only ever sent to
-an address the client registered (`https`, an app's own scheme, or `http` to the
-reader's own computer on any port). PKCE with `S256` is required. A client that
+an address the client registered (`https`, an app's own scheme such as
+`com.example.app:/callback`, or `http` to the reader's own computer on any port). PKCE with `S256` is required. A client that
 was connected before client ids were signed has to be removed and added again.
 
 The MCP endpoint is read-only. It exposes Gmail-like tools for profile, labels,

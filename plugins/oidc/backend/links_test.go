@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 
 	"rolltop/backend/plugins"
@@ -117,6 +118,31 @@ func TestUserinfoMustBelongToTheIDToken(t *testing.T) {
 	for _, subject := range []string{"subject-2", ""} {
 		if _, _, _, err := fetchUserinfo(context.Background(), srv.URL, "token", subject); err == nil {
 			t.Errorf("userinfo of another account was taken for %q", subject)
+		}
+	}
+}
+
+// A double click finishes the first sign-in twice at once. Both are the same
+// account, so both are let in, whether or not the user existed before.
+func TestParallelFirstSignInsAreOneAccount(t *testing.T) {
+	ctx := context.Background()
+	db := openLinks(t)
+	if _, err := db.CreateUser(ctx, "first@example.test", "First", "hash", true); err != nil {
+		t.Fatal(err)
+	}
+	cfg := oidcConfig{Issuer: "i", AutoCreate: true, AllowedDomains: map[string]bool{"example.test": true}}
+	for subject, email := range map[string]string{"known": "first@example.test", "new": "new@example.test"} {
+		ids, errs := make([]int64, 2), make([]error, 2)
+		var wait sync.WaitGroup
+		for i := range ids {
+			wait.Go(func() {
+				user, err := resolveOIDCUser(ctx, db, cfg, subject, email, "")
+				ids[i], errs[i] = user.ID, err
+			})
+		}
+		wait.Wait()
+		if err := errors.Join(errs...); err != nil || ids[0] != ids[1] || ids[0] == 0 {
+			t.Errorf("%s: users %v, %v", subject, ids, err)
 		}
 	}
 }

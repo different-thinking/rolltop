@@ -167,8 +167,19 @@ func normalizeUserPreferences(u *User) {
 
 func (s *Store) UpdateUserBackupEmail(ctx context.Context, userID int64, backupEmail string) (User, error) {
 	backupEmail = cleanEmail(backupEmail)
-	_, err := s.db.ExecContext(ctx, `UPDATE users SET backup_email = ?, updated_at = ? WHERE id = ?`, backupEmail, nowUnix(), userID)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
+		return User{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET backup_email = ?, updated_at = ? WHERE id = ?`, backupEmail, nowUnix(), userID); err != nil {
+		return User{}, err
+	}
+	// A link still open went to the address that was just replaced.
+	if err := spendPasswordResetTokens(ctx, tx, userID); err != nil {
+		return User{}, err
+	}
+	if err := tx.Commit(); err != nil {
 		return User{}, err
 	}
 	updated, err := s.GetUserByID(ctx, userID)
@@ -179,11 +190,12 @@ func (s *Store) UpdateUserBackupEmail(ctx context.Context, userID int64, backupE
 }
 
 // UpdateUserPasswordHash sets a new password hash and, in the same
-// transaction, revokes every session the user holds. Changing the password
-// while an old session cookie stays valid would let a compromised or shared
-// login survive the very reset meant to end it, so the two must commit together:
-// a failure to drop the sessions rolls the new password back rather than leaving
-// the account changed but still reachable through the old cookie.
+// transaction, revokes every session the user holds and whatever else the old
+// password led to (endUserAccess). Changing the password while an old session
+// cookie stays valid would let a compromised or shared login survive the very
+// reset meant to end it, so the two must commit together: a failure to drop the
+// sessions rolls the new password back rather than leaving the account changed
+// but still reachable through the old cookie.
 func (s *Store) UpdateUserPasswordHash(ctx context.Context, userID int64, passwordHash string) error {
 	if strings.TrimSpace(passwordHash) == "" {
 		return errors.New("password hash is required")
@@ -204,7 +216,10 @@ func (s *Store) UpdateUserPasswordHash(ctx context.Context, userID int64, passwo
 	if n == 0 {
 		return ErrNotFound
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID); err != nil {
+	if err := spendPasswordResetTokens(ctx, tx, userID); err != nil {
+		return err
+	}
+	if err := endUserAccess(ctx, tx, userID, "", ""); err != nil {
 		return err
 	}
 	return tx.Commit()

@@ -122,11 +122,15 @@ func (s *Server) apiAdminUserPath(w http.ResponseWriter, r *http.Request, rest s
 			s.passwordHashError(w, r, err)
 			return
 		}
-		if err := s.store.UpdateUserPasswordHash(r.Context(), id, hash); err != nil {
-			if store.IsNotFound(err) {
-				http.NotFound(w, r)
-				return
-			}
+		err = s.store.UpdateUserPasswordHash(r.Context(), id, hash)
+		if store.IsNotFound(err) {
+			http.NotFound(w, r)
+			return
+		}
+		if err == nil {
+			err = s.revokePluginAccess(r.Context(), id)
+		}
+		if err != nil {
 			s.serverError(w, r, err)
 			return
 		}

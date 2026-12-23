@@ -231,6 +231,11 @@ func (p *oidcPlugin) callback(host plugins.APIHost, _ string, w http.ResponseWri
 		host.WriteAPIError(w, http.StatusForbidden, refused.Error())
 		return
 	}
+	if errors.Is(err, auth.ErrBusy) {
+		w.Header().Set("Retry-After", "5")
+		host.WriteAPIError(w, http.StatusServiceUnavailable, "The server is busy. Try to sign in again in a moment.")
+		return
+	}
 	if err != nil {
 		host.ServerError(w, err)
 		return
@@ -532,7 +537,7 @@ func createOIDCUser(ctx context.Context, st *store.Store, email, name string, ad
 	}
 	user, err := st.CreateUser(ctx, email, name, hash, admin)
 	if err != nil {
-		return store.User{}, err
+		return store.User{}, fmt.Errorf("%w: %w", errOIDCUserNotCreated, err)
 	}
 	// Identities are never derived from the Me contact, so a provisioned user
 	// needs the one for the address they sign in with asked for here. Without

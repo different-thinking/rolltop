@@ -120,8 +120,14 @@ func sameLoopbackRedirect(registered string, requested url.URL) bool {
 // network in clear.
 func parseRedirectURI(raw string) (*url.URL, bool) {
 	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.Fragment != "" {
+	if err != nil || parsed.User != nil || parsed.Fragment != "" {
 		return nil, false
+	}
+	if parsed.Host == "" {
+		// com.example.app:/callback, the form RFC 8252 (section 7.1) gives an
+		// app's own scheme: a domain name the other way round, so it has a dot,
+		// and no scheme a browser acts on itself does.
+		return parsed, strings.Contains(parsed.Scheme, ".") && strings.HasPrefix(parsed.Path, "/")
 	}
 	switch parsed.Scheme {
 	case "", "javascript", "data", "vbscript", "file", "blob":

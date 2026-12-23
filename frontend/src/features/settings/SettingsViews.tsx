@@ -1440,7 +1440,7 @@ export function SettingsView({
     try {
       await api.saveProfile(csrf, withBackupEmail
         ? { ...profileForm, current_password: profilePassword }
-        : { ...profileForm, backup_email: user.backup_email || "" });
+        : { ...profileForm, backup_email: undefined });
       setProfilePassword("");
       addToast("Preferences saved.");
       await refreshChrome();

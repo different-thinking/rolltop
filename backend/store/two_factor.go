@@ -74,10 +74,10 @@ func (s *Store) StartTwoFactorSetup(ctx context.Context, userID int64, secretEnc
 }
 
 // EnableTwoFactor confirms the secret the caller checked a code against, stores
-// the recovery codes and ends every session but the one doing this: a session
-// somebody else holds got in without the second factor.
-func (s *Store) EnableTwoFactor(ctx context.Context, userID int64, secretEncrypted string, step int64, recoveryHashes []string, keepSessionHash string) error {
-	return s.inTwoFactorTx(ctx, func(tx *sql.Tx) error {
+// the recovery codes and signs out every device but the one doing this: whoever
+// else is signed in got in without the second factor.
+func (s *Store) EnableTwoFactor(ctx context.Context, userID int64, secretEncrypted string, step int64, recoveryHashes []string, keepSessionHash, keepPushEndpoint string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `UPDATE user_totp SET enabled_at = ?, last_used_step = ?
 			WHERE user_id = ? AND enabled_at = 0 AND secret_encrypted = ?`, nowUnix(), step, userID, secretEncrypted)
 		if err := requireTwoFactorRow(result, err); err != nil {
@@ -86,8 +86,7 @@ func (s *Store) EnableTwoFactor(ctx context.Context, userID int64, secretEncrypt
 		if err := replaceRecoveryCodes(ctx, tx, userID, recoveryHashes); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?`, userID, keepSessionHash)
-		return err
+		return endUserAccess(ctx, tx, userID, keepSessionHash, keepPushEndpoint)
 	})
 }
 
@@ -116,7 +115,7 @@ func (s *Store) UseRecoveryCode(ctx context.Context, userID int64, codeHash stri
 
 // ReplaceRecoveryCodes gives a user with a confirmed second factor a new set.
 func (s *Store) ReplaceRecoveryCodes(ctx context.Context, userID int64, recoveryHashes []string) error {
-	return s.inTwoFactorTx(ctx, func(tx *sql.Tx) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
 		var one int
 		err := tx.QueryRowContext(ctx, `SELECT 1 FROM user_totp WHERE user_id = ? AND enabled_at > 0 FOR UPDATE`, userID).Scan(&one)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -131,7 +130,7 @@ func (s *Store) ReplaceRecoveryCodes(ctx context.Context, userID int64, recovery
 
 // DisableTwoFactor removes the second factor and its recovery codes.
 func (s *Store) DisableTwoFactor(ctx context.Context, userID int64) error {
-	return s.inTwoFactorTx(ctx, func(tx *sql.Tx) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM user_recovery_codes WHERE user_id = ?`, userID); err != nil {
 			return err
 		}
@@ -147,13 +146,28 @@ func (s *Store) CountOtherSessions(ctx context.Context, userID int64, currentHas
 	return n, err
 }
 
-// DeleteOtherSessions signs a user out everywhere but in the named session.
-func (s *Store) DeleteOtherSessions(ctx context.Context, userID int64, currentHash string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?`, userID, currentHash)
+// DeleteOtherSessions signs a user out everywhere but on the device that holds
+// the named session and push endpoint.
+func (s *Store) DeleteOtherSessions(ctx context.Context, userID int64, currentHash, currentPushEndpoint string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		return endUserAccess(ctx, tx, userID, currentHash, currentPushEndpoint)
+	})
+}
+
+// endUserAccess ends a user's sessions and the push endpoints beside them, but
+// for the one of each it is told to keep. The two go together: a push names the
+// sender and the subject and needs no session, so a lost device would go on
+// showing mail after it was signed out. A device that signs in again registers
+// its endpoint again.
+func endUserAccess(ctx context.Context, tx *sql.Tx, userID int64, keepSessionHash, keepPushEndpoint string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?`, userID, keepSessionHash); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM web_push_subscriptions WHERE user_id = ? AND endpoint <> ?`, userID, keepPushEndpoint)
 	return err
 }
 
-func (s *Store) inTwoFactorTx(ctx context.Context, work func(*sql.Tx) error) error {
+func (s *Store) inTx(ctx context.Context, work func(*sql.Tx) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

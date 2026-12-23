@@ -314,7 +314,7 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	gateKey := s.loginGateKey(r)
+	gateKey, account := s.loginGateKey(r), strings.ToLower(strings.TrimSpace(in.Email))
 	if allowed, retryAfter := s.loginGate.reserve(gateKey, time.Now()); !allowed {
 		writeRetryAfter(w, retryAfter, "Too many sign-in attempts. Try again later.")
 		return
@@ -336,6 +336,7 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 			s.passwordHashError(w, r, auth.ErrBusy)
 			return
 		}
+		s.loginGate.recordFailure(gateKey, account)
 		writeAPIError(w, http.StatusUnauthorized, "Invalid email or password.")
 		return
 	}
@@ -346,10 +347,11 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil || !ok {
+		s.loginGate.recordFailure(gateKey, account)
 		writeAPIError(w, http.StatusUnauthorized, "Invalid email or password.")
 		return
 	}
-	s.loginGate.recordSuccess(gateKey)
+	s.loginGate.recordSuccessFor(gateKey, account)
 	secondFactor, err := s.loginUser(w, r, user.ID)
 	if err != nil {
 		s.serverError(w, r, err)

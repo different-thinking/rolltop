@@ -4,8 +4,11 @@ package web
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"log"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -103,6 +106,20 @@ func (s *Server) handleRemoteImage(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
+	var file *os.File
+	if cache.Status == store.RemoteImageStatusOK {
+		file, err = s.blobs.OpenUserBlob(cu.User.ID, cache.BlobPath)
+		if errors.Is(err, fs.ErrNotExist) {
+			// The row outlived its file, as it does when the database is
+			// restored without the data volume. Nothing else would ever fetch
+			// the picture again.
+			if err := s.store.ForgetRemoteImageFile(r.Context(), cu.User.ID, hash); err != nil {
+				s.serverError(w, r, err)
+				return
+			}
+			cache.Status = store.RemoteImageStatusPending
+		}
+	}
 	if cache.Status != store.RemoteImageStatusOK && !store.RemoteImageCacheFresh(cache, time.Now().Unix()) {
 		cache, err = s.remoteImageCache().Load(r.Context(), plugins.RemoteImageFetchRequest{UserID: cu.User.ID, URL: cache.URL})
 		if err != nil {
@@ -116,17 +133,19 @@ func (s *Server) handleRemoteImage(w http.ResponseWriter, r *http.Request) {
 	// browsers only - is left to the browser. Only for a picture: followed as a
 	// link, this would send a reader from Rolltop's address to wherever a mail
 	// pointed.
-	if cache.Status == store.RemoteImageStatusError && r.Header.Get("Sec-Fetch-Dest") == "image" {
+	if cache.Status == store.RemoteImageStatusError && asksForImage(r) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		http.Redirect(w, r, cache.URL, http.StatusFound)
 		return
 	}
-	if cache.Status != store.RemoteImageStatusOK || strings.TrimSpace(cache.BlobPath) == "" {
+	if cache.Status != store.RemoteImageStatusOK {
 		http.NotFound(w, r)
 		return
 	}
-	file, err := s.blobs.OpenUserBlob(cu.User.ID, cache.BlobPath)
+	if file == nil {
+		file, err = s.blobs.OpenUserBlob(cu.User.ID, cache.BlobPath)
+	}
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -136,4 +155,16 @@ func (s *Server) handleRemoteImage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, max-age=86400")
 	w.Header().Set("Vary", "Cookie")
 	http.ServeContent(w, r, hash, cache.FetchedAt, file)
+}
+
+// asksForImage reports whether the browser wants this address for a picture. It
+// says so in Sec-Fetch-Dest, except over plain http and in browsers that do not
+// know the header; there the Accept line of a picture tells it from that of a
+// page.
+func asksForImage(r *http.Request) bool {
+	if dest := r.Header.Get("Sec-Fetch-Dest"); dest != "" {
+		return dest == "image"
+	}
+	accept := strings.ToLower(r.Header.Get("Accept"))
+	return strings.HasPrefix(accept, "image/") && !strings.Contains(accept, "text/html")
 }

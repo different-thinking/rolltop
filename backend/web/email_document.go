@@ -197,10 +197,7 @@ func neutralizeInlineLinks(bodyHTML string) string {
 }
 
 func neutralizeAppLinks(bodyHTML string) string {
-	return neutralizeLinks(bodyHTML, func(value string) bool {
-		trimmed := strings.TrimSpace(value)
-		return urlScheme(value) == "" && trimmed != "" && !strings.HasPrefix(trimmed, "#") && !strings.HasPrefix(trimmed, "//")
-	})
+	return neutralizeLinks(bodyHTML, linkLeadsIntoApp)
 }
 
 func neutralizeLinks(bodyHTML string, blocks func(value string) bool) string {

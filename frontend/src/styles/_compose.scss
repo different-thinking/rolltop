@@ -619,6 +619,11 @@
   outline: 0;
   font: 14px/1.5 var(--font-ui);
   white-space: pre-wrap;
+  // Quoted mail keeps its styles, position among them. This makes the editor
+  // the frame a fixed block is placed in, so the scrolling body around it clips
+  // one that would otherwise lie over the whole app. Layout containment would
+  // do that too, but a wide quote could no longer be scrolled to.
+  will-change: transform;
   transition: opacity .28s ease, filter .28s ease, transform .28s ease;
 
   &:empty::before {

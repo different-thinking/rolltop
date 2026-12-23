@@ -37,7 +37,9 @@ func (s *Server) limitRequestBody(next http.Handler) http.Handler {
 		}
 		body := &timedBody{body: r.Body, conn: http.NewResponseController(w)}
 		limit := signedInMaxRequestBytes
-		if _, ok := current(r); !ok {
+		// A session that could not be looked up is not a stranger: the route
+		// answers for it, and "too large" would send its owner away.
+		if _, ok := current(r); !ok && !sessionLookupFailed(r) {
 			limit = anonymousMaxRequestBytes
 			body.deadline = time.Now().Add(anonymousBodyDeadline)
 		}

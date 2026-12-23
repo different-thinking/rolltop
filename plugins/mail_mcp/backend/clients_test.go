@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"rolltop/backend/plugins"
 	"rolltop/backend/store"
@@ -137,6 +138,8 @@ func TestRegistrationRefusesUnusableClients(t *testing.T) {
 		"clear text":        {"http://client.example.test/callback"},
 		"script":            {"javascript://client/%0aalert(1)"},
 		"no host":           {"https:///callback"},
+		"no path":           {"com.example.app:"},
+		"script, no host":   {"javascript:/callback"},
 		"a login in it":     {"https://client.example.test@elsewhere.example.test/"},
 		"far too much":      {"https://client.example.test/" + strings.Repeat("a", 2000)},
 		"more than allowed": {"https://client.example.test/" + strings.Repeat("a", maxRegistrationBytes)},
@@ -145,7 +148,7 @@ func TestRegistrationRefusesUnusableClients(t *testing.T) {
 			t.Errorf("%s answered %d", name, status)
 		}
 	}
-	for _, redirect := range []string{"https://client.example.test/callback", "http://localhost:3000/cb", "http://[::1]:3000/cb", "cursor://anysphere.cursor/callback"} {
+	for _, redirect := range []string{"https://client.example.test/callback", "http://localhost:3000/cb", "http://[::1]:3000/cb", "cursor://anysphere.cursor/callback", "com.example.app:/callback"} {
 		if status, _ := register(t, host, "App", redirect); status != http.StatusOK {
 			t.Errorf("%s answered %d", redirect, status)
 		}
@@ -164,4 +167,54 @@ func TestClientDisplayNameIsOneShortLine(t *testing.T) {
 func challengeFor(verifier string) string {
 	sum := sha256.Sum256([]byte(verifier))
 	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// A browser holds the redirect after the consent form to form-action too, so an
+// app's own scheme has to be in it.
+func TestConsentPageLetsAnAppsOwnSchemeThrough(t *testing.T) {
+	for redirect, want := range map[string]string{
+		"cursor://anysphere.cursor/callback": "form-action 'self' cursor:;",
+		"com.example.app:/callback":          "form-action 'self' com.example.app:;",
+		"javascript:/callback":               "form-action 'self';",
+	} {
+		if policy := consentPageCSP(redirect); !strings.Contains(policy, want) {
+			t.Errorf("%s: %q", redirect, policy)
+		}
+	}
+}
+
+func TestRevokeUserAccessDisconnectsOneUsersApps(t *testing.T) {
+	ctx := context.Background()
+	db, err := storetest.Open(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &mailMCPPlugin{codes: map[string]oauthCode{}, access: map[string]oauthToken{}, refresh: map[string]oauthToken{}}
+	connect := func(email string) int64 {
+		user, err := db.CreateUser(ctx, email, "MCP", "hash", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		grant, err := upsertMailMCPGrant(ctx, db, user.ID, "client", mailMCPScope, "https://client.example.test/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		token := oauthToken{UserID: user.ID, GrantID: grant.ID, ExpiresAt: time.Now().Add(time.Hour)}
+		p.codes[email] = oauthCode{UserID: user.ID}
+		p.access[email], p.refresh[email] = token, token
+		return user.ID
+	}
+	user, other := connect("me@example.test"), connect("other@example.test")
+	var revoker plugins.UserAccessRevoker = p
+	if err := revoker.RevokeUserAccess(ctx, oauthTestHost{db: db}, user); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[int64]int{user: 0, other: 1} {
+		if grants, err := listMailMCPGrants(ctx, db, id); err != nil || len(grants) != want {
+			t.Errorf("grants of %d = %v, %v", id, grants, err)
+		}
+	}
+	if len(p.codes) != 1 || len(p.access) != 1 || len(p.refresh) != 1 {
+		t.Errorf("left %d codes, %d access and %d refresh tokens", len(p.codes), len(p.access), len(p.refresh))
+	}
 }

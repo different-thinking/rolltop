@@ -111,6 +111,10 @@ func (s *Server) apiPasswordResetComplete(w http.ResponseWriter, r *http.Request
 		writeAPIError(w, http.StatusBadRequest, "Password reset link is invalid or expired.")
 		return
 	}
+	if err := s.revokePluginAccess(r.Context(), user.ID); err != nil {
+		s.serverError(w, r, err)
+		return
+	}
 	secondFactor, err := s.loginUser(w, r, user.ID)
 	if err != nil {
 		s.serverError(w, r, err)

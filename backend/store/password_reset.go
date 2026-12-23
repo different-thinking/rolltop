@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"time"
 )
@@ -61,16 +62,22 @@ func (s *Store) UsePasswordResetToken(ctx context.Context, tokenHash, passwordHa
 	if _, err = tx.ExecContext(ctx, `UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?`, passwordHash, ts, userID); err != nil {
 		return rollback()
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE password_reset_tokens SET used_at = ? WHERE user_id = ? AND used_at = 0`, ts, userID); err != nil {
+	if err = spendPasswordResetTokens(ctx, tx, userID); err != nil {
 		return rollback()
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID); err != nil {
+	if err = endUserAccess(ctx, tx, userID, "", ""); err != nil {
 		return rollback()
 	}
 	if err = tx.Commit(); err != nil {
 		return User{}, err
 	}
 	return s.GetUserByID(ctx, userID)
+}
+
+// spendPasswordResetTokens ends every reset link a user has not used yet.
+func spendPasswordResetTokens(ctx context.Context, tx *sql.Tx, userID int64) error {
+	_, err := tx.ExecContext(ctx, `UPDATE password_reset_tokens SET used_at = ? WHERE user_id = ? AND used_at = 0`, nowUnix(), userID)
+	return err
 }
 
 func (s *Store) DeleteUser(ctx context.Context, userID int64) error {
