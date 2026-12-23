@@ -146,3 +146,21 @@ func TestParallelFirstSignInsAreOneAccount(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyOneParallelFirstUserBecomesAdministrator(t *testing.T) {
+	ctx := context.Background()
+	db := openLinks(t)
+	users, errs := make([]store.User, 2), make([]error, 2)
+	var wait sync.WaitGroup
+	for i, email := range []string{"a@example.test", "b@example.test"} {
+		// Both were told that nobody is here yet.
+		wait.Go(func() { users[i], errs[i] = createOIDCUser(ctx, db, email, "Name", true) })
+	}
+	wait.Wait()
+	if err := errors.Join(errs...); err != nil {
+		t.Fatal(err)
+	}
+	if users[0].IsAdmin == users[1].IsAdmin {
+		t.Fatalf("administrators: %v and %v", users[0].IsAdmin, users[1].IsAdmin)
+	}
+}

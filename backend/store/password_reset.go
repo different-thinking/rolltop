@@ -23,13 +23,24 @@ func (s *Store) SetSystemSetting(ctx context.Context, key, value string) error {
 	return err
 }
 
-func (s *Store) CreatePasswordResetToken(ctx context.Context, userID int64, tokenHash string, expiresAt time.Time) error {
+// CreatePasswordResetToken records a token for a link that goes to sentTo, and
+// answers ErrNotFound when that is no longer the user's recovery address. The
+// lock on the user's row puts this before or after a change of the address,
+// never beside it: before, the change ends the token; after, there is none.
+func (s *Store) CreatePasswordResetToken(ctx context.Context, userID int64, sentTo, tokenHash string, expiresAt time.Time) error {
 	if userID == 0 || tokenHash == "" {
 		return ErrNotFound
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO password_reset_tokens (user_id, token_hash, expires_at, created_at)
-		VALUES (?, ?, ?, ?)`, userID, tokenHash, expiresAt.UTC().Unix(), nowUnix())
-	return err
+	result, err := s.db.ExecContext(ctx, `INSERT INTO password_reset_tokens (user_id, token_hash, expires_at, created_at)
+		SELECT id, CAST(? AS TEXT), CAST(? AS BIGINT), CAST(? AS BIGINT) FROM users WHERE id = ? AND backup_email = ? FOR SHARE`,
+		tokenHash, expiresAt.UTC().Unix(), nowUnix(), userID, sentTo)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n > 0 {
+		return err
+	}
+	return ErrNotFound
 }
 
 // PasswordResetTokenValid reports whether a token could still be spent. It is a

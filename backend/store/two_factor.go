@@ -78,6 +78,11 @@ func (s *Store) StartTwoFactorSetup(ctx context.Context, userID int64, secretEnc
 // else is signed in got in without the second factor.
 func (s *Store) EnableTwoFactor(ctx context.Context, userID int64, secretEncrypted string, step int64, recoveryHashes []string, keepSessionHash, keepPushEndpoint string) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
+		// Against CreateSessionWithoutSecondFactor.
+		var id int64
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id = ? FOR UPDATE`, userID).Scan(&id); err != nil {
+			return err
+		}
 		result, err := tx.ExecContext(ctx, `UPDATE user_totp SET enabled_at = ?, last_used_step = ?
 			WHERE user_id = ? AND enabled_at = 0 AND secret_encrypted = ?`, nowUnix(), step, userID, secretEncrypted)
 		if err := requireTwoFactorRow(result, err); err != nil {

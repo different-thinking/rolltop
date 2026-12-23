@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -43,7 +44,10 @@ func (s *Server) loginUser(w http.ResponseWriter, r *http.Request, userID int64)
 		return false, err
 	}
 	if !twoFactor.Enabled() {
-		return false, s.issueSession(w, r, userID)
+		// Switched on since that answer, it is asked for after all.
+		if err := s.issueSession(w, r, userID, false); !errors.Is(err, store.ErrTwoFactorChanged) {
+			return false, err
+		}
 	}
 	user, err := s.store.GetUserByID(r.Context(), userID)
 	if err != nil {
@@ -151,7 +155,7 @@ func (s *Server) apiLoginSecondFactor(w http.ResponseWriter, r *http.Request) {
 	if !s.checkSecondFactor(w, r, user.ID, in.Code) {
 		return
 	}
-	if err := s.issueSession(w, r, user.ID); err != nil {
+	if err := s.issueSession(w, r, user.ID, true); err != nil {
 		s.serverError(w, r, err)
 		return
 	}
@@ -416,24 +420,29 @@ func (s *Server) twoFactorError(w http.ResponseWriter, r *http.Request, err erro
 }
 
 // writeSecurityState answers with what the security page shows, plus whatever
-// one request hands out exactly once.
+// one request hands out exactly once. New recovery codes are handed out even
+// when the rest cannot be read: the old ones are gone by then.
 func (s *Server) writeSecurityState(w http.ResponseWriter, r *http.Request, cu currentUser, once map[string]any) {
+	newCodes, _ := once["recovery_codes"].([]string)
+	others := 0
 	twoFactor, err := s.store.GetTwoFactor(r.Context(), cu.User.ID)
-	if err != nil {
+	if err == nil {
+		others, err = s.store.CountOtherSessions(r.Context(), cu.User.ID, cu.SessionHash)
+	}
+	if err != nil && newCodes == nil {
 		s.serverError(w, r, err)
 		return
 	}
-	others, err := s.store.CountOtherSessions(r.Context(), cu.User.ID, cu.SessionHash)
-	if err != nil {
-		s.serverError(w, r, err)
-		return
-	}
-	left := 0
-	if twoFactor.Enabled() {
+	enabled, left := twoFactor.Enabled(), 0
+	if enabled {
 		left = twoFactor.RecoveryCodesLeft
 	}
+	if err != nil {
+		log.Printf("security state unread beside new recovery codes user=%d err=%v", cu.User.ID, err)
+		enabled, left = true, len(newCodes)
+	}
 	out := map[string]any{
-		"two_factor_enabled":  twoFactor.Enabled(),
+		"two_factor_enabled":  enabled,
 		"recovery_codes_left": left,
 		"other_sessions":      others,
 	}

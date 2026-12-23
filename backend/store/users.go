@@ -8,6 +8,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"time"
@@ -358,6 +359,25 @@ func (s *Store) CreateSession(ctx context.Context, userID int64, tokenHash strin
 		return Session{}, err
 	}
 	return Session{ID: id, UserID: userID, TokenHash: tokenHash, ExpiresAt: expiresAt.UTC(), CreatedAt: unixTime(ts), LastSeenAt: unixTime(ts)}, nil
+}
+
+// CreateSessionWithoutSecondFactor opens a session for a user who has no second
+// factor, and answers ErrTwoFactorChanged when they do. EnableTwoFactor locks
+// the same user row, so a sign-in that found none a moment ago is either ended
+// by it or refused here, and never outlives it.
+func (s *Store) CreateSessionWithoutSecondFactor(ctx context.Context, userID int64, tokenHash string, expiresAt time.Time) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		var id int64
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id = ? FOR SHARE`, userID).Scan(&id); err != nil {
+			return err
+		}
+		ts := nowUnix()
+		result, err := tx.ExecContext(ctx, `INSERT INTO sessions (user_id, token_hash, expires_at, created_at, last_seen_at)
+			SELECT CAST(? AS BIGINT), CAST(? AS TEXT), CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS BIGINT)
+			WHERE NOT EXISTS (SELECT 1 FROM user_totp WHERE user_id = ? AND enabled_at > 0)`,
+			userID, tokenHash, expiresAt.UTC().Unix(), ts, ts, userID)
+		return requireTwoFactorRow(result, err)
+	})
 }
 
 // sessionLastSeenInterval is how stale sessions.last_seen_at may become before

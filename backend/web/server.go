@@ -1307,14 +1307,20 @@ func (s *Server) cookieSecureFor(r *http.Request) bool {
 }
 
 // issueSession opens a session. Only loginUser and the second step of a sign-in
-// may call it; see loginUser.
-func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, userID int64) error {
+// may call it; see loginUser. Without a second factor passed it answers
+// store.ErrTwoFactorChanged for a user who has one.
+func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, userID int64, secondFactorPassed bool) error {
 	token, err := auth.NewOpaqueToken()
 	if err != nil {
 		return err
 	}
 	expires := time.Now().UTC().Add(s.sessionTTL)
-	if _, err := s.store.CreateSession(r.Context(), userID, mmcrypto.TokenHash(token), expires); err != nil {
+	if secondFactorPassed {
+		_, err = s.store.CreateSession(r.Context(), userID, mmcrypto.TokenHash(token), expires)
+	} else {
+		err = s.store.CreateSessionWithoutSecondFactor(r.Context(), userID, mmcrypto.TokenHash(token), expires)
+	}
+	if err != nil {
 		return err
 	}
 	http.SetCookie(w, &http.Cookie{

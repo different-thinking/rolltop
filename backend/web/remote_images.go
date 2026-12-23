@@ -45,13 +45,13 @@ func (s *Server) remoteImageURLs(ctx context.Context, userID int64, bodyHTML str
 		}
 		hash := remoteimages.Hash(candidate.URL)
 		if _, err := s.store.GetRemoteImageCacheByHash(ctx, userID, hash); err != nil {
-			if !store.IsNotFound(err) {
-				log.Printf("remote image lookup failed user=%d err=%v", userID, err)
-				continue
+			if store.IsNotFound(err) {
+				err = s.store.RememberRemoteImage(ctx, userID, hash, candidate.URL)
 			}
-			if err := s.store.RememberRemoteImage(ctx, userID, hash, candidate.URL); err != nil {
+			// The picture is then missing until the mail is opened again. Left
+			// at the sender's address, the browser would ask the sender for it.
+			if err != nil {
 				log.Printf("remote image not remembered user=%d err=%v", userID, err)
-				continue
 			}
 		}
 		out[hash] = remoteimages.CachedURL(hash)

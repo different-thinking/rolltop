@@ -145,6 +145,11 @@ func (c Cache) Load(ctx context.Context, req plugins.RemoteImageFetchRequest) (s
 			return store.RemoteImageCache{}, ctx.Err()
 		}
 		row.Status = store.RemoteImageStatusError
+		if errors.Is(err, errPrivateHost) {
+			// The browser is not sent there either: that would let a mail aim
+			// requests at the network its reader sits in.
+			row.Status = store.RemoteImageStatusBlocked
+		}
 		row.Error = mailparse.SanitizeText(err.Error())
 		row.ExpiresAt = now.Add(ErrorTTL)
 		return c.Store.UpsertRemoteImageCache(ctx, row)
@@ -233,6 +238,8 @@ func imageContentType(header string, data []byte) string {
 	return mediaType
 }
 
+var errPrivateHost = errors.New("remote image host resolves only to private addresses")
+
 // SafeDialContext is the dialer behind every fetch this package makes, for a
 // caller outside it that fetches a URL taken from mail. It resolves the host
 // itself and dials only addresses privateIP lets through, so a name that
@@ -270,7 +277,7 @@ func safeDialContext(ctx context.Context, network, address string) (net.Conn, er
 	if firstErr != nil {
 		return nil, firstErr
 	}
-	return nil, errors.New("remote image host resolves only to private addresses")
+	return nil, errPrivateHost
 }
 
 // blockedIPNets are the IANA special-purpose ranges the net.IP helpers below do

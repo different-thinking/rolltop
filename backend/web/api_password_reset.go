@@ -47,7 +47,7 @@ func (s *Server) apiPasswordResetRequest(w http.ResponseWriter, r *http.Request)
 		if token, tokenErr := auth.NewOpaqueToken(); tokenErr == nil {
 			tokenHash := mmcrypto.TokenHash(token)
 			expires := time.Now().Add(45 * time.Minute)
-			if createErr := s.store.CreatePasswordResetToken(r.Context(), user.ID, tokenHash, expires); createErr == nil {
+			if createErr := s.store.CreatePasswordResetToken(r.Context(), user.ID, user.BackupEmail, tokenHash, expires); createErr == nil {
 				link := s.passwordResetLink(r, token)
 				// Send on a detached context so the response returns without
 				// waiting on the SMTP round-trip. Blocking here would make a

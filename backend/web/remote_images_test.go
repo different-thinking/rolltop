@@ -25,7 +25,7 @@ func TestRemoteImagesAreOnlyFetchedWhenTheBrowserAsks(t *testing.T) {
 	sender := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
 	defer sender.Close()
 
-	address := sender.URL + "/pixel.png"
+	const address = "http://picture.invalid/pixel.png"
 	hash := remoteimages.Hash(address)
 	urls := f.server.remoteImageURLs(ctx, user.ID, `<img src="`+address+`">`, nil)
 	if urls[hash] != remoteimages.CachedURL(hash) {
@@ -49,15 +49,12 @@ func TestRemoteImagesAreOnlyFetchedWhenTheBrowserAsks(t *testing.T) {
 	if rec := get(other.Email, "image"); rec.Code != http.StatusNotFound {
 		t.Fatalf("another user's image answered %d", rec.Code)
 	}
-	// The sender's server sits on loopback here, which the server never dials.
+	// A name that does not resolve is an image the server cannot get.
 	if rec := get(user.Email, "image"); rec.Code != http.StatusFound || rec.Header().Get("Location") != address {
 		t.Fatalf("an image the server cannot get answered %d", rec.Code)
 	}
 	if rec := get(user.Email, "document"); rec.Code != http.StatusNotFound {
 		t.Fatalf("followed as a link it answered %d", rec.Code)
-	}
-	if hits.Load() != 0 {
-		t.Fatalf("the server asked a private address %d times", hits.Load())
 	}
 	if row, _ := f.db.GetRemoteImageCacheByHash(ctx, user.ID, hash); row.Status != store.RemoteImageStatusError {
 		t.Fatalf("status = %s", row.Status)
@@ -76,6 +73,24 @@ func TestRemoteImagesAreOnlyFetchedWhenTheBrowserAsks(t *testing.T) {
 	}
 	if rec := get(user.Email, "image"); rec.Code != http.StatusFound {
 		t.Fatalf("an image whose file is gone answered %d", rec.Code)
+	}
+
+	// An address in a private network - loopback here - is asked for neither by
+	// the server nor by the reader's browser.
+	inside := sender.URL + "/pixel.png"
+	urls[hash] = f.server.remoteImageURLs(ctx, user.ID, `<img src="`+inside+`">`, nil)[remoteimages.Hash(inside)]
+	for range 2 {
+		if rec := get(user.Email, "image"); rec.Code != http.StatusNotFound || hits.Load() != 0 {
+			t.Fatalf("a private address answered %d after %d requests", rec.Code, hits.Load())
+		}
+	}
+
+	// Without the database the address stays Rolltop's, not the sender's.
+	if err := f.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.server.remoteImageURLs(ctx, user.ID, `<img src="`+address+`">`, nil); got[hash] != remoteimages.CachedURL(hash) {
+		t.Fatalf("urls without a database = %v", got)
 	}
 }
 

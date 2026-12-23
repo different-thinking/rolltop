@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -228,7 +229,7 @@ func TestNoSignInPathGoesAroundTheSecondFactor(t *testing.T) {
 	})
 	t.Run("password reset", func(t *testing.T) {
 		b := f.browser()
-		if err := f.db.CreatePasswordResetToken(ctx, user.ID, mmcrypto.TokenHash("token"), time.Now().Add(time.Hour)); err != nil {
+		if err := f.db.CreatePasswordResetToken(ctx, user.ID, "", mmcrypto.TokenHash("token"), time.Now().Add(time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 		status, out := b.do("POST", "/api/password-reset/complete", map[string]string{"token": "token", "password": "another long password"})
@@ -459,7 +460,7 @@ func TestPasswordResetSpendsItsTokenOnce(t *testing.T) {
 	ctx := context.Background()
 	user := f.user("me@example.test", false)
 	for _, token := range []string{"one", "two"} {
-		if err := f.db.CreatePasswordResetToken(ctx, user.ID, mmcrypto.TokenHash(token), time.Now().Add(time.Hour)); err != nil {
+		if err := f.db.CreatePasswordResetToken(ctx, user.ID, "", mmcrypto.TokenHash(token), time.Now().Add(time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -584,9 +585,9 @@ func TestResetLinksEndWithWhatTheyWereSentFor(t *testing.T) {
 	f := newTwoFactorFixture(t)
 	ctx := context.Background()
 	user, other := f.user("me@example.test", false), f.user("other@example.test", false)
-	open := func(userID int64, token string) {
+	open := func(userID int64, sentTo, token string) {
 		t.Helper()
-		if err := f.db.CreatePasswordResetToken(ctx, userID, token, time.Now().Add(time.Hour)); err != nil {
+		if err := f.db.CreatePasswordResetToken(ctx, userID, sentTo, token, time.Now().Add(time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -598,12 +599,16 @@ func TestResetLinksEndWithWhatTheyWereSentFor(t *testing.T) {
 		}
 		return ok
 	}
-	open(other.ID, "other")
-	open(user.ID, "address")
+	open(other.ID, "", "other")
+	open(user.ID, "", "address")
 	if _, err := f.db.UpdateUserBackupEmail(ctx, user.ID, "new@example.test"); err != nil {
 		t.Fatal(err)
 	}
-	open(user.ID, "password")
+	// A request that read the old address before the change comes too late.
+	if err := f.db.CreatePasswordResetToken(ctx, user.ID, "", "late", time.Now().Add(time.Hour)); !store.IsNotFound(err) || valid("late") {
+		t.Fatalf("a link to the replaced address = %v", err)
+	}
+	open(user.ID, "new@example.test", "password")
 	if valid("address") || !valid("password") {
 		t.Fatal("a new recovery address must end the links sent to the old one, and no later ones")
 	}
@@ -612,5 +617,46 @@ func TestResetLinksEndWithWhatTheyWereSentFor(t *testing.T) {
 	}
 	if valid("password") || !valid("other") {
 		t.Fatal("a new password must end the user's own open links and nobody else's")
+	}
+}
+
+// A sign-in that found no second factor a moment ago must not open a session
+// once there is one.
+func TestSignInBesideSwitchingTheSecondFactorOn(t *testing.T) {
+	f := newTwoFactorFixture(t)
+	user := f.user("me@example.test", false)
+	issue := func() (*httptest.ResponseRecorder, error) {
+		rec := httptest.NewRecorder()
+		return rec, f.server.issueSession(rec, httptest.NewRequest("POST", "/api/login", nil), user.ID, false)
+	}
+	if _, err := issue(); err != nil {
+		t.Fatal(err)
+	}
+	f.enableDirectly(user.ID)
+	if n, err := f.db.CountOtherSessions(context.Background(), user.ID, ""); err != nil || n != 0 {
+		t.Fatalf("%d sessions outlived it, %v", n, err)
+	}
+	rec, err := issue()
+	if !errors.Is(err, store.ErrTwoFactorChanged) || len(rec.Result().Cookies()) != 0 {
+		t.Fatalf("late sign-in = %v with cookies %v", err, rec.Result().Cookies())
+	}
+}
+
+func TestNewRecoveryCodesAreHandedOutWhateverElseFails(t *testing.T) {
+	f := newTwoFactorFixture(t)
+	user := f.user("me@example.test", false)
+	if err := f.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	answer := func(once map[string]any) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		f.server.writeSecurityState(rec, httptest.NewRequest("POST", "/", nil), currentUser{User: user}, once)
+		return rec
+	}
+	if rec := answer(map[string]any{"recovery_codes": []string{"aaaa-bbbb"}}); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "aaaa-bbbb") {
+		t.Fatalf("codes lost: %d %s", rec.Code, rec.Body)
+	}
+	if rec := answer(nil); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("without codes a failure answered %d", rec.Code)
 	}
 }

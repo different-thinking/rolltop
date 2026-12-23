@@ -535,7 +535,15 @@ func createOIDCUser(ctx context.Context, st *store.Store, email, name string, ad
 	if err != nil {
 		return store.User{}, err
 	}
-	user, err := st.CreateUser(ctx, email, name, hash, admin)
+	var user store.User
+	if admin {
+		// One step with the question whether there is a user yet, as on the
+		// setup page. Whoever comes second gets a user like everybody after.
+		user, err = st.CreateInitialAdminIfNone(ctx, email, name, hash)
+	}
+	if !admin || errors.Is(err, store.ErrSetupAlreadyComplete) {
+		user, err = st.CreateUser(ctx, email, name, hash, false)
+	}
 	if err != nil {
 		return store.User{}, fmt.Errorf("%w: %w", errOIDCUserNotCreated, err)
 	}
