@@ -169,10 +169,10 @@ func TestValidPKCEVerifierS256(t *testing.T) {
 	sum := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
 
-	if !validPKCEVerifier(verifier, challenge, "S256") {
+	if !validPKCEVerifier(verifier, challenge) {
 		t.Fatal("S256 verifier was rejected")
 	}
-	if validPKCEVerifier("wrong", challenge, "S256") {
+	if validPKCEVerifier("wrong", challenge) {
 		t.Fatal("wrong verifier was accepted")
 	}
 }

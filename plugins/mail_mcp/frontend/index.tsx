@@ -8,6 +8,7 @@ import type { AccountSettingsRuntimePlugin } from "../../../frontend/src/plugins
 type MailMCPGrant = {
   id: number;
   client_id: string;
+  client_name?: string;
   scope: string;
   redirect_uri: string;
   created_at: number;
@@ -60,6 +61,7 @@ function messageFromError(err: unknown) {
 }
 
 function clientLabel(grant: MailMCPGrant) {
+  if (grant.client_name) return grant.client_name;
   const client = grant.client_id.trim();
   if (client.toLowerCase() === "chatgpt") return "ChatGPT";
   return client || "MCP client";

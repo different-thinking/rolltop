@@ -29,6 +29,8 @@ import (
 const (
 	pluginID = "mail_mcp"
 	apiPath  = "plugins/mail_mcp"
+
+	mailMCPScope = "mail.readonly"
 )
 
 type mailMCPPlugin struct {
@@ -41,14 +43,13 @@ type mailMCPPlugin struct {
 }
 
 type oauthCode struct {
-	UserID              int64
-	GrantID             int64
-	ClientID            string
-	RedirectURI         string
-	Scope               string
-	CodeChallenge       string
-	CodeChallengeMethod string
-	ExpiresAt           time.Time
+	UserID        int64
+	GrantID       int64
+	ClientID      string
+	RedirectURI   string
+	Scope         string
+	CodeChallenge string
+	ExpiresAt     time.Time
 }
 
 type oauthToken struct {
@@ -62,6 +63,7 @@ type oauthToken struct {
 type mailMCPGrant struct {
 	ID          int64  `json:"id"`
 	ClientID    string `json:"client_id"`
+	ClientName  string `json:"client_name"`
 	Scope       string `json:"scope"`
 	RedirectURI string `json:"redirect_uri"`
 	CreatedAt   int64  `json:"created_at"`
@@ -179,26 +181,26 @@ func (p *mailMCPPlugin) authorize(host plugins.APIHost, _ string, w http.Respons
 		host.WriteAPIError(w, http.StatusBadRequest, "OAuth request must include response_type=code, client_id, and redirect_uri.")
 		return
 	}
-	parsed, err := url.Parse(redirectURI)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		host.WriteAPIError(w, http.StatusBadRequest, "OAuth redirect_uri is invalid.")
+	client, ok := registeredClientFromID(host, clientID)
+	if !ok {
+		host.WriteAPIError(w, http.StatusBadRequest, "This client is not registered here. Remove the connection in the app and add it again.")
 		return
 	}
-	scope := strings.TrimSpace(r.URL.Query().Get("scope"))
-	if scope == "" {
-		scope = "mail.readonly"
+	parsed, ok := client.redirect(redirectURI)
+	if !ok {
+		host.WriteAPIError(w, http.StatusBadRequest, "OAuth redirect_uri is not one the client registered.")
+		return
 	}
+	// One scope is all a grant gives, whatever the client asked for, so it is
+	// also all the consent page may say.
+	const scope = mailMCPScope
 	codeChallenge := strings.TrimSpace(r.URL.Query().Get("code_challenge"))
-	codeChallengeMethod := strings.TrimSpace(r.URL.Query().Get("code_challenge_method"))
-	if codeChallengeMethod == "" && codeChallenge != "" {
-		codeChallengeMethod = "plain"
-	}
-	if codeChallenge != "" && codeChallengeMethod != "plain" && codeChallengeMethod != "S256" {
-		host.WriteAPIError(w, http.StatusBadRequest, "OAuth code_challenge_method is unsupported.")
+	if codeChallenge == "" || r.URL.Query().Get("code_challenge_method") != "S256" {
+		host.WriteAPIError(w, http.StatusBadRequest, "OAuth request must include a code_challenge with code_challenge_method=S256.")
 		return
 	}
 	if r.Method != http.MethodPost || strings.TrimSpace(r.FormValue("approve")) != "1" {
-		writeConsentPage(host, w, r, cu.UserID, clientID, redirectURI, scope)
+		writeConsentPage(host, w, r, cu.UserID, client.Name, redirectURI, scope)
 		return
 	}
 	if !validConsentToken(host, r, cu.UserID) {
@@ -223,14 +225,13 @@ func (p *mailMCPPlugin) authorize(host plugins.APIHost, _ string, w http.Respons
 	p.mu.Lock()
 	p.pruneLocked(time.Now())
 	p.codes[codeHash(code)] = oauthCode{
-		UserID:              cu.UserID,
-		GrantID:             grant.ID,
-		ClientID:            clientID,
-		RedirectURI:         redirectURI,
-		Scope:               scope,
-		CodeChallenge:       codeChallenge,
-		CodeChallengeMethod: codeChallengeMethod,
-		ExpiresAt:           time.Now().Add(10 * time.Minute),
+		UserID:        cu.UserID,
+		GrantID:       grant.ID,
+		ClientID:      clientID,
+		RedirectURI:   redirectURI,
+		Scope:         scope,
+		CodeChallenge: codeChallenge,
+		ExpiresAt:     time.Now().Add(10 * time.Minute),
 	}
 	p.mu.Unlock()
 
@@ -276,8 +277,8 @@ func (p *mailMCPPlugin) authorizationServerMetadata(host plugins.APIHost, _ stri
 		"response_types_supported":              []string{"code"},
 		"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
 		"token_endpoint_auth_methods_supported": []string{"none"},
-		"code_challenge_methods_supported":      []string{"plain", "S256"},
-		"scopes_supported":                      []string{"mail.readonly"},
+		"code_challenge_methods_supported":      []string{"S256"},
+		"scopes_supported":                      []string{mailMCPScope},
 	})
 }
 
@@ -287,19 +288,12 @@ func (p *mailMCPPlugin) registerClient(host plugins.APIHost, _ string, w http.Re
 		return
 	}
 	var in struct {
-		ClientName              string   `json:"client_name"`
-		RedirectURIs            []string `json:"redirect_uris"`
-		TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
-		GrantTypes              []string `json:"grant_types"`
-		ResponseTypes           []string `json:"response_types"`
-		Scope                   string   `json:"scope"`
+		ClientName   string   `json:"client_name"`
+		RedirectURIs []string `json:"redirect_uris"`
 	}
-	if r.Body != nil {
-		defer r.Body.Close()
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			host.WriteAPIError(w, http.StatusBadRequest, "client registration request is invalid.")
-			return
-		}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRegistrationBytes)).Decode(&in); err != nil {
+		host.WriteAPIError(w, http.StatusBadRequest, "client registration request is invalid.")
+		return
 	}
 	if len(in.RedirectURIs) == 0 {
 		host.WriteAPIError(w, http.StatusBadRequest, "client registration requires redirect_uris.")
@@ -308,31 +302,27 @@ func (p *mailMCPPlugin) registerClient(host plugins.APIHost, _ string, w http.Re
 	redirectURIs := make([]string, 0, len(in.RedirectURIs))
 	for _, raw := range in.RedirectURIs {
 		raw = strings.TrimSpace(raw)
-		parsed, err := url.Parse(raw)
-		if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		if _, ok := parseRedirectURI(raw); !ok {
 			host.WriteAPIError(w, http.StatusBadRequest, "client registration includes an invalid redirect_uri.")
 			return
 		}
 		redirectURIs = append(redirectURIs, raw)
 	}
-	clientID, err := auth.NewOpaqueToken()
+	client := registeredClient{Name: clientDisplayName(in.ClientName), RedirectURIs: redirectURIs}
+	clientID, err := client.id(host)
 	if err != nil {
-		host.ServerError(w, err)
+		host.WriteAPIError(w, http.StatusBadRequest, "client registration is too long.")
 		return
 	}
-	scope := strings.TrimSpace(in.Scope)
-	if scope == "" {
-		scope = "mail.readonly"
-	}
 	host.WriteJSON(w, map[string]any{
-		"client_id":                  "mail-mcp-" + clientID,
+		"client_id":                  clientID,
 		"client_id_issued_at":        time.Now().Unix(),
-		"client_name":                firstNonEmpty(strings.TrimSpace(in.ClientName), "ChatGPT"),
+		"client_name":                client.Name,
 		"redirect_uris":              redirectURIs,
 		"token_endpoint_auth_method": "none",
 		"grant_types":                []string{"authorization_code", "refresh_token"},
 		"response_types":             []string{"code"},
-		"scope":                      scope,
+		"scope":                      mailMCPScope,
 	})
 }
 
@@ -346,7 +336,7 @@ func (p *mailMCPPlugin) protectedResourceMetadata(host plugins.APIHost, _ string
 		"resource":                 base + "/api/" + apiPath + "/mcp",
 		"authorization_servers":    []string{base + "/api/" + apiPath},
 		"bearer_methods_supported": []string{"header"},
-		"scopes_supported":         []string{"mail.readonly"},
+		"scopes_supported":         []string{mailMCPScope},
 	})
 }
 
@@ -368,7 +358,7 @@ func (p *mailMCPPlugin) exchangeCode(host plugins.APIHost, w http.ResponseWriter
 		host.WriteAPIError(w, http.StatusUnauthorized, "invalid_grant")
 		return
 	}
-	if stored.CodeChallenge != "" && !validPKCEVerifier(r.Form.Get("code_verifier"), stored.CodeChallenge, stored.CodeChallengeMethod) {
+	if !validPKCEVerifier(r.Form.Get("code_verifier"), stored.CodeChallenge) {
 		host.WriteAPIError(w, http.StatusUnauthorized, "invalid_grant")
 		return
 	}
@@ -443,22 +433,14 @@ func (p *mailMCPPlugin) writeTokenResponseLocked(host plugins.APIHost, w http.Re
 	})
 }
 
-func validPKCEVerifier(verifier, challenge, method string) bool {
+func validPKCEVerifier(verifier, challenge string) bool {
 	verifier = strings.TrimSpace(verifier)
-	challenge = strings.TrimSpace(challenge)
 	if verifier == "" || challenge == "" {
 		return false
 	}
-	switch method {
-	case "", "plain":
-		return subtle.ConstantTimeCompare([]byte(verifier), []byte(challenge)) == 1
-	case "S256":
-		sum := sha256.Sum256([]byte(verifier))
-		expected := base64.RawURLEncoding.EncodeToString(sum[:])
-		return subtle.ConstantTimeCompare([]byte(expected), []byte(challenge)) == 1
-	default:
-		return false
-	}
+	sum := sha256.Sum256([]byte(verifier))
+	expected := base64.RawURLEncoding.EncodeToString(sum[:])
+	return subtle.ConstantTimeCompare([]byte(expected), []byte(challenge)) == 1
 }
 
 func (p *mailMCPPlugin) mcp(host plugins.APIHost, _ string, w http.ResponseWriter, r *http.Request) {
@@ -1044,7 +1026,7 @@ func writeRPC(w http.ResponseWriter, resp rpcResponse) {
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-func writeConsentPage(host plugins.APIHost, w http.ResponseWriter, r *http.Request, userID int64, clientID, redirectURI, scope string) {
+func writeConsentPage(host plugins.APIHost, w http.ResponseWriter, r *http.Request, userID int64, clientName, redirectURI, scope string) {
 	token, err := newConsentToken(host, r, userID)
 	if err != nil {
 		http.Error(w, "could not create consent token", http.StatusInternalServerError)
@@ -1054,7 +1036,7 @@ func writeConsentPage(host plugins.APIHost, w http.ResponseWriter, r *http.Reque
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Security-Policy", consentPageCSP(redirectURI))
 	action := html.EscapeString(r.URL.RequestURI())
-	client := html.EscapeString(firstNonEmpty(clientID, "Unknown client"))
+	client := html.EscapeString(clientDisplayName(clientName))
 	redirect := html.EscapeString(redirectURI)
 	scope = html.EscapeString(scope)
 	token = html.EscapeString(token)
@@ -1081,7 +1063,8 @@ func writeConsentPage(host plugins.APIHost, w http.ResponseWriter, r *http.Reque
 <body>
   <main>
     <h1>Allow Mail MCP access?</h1>
-    <p class="warning"><strong>%s</strong> will be permitted to read all mail mirrored in this Rolltop account through the Mail MCP server.</p>
+    <p class="warning">An app that calls itself <strong>%s</strong> will be permitted to read all mail mirrored in this Rolltop account through the Mail MCP server.</p>
+    <p>Rolltop cannot check that name. Continue only if you just started this connection yourself and the return address below belongs to that app.</p>
     <dl>
       <dt>Scope</dt><dd>%s</dd>
       <dt>Return URL</dt><dd>%s</dd>
@@ -1242,6 +1225,7 @@ func listMailMCPGrants(ctx context.Context, st *store.Store, userID int64) ([]ma
 		if err := rows.Scan(&grant.ID, &grant.ClientID, &grant.Scope, &grant.RedirectURI, &grant.CreatedAt, &grant.LastUsedAt); err != nil {
 			return nil, err
 		}
+		grant.ClientName = clientNameFromID(grant.ClientID)
 		out = append(out, grant)
 	}
 	return out, rows.Err()
