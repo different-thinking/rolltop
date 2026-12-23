@@ -173,3 +173,22 @@ func TestABlockedPictureIsTakenOutHoweverItIsWritten(t *testing.T) {
 		t.Error("a body too deep to read is shown with its pictures")
 	}
 }
+
+// A string in a custom property is measured from the base like any reference, so
+// no spelling of one may outlast the document.
+func TestNoDeclaredBaseIsLeftInTheDocument(t *testing.T) {
+	for _, href := range []string{
+		"https://img.example.test/", `https:\\img.example.test/`, "https:///img.example.test/", "http:img.example.test/",
+		"ht\ntps://img.example.test/", "&#1;https://img.example.test/", "https://img.example.test/a%zz/", "",
+	} {
+		body := `<base href="` + href + `"><p style="--p:'p.png';background:image-set(var(--p) 1x)">x</p>`
+		doc := emailDocumentWithInlineAttachments(body, "", true, nil, nil)
+		if doc = doc[strings.Index(doc, "<body>"):]; strings.Contains(doc, "<base") {
+			t.Errorf("base %q is left: %s", href, doc)
+		}
+	}
+	got := resolveRefsAgainstDeclaredBase(`<base href="https:\\img.example.test/a/"><img src="p.png">`)
+	if !strings.Contains(got, `src="https://img.example.test/a/p.png"`) {
+		t.Errorf("resolved against another base than the browser's: %s", got)
+	}
+}

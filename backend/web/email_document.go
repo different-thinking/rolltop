@@ -421,17 +421,26 @@ func neutralizeUnresolvableRefs(bodyHTML string) string {
 // already knows how to read: an absolute URL is remote, and remote is decided
 // by whether the reader allowed images. What is left relative afterwards had no
 // base to resolve against and is dropped as unresolvable.
+//
+// The element goes whatever it says. A string in a custom property is no address
+// until a function takes it, so only a base that is gone keeps it off the
+// sender's server.
 func resolveRefsAgainstDeclaredBase(bodyHTML string) string {
-	base, ok := declaredBase(bodyHTML)
-	if !ok {
+	if !strings.Contains(strings.ToLower(bodyHTML), "<base") {
 		return bodyHTML
 	}
-	bodyHTML = styleBlockRE.ReplaceAllStringFunc(bodyHTML, func(css string) string {
-		return resolveCSSRefs(css, base)
-	})
+	base := declaredBase(bodyHTML)
+	if base != nil {
+		bodyHTML = styleBlockRE.ReplaceAllStringFunc(bodyHTML, func(css string) string {
+			return resolveCSSRefs(css, base)
+		})
+	}
 	return htmltag.Replace(bodyHTML, func(tag string) string {
-		if htmltag.Name(tag) == "base" && strings.TrimSpace(htmltag.Attr(tag, "href")) != "" {
+		if htmltag.Name(tag) == "base" {
 			return removedTag
+		}
+		if base == nil {
+			return tag
 		}
 		return resolveTagRefs(tag, base)
 	})
@@ -441,24 +450,18 @@ func resolveRefsAgainstDeclaredBase(bodyHTML string) string {
 // carrying an href, and only when that href names an origin of its own. A base
 // inside a comment sets nothing, and a relative one cannot move a reference off
 // this origin, so neither is read here.
-func declaredBase(bodyHTML string) (*url.URL, bool) {
-	if !strings.Contains(strings.ToLower(bodyHTML), "<base") {
-		return nil, false
-	}
+func declaredBase(bodyHTML string) *url.URL {
 	href := ""
 	htmltag.Each(htmlCommentRE.ReplaceAllString(bodyHTML, ""), func(tag string) {
 		if href == "" && htmltag.Name(tag) == "base" {
 			href = strings.TrimSpace(html.UnescapeString(htmltag.Attr(tag, "href")))
 		}
 	})
-	if strings.HasPrefix(href, "//") {
-		href = "https:" + href
+	parsed, err := url.Parse(remoteimages.Address(href))
+	if err != nil || parsed.Host == "" {
+		return nil
 	}
-	parsed, err := url.Parse(href)
-	if err != nil || !parsed.IsAbs() || parsed.Host == "" {
-		return nil, false
-	}
-	return parsed, true
+	return parsed
 }
 
 func resolveTagRefs(tag string, base *url.URL) string {
