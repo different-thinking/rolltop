@@ -606,9 +606,11 @@ func withoutFilteredSrcsetCandidates(value string, filter refFilter) (string, bo
 }
 
 // containsRemoteRef says whether a body can name a remote address at all. A
-// browser takes a backslash in one for a slash.
+// browser takes a backslash in one for a slash and passes over white space that a
+// CSS escape ends with or a line break leaves inside.
 func containsRemoteRef(value string) bool {
-	value = escapedSlashRE.ReplaceAllString(html.UnescapeString(value), "/")
+	value = strings.Join(strings.Fields(html.UnescapeString(value)), "")
+	value = escapedSlashRE.ReplaceAllString(value, "/")
 	return strings.Contains(strings.ReplaceAll(value, `\`, "/"), "//")
 }
 
