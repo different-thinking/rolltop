@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"rolltop/backend/mailparse"
 	"rolltop/backend/store"
 )
 
@@ -400,7 +401,7 @@ func normalizeIdentityPrivateKey(key store.IdentityPGPPrivateKey) store.Identity
 }
 
 func normalizeContactPublicKey(key store.ContactPGPPublicKey) store.ContactPGPPublicKey {
-	key.Email = strings.TrimSpace(key.Email)
+	key.Email = trimLimit(key.Email, 2000)
 	key.NormalizedEmail = store.NormalizeContactEmail(key.Email)
 	key.Label = trimLimit(key.Label, 240)
 	key.Fingerprint = normalizePGPFingerprint(key.Fingerprint)
@@ -472,10 +473,11 @@ func boolInt(v bool) int {
 }
 
 func trimLimit(value string, limit int) string {
-	value = strings.TrimSpace(value)
+	// A key and the header it came in are the sender's bytes, and the database
+	// refuses text that is not UTF-8, as it is after a cut inside a character.
+	value = strings.TrimSpace(mailparse.SanitizeText(value))
 	if len(value) <= limit {
 		return value
 	}
-	// A cut inside a character is text the database refuses.
 	return strings.ToValidUTF8(value[:limit], "")
 }

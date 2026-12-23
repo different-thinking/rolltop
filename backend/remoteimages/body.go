@@ -22,13 +22,13 @@ const maxPasses = 5
 var errUnstableBody = errors.New("message body reads differently each time it is parsed")
 
 // Extract finds the remote pictures a body asks for, in its elements and its
-// CSS. A body no browser would lay out in full names none.
-func Extract(bodyHTML string) []Candidate {
+// CSS. An error means that the body is nested too deeply to be read.
+func Extract(bodyHTML string) ([]Candidate, error) {
 	seen := map[string]bool{}
 	var out []Candidate
 	doc, err := parse(bodyHTML)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	walker{visit: func(address, source string) (string, bool) {
 		if len(out) < MaxImagesPerMessage && !seen[address] {
@@ -37,7 +37,7 @@ func Extract(bodyHTML string) []Candidate {
 		}
 		return "", false
 	}}.document(doc)
-	return out
+	return out, nil
 }
 
 // ReplaceCached points every picture the cache answers for at its route.

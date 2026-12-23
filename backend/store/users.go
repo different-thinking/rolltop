@@ -241,10 +241,7 @@ func (s *Store) UpdateUserDisplayPreferences(ctx context.Context, userID int64, 
 // and passed through request memory into Bleve, avoiding an extra lookup on
 // search routes.
 func (s *Store) UpdateUserPreferences(ctx context.Context, userID int64, dateLocale, dateFormat, theme, searchPreset, searchRecencyBias, searchFuzzy, searchSenderHistory, searchContactBoost, searchAttachmentWeight string, searchSenderBoost, searchCompactSplitting bool) (User, error) {
-	dateLocale = strings.TrimSpace(dateLocale)
-	if len(dateLocale) > 64 {
-		dateLocale = dateLocale[:64]
-	}
+	dateLocale = trimLimit(dateLocale, 64)
 	dateFormat = normalizeUserDateFormat(dateFormat)
 	theme = normalizeUserTheme(theme)
 	searchPreset = normalizeUserSearchPreset(searchPreset)

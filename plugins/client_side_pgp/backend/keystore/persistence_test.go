@@ -103,6 +103,9 @@ func TestNormalizeContactPublicKeyDefaultsSourceKind(t *testing.T) {
 		Email:            "Alice@Example.test",
 		PublicKeyArmored: " key ",
 	})
+	if odd := normalizeContactPublicKey(store.ContactPGPPublicKey{Label: "M\xfcller\x00", UserIDs: "M\xfcller"}); odd.Label != "Müller" || odd.UserIDs != "Müller" {
+		t.Fatalf("text the database refuses = %+v", odd)
+	}
 	if key.NormalizedEmail != "alice@example.test" || key.SourceKind != "manual" || key.PublicKeyArmored != "key" {
 		t.Fatalf("normalized key = %+v", key)
 	}

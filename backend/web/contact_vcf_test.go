@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"rolltop/backend/store"
 )
@@ -84,5 +85,18 @@ func TestWriteVCardsKeepsALabelOnItsLine(t *testing.T) {
 	}}))
 	if strings.Count(out, "\nEND:VCARD") != 1 || strings.Contains(out, "one\rtwo") {
 		t.Fatalf("vcf = %q", out)
+	}
+}
+
+func TestWriteVCardsFoldsBetweenCharacters(t *testing.T) {
+	note := strings.Repeat("Größenänderung ", 20) + "x"
+	out := writeVCards([]store.Contact{{DisplayName: "Fold", Notes: note, Emails: []store.ContactEmail{{Email: "a@example.test"}}}})
+	for _, line := range strings.Split(string(out), "\r\n") {
+		if !utf8.ValidString(line) || len(line) > 75 {
+			t.Fatalf("line = %q", line)
+		}
+	}
+	if again, err := parseVCards(out); err != nil || len(again) != 1 || again[0].Notes != note {
+		t.Fatalf("read back = %+v, err = %v", again, err)
 	}
 }

@@ -65,3 +65,22 @@ func TestCreateEventIsNotSentTwice(t *testing.T) {
 		})
 	}
 }
+
+// Google answers a delete of an event that is gone with 410, the status of an
+// expired cursor. The reader wanted it gone.
+func TestDeleteOfAnEventAlreadyGoneSucceeds(t *testing.T) {
+	reason := "deleted"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeCalendarError(w, http.StatusGone, reason)
+	}))
+	defer server.Close()
+	client := NewClient()
+	client.BaseURL = server.URL
+	if err := client.DeleteEvent(context.Background(), "token", "primary", "e1", "etag", false); err != nil {
+		t.Fatalf("delete = %v", err)
+	}
+	reason = "fullSyncRequired"
+	if _, err := client.ListEvents(context.Background(), "token", EventsRequest{CalendarID: "primary", SyncToken: "old"}); !errors.Is(err, ErrSyncTokenExpired) {
+		t.Fatalf("list = %v, want ErrSyncTokenExpired", err)
+	}
+}

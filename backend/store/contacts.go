@@ -1199,6 +1199,7 @@ func normalizeContactForSave(userID int64, c Contact) Contact {
 	c.Birthday = trimLimit(c.Birthday, 32)
 	c.Notes = trimLimit(c.Notes, 12000)
 	c.Categories = trimLimit(c.Categories, 1000)
+	clipContactDetails(&c)
 	if c.DisplayName == "" {
 		c.DisplayName = contactName("", c.GivenName, c.FamilyName)
 	}
@@ -1219,7 +1220,6 @@ func normalizeContactForSave(userID int64, c Contact) Contact {
 	// two answers where the question has one. Google is allowed to hold the
 	// pair; Rolltop stores it once.
 	c.Emails = dedupeContactEmails(c.Emails)
-	clipContactDetails(&c)
 	keepSinglePrimary(c.Emails, func(item *ContactEmail) *bool { return &item.IsPrimary })
 	keepSinglePrimary(c.Phones, func(item *ContactPhone) *bool { return &item.IsPrimary })
 	keepSinglePrimary(c.Addresses, func(item *ContactAddress) *bool { return &item.IsPrimary })
@@ -1319,8 +1319,10 @@ func contactName(display, given, family string) string {
 	return strings.TrimSpace(strings.Join(strings.Fields(strings.TrimSpace(given)+" "+strings.TrimSpace(family)), " "))
 }
 
+// trimLimit is clipText without space around the result, whatever was cleaned
+// or cut off beside it.
 func trimLimit(value string, limit int) string {
-	return clipText(strings.TrimSpace(value), limit)
+	return strings.TrimSpace(clipText(strings.TrimSpace(mailparse.SanitizeText(value)), limit))
 }
 
 // clipText bounds a value in bytes and leaves it as text PostgreSQL stores. A

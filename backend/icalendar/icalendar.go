@@ -377,7 +377,7 @@ func readEvent(c *component, zones map[string]*vtimezone) (Event, bool) {
 	event := Event{
 		// UID is a TEXT value: read it unescaped, as the provider stores it
 		// in iCalUID and as BuildReply escapes it again on the way out.
-		UID:         clip(strings.TrimSpace(unescapeText(firstValue(c, "UID"))), 300),
+		UID:         clip(strings.TrimSpace(unescapeText(firstValue(c, "UID"))), maxShortBytes),
 		Summary:     textValue(c, "SUMMARY", maxShortBytes),
 		Description: textValue(c, "DESCRIPTION", maxTextBytes),
 		Location:    textValue(c, "LOCATION", maxShortBytes),

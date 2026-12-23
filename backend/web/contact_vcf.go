@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"rolltop/backend/store"
 )
@@ -319,9 +320,14 @@ func writeTypedVCardRaw(b *bytes.Buffer, name, label string, preferred bool, esc
 func writeVCardRaw(b *bytes.Buffer, name, escapedValue string) {
 	line := fmt.Sprintf("%s:%s", name, escapedValue)
 	for len(line) > 73 {
-		b.WriteString(line[:73])
+		// Not every reader joins the lines before it decodes them.
+		cut := 73
+		for cut > 1 && !utf8.RuneStart(line[cut]) {
+			cut--
+		}
+		b.WriteString(line[:cut])
 		b.WriteString("\r\n ")
-		line = line[73:]
+		line = line[cut:]
 	}
 	b.WriteString(line)
 	b.WriteString("\r\n")

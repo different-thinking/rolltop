@@ -179,6 +179,8 @@ type fakeFilterHost struct {
 	// for an account whose reader never named one.
 	archiveMailboxID int64
 	archiveErr       error
+	forwardErr       error
+	moveErr          error
 }
 
 func (h *fakeFilterHost) Store() any        { return h.store }
@@ -209,7 +211,7 @@ func (h *fakeFilterHost) MoveMessage(_ context.Context, _, messageID, destID int
 	h.moved = append(h.moved, messageID)
 	h.movedTo = append(h.movedTo, destID)
 	h.ops = append(h.ops, "move")
-	return nil
+	return h.moveErr
 }
 
 func (h *fakeFilterHost) ArchiveMailboxID(context.Context, int64, int64) (int64, error) {
@@ -219,7 +221,7 @@ func (h *fakeFilterHost) ArchiveMailboxID(context.Context, int64, int64) (int64,
 func (h *fakeFilterHost) ForwardMessage(_ context.Context, _, _ int64, to string, _ []plugins.MailHeader) error {
 	h.forwards = append(h.forwards, to)
 	h.ops = append(h.ops, "forward")
-	return nil
+	return h.forwardErr
 }
 
 // A rule created today has to reach the mail already in the mailbox. Scheduling
@@ -1194,5 +1196,31 @@ func TestASecondRuleOverOneArrivalDoesNotMarkTheSameMailReadTwice(t *testing.T) 
 	}
 	if actions := evaluationActions(t, db, user.ID, second.ID, msg.MessageID); !strings.Contains(actions, readAlready) {
 		t.Fatalf("second rule actions = %q, want it to see mail the first rule already read", actions)
+	}
+}
+
+// The audit row is what keeps a backfill from acting twice, so it is written
+// whatever the server said, and it names a prevented loop as one.
+func TestEveryOutcomeOfAnActionIsRecorded(t *testing.T) {
+	st := openFilterStore(t)
+	db := st.DB()
+	ctx := context.Background()
+	user, account, mailbox := mailFilterFixture(t, st, "outcomes@example.test")
+	rule := insertRule(t, db, user.ID, "from:studio@example.test", Actions{ForwardTo: "bookkeeping@example.test", MoveMailboxID: mailbox.ID})
+	for i, test := range []struct {
+		forward, move error
+		want          string
+	}{
+		{nil, errors.New("Ordner geh\xf6rt jemand anderem\x00"), statusFailed},
+		{plugins.ErrAlreadyForwarded, nil, statusLoop},
+	} {
+		host := &fakeFilterHost{store: st, matches: map[string]bool{"from:studio@example.test": true}, forwardErr: test.forward, moveErr: test.move}
+		msg := storedMessage(user.ID, account.ID, mailbox.ID, int64(501+i), time.Now().UTC())
+		if _, err := evaluateRule(ctx, host, db, rule, &msg, inboundPass(), 0); err != nil {
+			t.Fatal(err)
+		}
+		if status, _ := evaluationState(t, db, user.ID, rule.ID, msg.MessageID); status != test.want {
+			t.Errorf("status = %q, want %q", status, test.want)
+		}
 	}
 }

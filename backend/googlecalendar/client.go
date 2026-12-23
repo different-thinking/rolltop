@@ -434,8 +434,11 @@ func retryableStatus(status int, reason string, idempotent bool) bool {
 func statusError(status int, reason string) error {
 	switch status {
 	case http.StatusGone:
-		// fullSyncRequired. Calendar reports an expired cursor with 410, which
-		// it uses for nothing else here.
+		// 410 is an event that was deleted already, or else a cursor Google
+		// has discarded (fullSyncRequired).
+		if reason == "deleted" {
+			return fmt.Errorf("%w", ErrNotFound)
+		}
 		return fmt.Errorf("%w", ErrSyncTokenExpired)
 	case http.StatusUnauthorized:
 		return fmt.Errorf("%w", ErrUnauthorized)

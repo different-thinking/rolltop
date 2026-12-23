@@ -321,10 +321,11 @@ func truncateWebPushText(value string, max int) string {
 	if len(value) <= max {
 		return value
 	}
+	// A cut inside a character is dropped with the character.
 	if max <= 3 {
-		return value[:max]
+		return strings.ToValidUTF8(value[:max], "")
 	}
-	return strings.TrimSpace(value[:max-3]) + "..."
+	return strings.TrimSpace(strings.ToValidUTF8(value[:max-3], "")) + "..."
 }
 
 func formatWebPushCount(count int) string {

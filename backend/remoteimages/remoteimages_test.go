@@ -11,7 +11,10 @@ func TestExtractFindsImageSources(t *testing.T) {
 		<img src="cid:inline">
 	</div>`
 
-	got := Extract(html)
+	got, err := Extract(html)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var urls []string
 	for _, item := range got {
 		urls = append(urls, item.URL+" "+item.Source)
@@ -68,7 +71,8 @@ func TestReplaceCachedReachesEveryExtractedImage(t *testing.T) {
 		"<img src=\"https://img.exam\tple.test/p\n.png\">",
 	} {
 		cache := map[string]string{}
-		for _, candidate := range Extract(body) {
+		found, _ := Extract(body)
+		for _, candidate := range found {
 			cache[Hash(candidate.URL)] = CachedURL(Hash(candidate.URL))
 		}
 		if len(cache) == 0 {
@@ -78,7 +82,7 @@ func TestReplaceCachedReachesEveryExtractedImage(t *testing.T) {
 			t.Errorf("%s\n=> %s", body, got)
 		}
 	}
-	if got := Extract(`<a title='<img src="https://img.example.test/p.png">' href="https://example.test/">x</a><script src="https://example.test/x.js"></script>`); len(got) != 0 {
+	if got, _ := Extract(`<a title='<img src="https://img.example.test/p.png">' href="https://example.test/">x</a><script src="https://example.test/x.js"></script>`); len(got) != 0 {
 		t.Errorf("found pictures where there are none: %v", got)
 	}
 }
@@ -121,7 +125,7 @@ func TestReplaceReachesWhatABrowserLoads(t *testing.T) {
 		"changes when read":    `<svg></p><style><a id="</style><img src=` + p + `>">`,
 		"base":                 `<!--<base href="https://other.example.test/">--><base href="https://img.example.test/"><img src="p.png">`,
 	} {
-		if len(Extract(body)) == 0 && name != "written out as code" {
+		if found, _ := Extract(body); len(found) == 0 && name != "written out as code" {
 			t.Errorf("%s: nothing found", name)
 		}
 		got, err := Replace(body, func(string) (string, bool) { return CachedURLPrefix + "x", true })

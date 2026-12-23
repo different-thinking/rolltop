@@ -196,4 +196,13 @@ func TestBlockedPicturesAreAlwaysOffered(t *testing.T) {
 			t.Errorf("hasRemoteImages(%s) = %v", body, got)
 		}
 	}
+	// A long thread nests deeper than anything reads, and its newest message is
+	// still shown on its own.
+	quoted := strings.Repeat("<blockquote>", 600)
+	if !hasRemoteImages(`<img src="https://img.example.test/p.png">` + quoted) {
+		t.Error("the picture of a long thread is not offered")
+	}
+	if hasRemoteImages(`<img src="cid:logo">` + quoted) {
+		t.Error("a long thread without an address offers pictures")
+	}
 }

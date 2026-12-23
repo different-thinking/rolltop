@@ -59,8 +59,8 @@ func (s *Server) remoteImageURLs(ctx context.Context, userID int64, bodyHTML str
 	if s == nil || s.store == nil || s.blobs == nil || strings.TrimSpace(bodyHTML) == "" {
 		return nil
 	}
-	candidates := remoteimages.Extract(bodyHTML)
-	if len(candidates) == 0 {
+	candidates, err := remoteimages.Extract(bodyHTML)
+	if err != nil || len(candidates) == 0 {
 		return nil
 	}
 	blockers := compileRemoteImageBlockPatterns(blockRules)

@@ -99,14 +99,16 @@ func TestMessageCalendarReadsAnOutlookInvitation(t *testing.T) {
 	env := newGoogleTestEnv(t)
 	blobs := blob.New(t.TempDir())
 	env.server.blobs = blobs
-	raw := strings.Replace(outlookInvitation, "%BASE64%", base64Lines(outlookCalendar), 1)
+	// Some systems write long ids, and the calendar holds them whole.
+	uid := strings.Repeat("outlook-uid-1", 40)
+	raw := strings.Replace(outlookInvitation, "%BASE64%", base64Lines(strings.Replace(outlookCalendar, "outlook-uid-1", uid, 1)), 1)
 	message := storeRawTestMessage(t, env, blobs, env.owner, 41, raw)
 
 	connection := env.connect(t, env.owner)
 	calendar := storedCalendar(t, env, env.owner, connection.ID, store.CalendarAccessRoleOwner)
 	start := time.Date(2026, 11, 24, 13, 0, 0, 0, time.UTC)
 	if _, err := env.db.UpsertCalendarEvent(context.Background(), env.owner.ID, store.CalendarEvent{
-		CalendarID: calendar.ID, ExternalID: "from-invite", ETag: "etag", ICalUID: "outlook-uid-1",
+		CalendarID: calendar.ID, ExternalID: "from-invite", ETag: "etag", ICalUID: uid,
 		Summary: "Abstimmung Projekt", StartAt: start, EndAt: start.Add(time.Hour),
 		MyResponse: store.CalendarResponseNeedsAction,
 	}); err != nil {

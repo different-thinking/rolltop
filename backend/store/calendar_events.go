@@ -183,6 +183,10 @@ const (
 	maxEventNotesBytes = 32768
 )
 
+// maxEventLinkBytes bounds a link of an event. Google's holds the event's id in
+// base64, and a link cut off anywhere leads nowhere.
+const maxEventLinkBytes = 4096
+
 // UpsertCalendarEvent stores one occurrence, replacing the mirror if it exists.
 // Google is the leading system for events, so the incoming copy is the whole
 // truth: folding the old row back in would make a field cleared at Google
@@ -234,10 +238,10 @@ func (s *Store) UpsertCalendarEvent(ctx context.Context, userID int64, event Cal
 		boolInt(event.AllDay), trimLimit(event.TimeZone, 100), providerID(event.RecurringEventID),
 		trimLimit(cleanEmail(event.OrganizerEmail), 320), trimLimit(event.OrganizerName, 300),
 		encodeAttendees(event.Attendees), trimLimit(strings.TrimSpace(event.MyResponse), 40),
-		trimLimit(event.HTMLLink, 1000), timeUnix(event.RemoteUpdatedAt),
+		trimLimit(event.HTMLLink, maxEventLinkBytes), timeUnix(event.RemoteUpdatedAt),
 		trimLimit(strings.TrimSpace(event.LinkKey), 100), boolInt(event.LinkPrimary),
 		boolInt(event.OnlineMeeting), trimLimit(strings.TrimSpace(event.OnlineMeetingProvider), 60),
-		trimLimit(strings.TrimSpace(event.OnlineMeetingURL), 2000),
+		trimLimit(event.OnlineMeetingURL, maxEventLinkBytes),
 		boolInt(event.Linked() && event.LinkMasked), storedTravel(event),
 		trimLimit(strings.TrimSpace(event.Reminders), 200), ts, ts)
 	if err != nil {

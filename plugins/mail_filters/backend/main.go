@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"rolltop/backend/mailparse"
 	"rolltop/backend/plugins"
 	"rolltop/backend/store"
 )
@@ -687,9 +688,6 @@ func evaluateRule(ctx context.Context, host plugins.StoredMessageHost, db *sql.D
 		return false, recordEvaluation(ctx, db, evalID, rule, *msg, phase, statusNotMatched, false, time.Time{}, result.Terms, result.Fields, "{}", "")
 	}
 	actionJSON, moved, status, errText := applyActions(ctx, host, db, rule, msg, p)
-	if errText != "" {
-		status = statusFailed
-	}
 	if status == "" {
 		status = statusMatched
 	}
@@ -900,6 +898,10 @@ func matchedUnless(errText string) string {
 func recordEvaluation(ctx context.Context, db *sql.DB, evalID int64, rule Rule, msg plugins.StoredMessageContext, phase, status string, matched bool, dueAt time.Time, terms, fields []string, actionJSON, errText string) error {
 	termsJSON := mustJSON(terms)
 	fieldsJSON := mustJSON(fields)
+	// The error quotes the mail server, in whatever encoding it answered. A row
+	// the database refused would leave the message undecided, and the next
+	// backfill would forward it again.
+	errText = mailparse.SanitizeText(errText)
 	now := time.Now().UTC().Unix()
 	if evalID > 0 {
 		_, err := db.ExecContext(ctx, `UPDATE plugin_mail_filter_evaluations SET phase = ?, status = ?, matched = ?, due_at = ?, evaluated_at = ?, terms_json = ?, fields_json = ?, actions_json = ?, error = ? WHERE user_id = ? AND id = ?`,

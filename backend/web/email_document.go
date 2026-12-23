@@ -672,20 +672,6 @@ func isUnresolvableRef(value string) bool {
 	return true
 }
 
-// attrValueFromMatch reads the first non-empty alternative of a quoted or
-// unquoted capture group starting at start.
-func attrValueFromMatch(match []string, start int) string {
-	if len(match) <= start {
-		return ""
-	}
-	for _, candidate := range match[start:] {
-		if strings.TrimSpace(candidate) != "" {
-			return strings.TrimSpace(candidate)
-		}
-	}
-	return ""
-}
-
 func escapeBlockedRef(value string) string {
 	return html.EscapeString(html.UnescapeString(value))
 }

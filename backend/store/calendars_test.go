@@ -705,14 +705,17 @@ func TestLongProviderIDsAreFoundAgain(t *testing.T) {
 	userID := mustUser(t, db, ctx, "ids@example.test")
 	calendar := mustCalendar(t, db, ctx, userID, 1, strings.Repeat("c", 700))
 	id := strings.Repeat("e", 900)
-	mustEvent(t, db, ctx, userID, CalendarEvent{
-		CalendarID: calendar.ID, ExternalID: id, ICalUID: id, Status: "confirmed",
+	link := "https://calendar.example.test/event?eid=" + strings.Repeat("e", 1300)
+	if event := mustEvent(t, db, ctx, userID, CalendarEvent{
+		CalendarID: calendar.ID, ExternalID: id, ICalUID: id, Status: "confirmed", HTMLLink: link,
 		StartAt: time.Unix(1000, 0), EndAt: time.Unix(2000, 0),
-	})
+	}); event.HTMLLink != link {
+		t.Fatalf("link was cut to %d bytes", len(event.HTMLLink))
+	}
 	if _, err := db.CalendarEventByExternalID(ctx, userID, calendar.ID, id); err != nil {
 		t.Fatalf("event by its id: %v", err)
 	}
-	if events, err := db.ListCalendarEventsByICalUID(ctx, userID, []string{id}); err != nil || len(events) != 1 {
+	if events, err := db.ListCalendarEventsByICalUID(ctx, userID, []string{id}, nil); err != nil || len(events) != 1 {
 		t.Fatalf("events by uid = %d, err = %v", len(events), err)
 	}
 	if removed, err := db.DeleteCalendarEventByExternalID(ctx, userID, calendar.ID, id); err != nil || !removed {
@@ -736,6 +739,37 @@ func TestCreateContactStoresAnyText(t *testing.T) {
 		}
 		if !utf8.ValidString(contact.DisplayName) || len(contact.Phones) != 1 {
 			t.Fatalf("case %d: contact = %+v", i, contact)
+		}
+	}
+}
+
+// The name of a contact without one is its address, cleaned like the rest.
+func TestCreateContactIsNamedByWhatIsStored(t *testing.T) {
+	db, ctx := openCalendarStore(t)
+	userID := mustUser(t, db, ctx, "named@example.test")
+	for _, c := range []Contact{
+		{Emails: []ContactEmail{{Email: "m\xfcller@example.test"}}},
+		{DisplayName: "\x00 ", Emails: []ContactEmail{{Email: "müller@example.test"}}},
+	} {
+		if contact, err := db.CreateContact(ctx, userID, c); err != nil || contact.DisplayName != "müller@example.test" {
+			t.Errorf("name = %q, err = %v", contact.DisplayName, err)
+		}
+	}
+	id := "people/" + strings.Repeat("c", 400)
+	if _, err := db.CreateContact(ctx, userID, Contact{
+		DisplayName: "Long id", Source: ContactSourceGoogle, GoogleConnectionID: 1, ExternalID: id,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.GetContactByGoogleResourceForUser(ctx, userID, 1, id); err != nil {
+		t.Errorf("contact by its id: %v", err)
+	}
+}
+
+func TestTrimLimitLeavesNoSpaceAround(t *testing.T) {
+	for value, want := range map[string]string{"\x00 a": "a", "abc def": "abc", " \x00 ": "", "aüüüü": "aü"} {
+		if got := trimLimit(value, 4); got != want {
+			t.Errorf("trimLimit(%q) = %q, want %q", value, got, want)
 		}
 	}
 }
