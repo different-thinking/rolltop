@@ -24,7 +24,7 @@
     "@embedpdf/react-pdf-viewer": "^2.15.1",
     "@fontsource/fraunces": "^5.3.2",
     "@phosphor-icons/react": "^2.1.10",
-    "@vitejs/plugin-react": "^4.3.4",
+    "@vitejs/plugin-react": "^6.3.1",
     "dompurify": "^3.4.7",
     "openpgp": "^6.3.3",
     "qrcode-generator": "^2.0.4",
