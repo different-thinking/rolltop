@@ -280,3 +280,40 @@ func TestParseOffsetRejectsOutOfRangeParts(t *testing.T) {
 		}
 	}
 }
+
+// The size of a mailed object is the sender's to choose, so reading one must
+// not cost more than its size: a zone name tried part by part and an END
+// searched for in everything still open both grew with its square.
+func TestParseCostStaysWithTheSizeOfTheObject(t *testing.T) {
+	cases := map[string]string{
+		"zone name with many parts": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:1\nDTSTART;TZID=" + strings.Repeat("a/", 400_000) + ":20260101T100000\nEND:VEVENT\nEND:VCALENDAR\n",
+		"END that closes nothing":   "BEGIN:VCALENDAR\n" + strings.Repeat("BEGIN:A\n", 60_000) + strings.Repeat("END:B\n", 60_000) + "END:VCALENDAR\n",
+	}
+	for name, data := range cases {
+		started := time.Now()
+		if _, err := Parse([]byte(data)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if took := time.Since(started); took > 5*time.Second {
+			t.Errorf("%s: %d bytes took %v", name, len(data), took)
+		}
+	}
+}
+
+func TestParseReadsPrefixedZonesAndSkipsUnclosedComponents(t *testing.T) {
+	data := "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:1\n" +
+		"DTSTART;TZID=/example.test/2005/x/America/Argentina/Buenos_Aires:20260101T100000\n" +
+		"BEGIN:VALARM\nEND:VEVENT\nEND:NOTHING\n" +
+		"BEGIN:VEVENT\nUID:2\nDTSTART:20260102T100000Z\nEND:VEVENT\n" +
+		"BEGIN:VEVENT\nUID:3\nDTSTART:-0010102T100000Z\nEND:VEVENT\nEND:VCALENDAR\n"
+	cal, err := Parse([]byte(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cal.Events) != 2 || cal.Events[0].UID != "1" || cal.Events[1].UID != "2" {
+		t.Fatalf("events = %+v", cal.Events)
+	}
+	if got := cal.Events[0].TimeZone; got != "America/Argentina/Buenos_Aires" {
+		t.Errorf("zone = %q", got)
+	}
+}

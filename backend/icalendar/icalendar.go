@@ -25,6 +25,11 @@ const (
 	maxAttendees  = 200
 	maxTextBytes  = 16 * 1024
 	maxShortBytes = 1024
+	// maxZoneNameBytes and maxZoneNameParts bound the names a TZID is looked up
+	// under. Every try is a search through the zone files, and the longest IANA
+	// name has three parts ("America/Argentina/Buenos_Aires").
+	maxZoneNameBytes = 255
+	maxZoneNameParts = 3
 )
 
 // ErrNoCalendar is returned for data that holds no VCALENDAR at all.
@@ -166,6 +171,9 @@ func Parse(data []byte) (Calendar, error) {
 func parseComponents(data []byte) *component {
 	root := &component{}
 	stack := []*component{root}
+	// open counts the components on the stack by name, so an END that closes
+	// nothing is recognised without searching the whole stack for it.
+	open := map[string]int{}
 	for _, line := range unfold(data) {
 		prop, ok := parseLine(line)
 		if !ok {
@@ -177,13 +185,17 @@ func parseComponents(data []byte) *component {
 			parent := stack[len(stack)-1]
 			parent.children = append(parent.children, child)
 			stack = append(stack, child)
+			open[child.name]++
 		case "END":
 			name := strings.ToUpper(strings.TrimSpace(prop.value))
-			for i := len(stack) - 1; i > 0; i-- {
-				if stack[i].name == name {
-					stack = stack[:i]
-					break
-				}
+			if open[name] == 0 {
+				continue
+			}
+			for closed := false; !closed; {
+				last := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				open[last.name]--
+				closed = last.name == name
 			}
 		default:
 			current := stack[len(stack)-1]
@@ -438,6 +450,10 @@ func parseWallClock(value string) (wallClock, bool, bool, bool) {
 	utc := strings.HasSuffix(value, "Z") || strings.HasSuffix(value, "z")
 	value = strings.TrimRight(value, "Zz")
 	num := func(s string) (int, bool) {
+		// Atoi also takes a sign, and "-001" is not a year.
+		if strings.ContainsAny(s, "+-") {
+			return 0, false
+		}
 		n, err := strconv.Atoi(s)
 		return n, err == nil
 	}
@@ -508,7 +524,7 @@ func readDateTime(prop property, zones map[string]*vtimezone) (resolvedTime, boo
 // and the Windows names Outlook and Exchange write ("W. Europe Standard Time").
 func loadZone(tzid string) (*time.Location, string) {
 	tzid = strings.Trim(strings.TrimSpace(tzid), `"`)
-	if tzid == "" {
+	if tzid == "" || len(tzid) > maxZoneNameBytes {
 		return nil, ""
 	}
 	try := func(name string) (*time.Location, string) {
@@ -530,7 +546,7 @@ func loadZone(tzid string) (*time.Location, string) {
 		}
 	}
 	parts := strings.Split(strings.Trim(tzid, "/"), "/")
-	for i := 1; i < len(parts); i++ {
+	for i := max(1, len(parts)-maxZoneNameParts); i < len(parts); i++ {
 		if loc, name := try(strings.Join(parts[i:], "/")); loc != nil {
 			return loc, name
 		}

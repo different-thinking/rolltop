@@ -6,9 +6,13 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+
+	"rolltop/backend/remoteimages"
 )
 
-var remoteImageRE = regexp.MustCompile(`(?is)<img\b[^>]*\bsrc\s*=\s*['"]?\s*https?://`)
+// fontFaceRE matches a web font's rule: it names remote files that are no
+// pictures.
+var fontFaceRE = regexp.MustCompile(`(?is)@font-face\s*\{[^}]*\}`)
 
 type normalizedLine struct {
 	value    string
@@ -39,8 +43,12 @@ func clippedEmailBody(bodyHTML, bodyText string, previousBodies []string) (strin
 	return bodyHTML, bodyText, false
 }
 
+// hasRemoteImages says whether a body asks for remote pictures, which is what
+// the reader is offered to load. It asks the code that finds them for loading,
+// so a picture cannot be held back without anybody being told.
 func hasRemoteImages(bodyHTML string) bool {
-	return remoteImageRE.MatchString(bodyHTML)
+	bodyHTML = htmlCommentRE.ReplaceAllString(resolveRefsAgainstDeclaredBase(bodyHTML), "")
+	return len(remoteimages.Extract(fontFaceRE.ReplaceAllString(bodyHTML, ""))) > 0
 }
 
 func preferTextOverClippedHTML(displayHTML, displayText string) bool {
