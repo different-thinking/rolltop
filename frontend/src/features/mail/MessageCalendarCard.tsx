@@ -116,12 +116,17 @@ function calendarDay(at: string, allDay: boolean): Date {
   return new Date(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
 }
 
+/** eventMethod is what an event asks for: its own object's method, since a file
+ * may hold several objects, or the calendar's. */
+function eventMethod(calendar: MessageCalendar, event: MessageCalendarEvent): string {
+  return event.method || calendar.method || "";
+}
+
 /** offersAdding says whether an event could be entered in a calendar: it takes
  * place, it is no answer to an invitation, and no calendar holds it yet. */
 export function offersAdding(calendar: MessageCalendar, event: MessageCalendarEvent): boolean {
-  return (
-    calendar.method !== "CANCEL" && calendar.method !== "REPLY" && event.status !== "CANCELLED" && event.in_calendars.length === 0
-  );
+  const method = eventMethod(calendar, event);
+  return method !== "CANCEL" && method !== "REPLY" && event.status !== "CANCELLED" && event.in_calendars.length === 0;
 }
 
 type Added = { calendarName: string; start: string };
@@ -244,8 +249,6 @@ export function CalendarCard({
   if (calendar.events.length === 0) return null;
 
   const cancellation = calendar.method === "CANCEL";
-  const invitation = calendar.method === "REQUEST";
-  const reply = calendar.method === "REPLY";
 
   // An event a connected calendar holds with the reader as a guest is answered
   // there: the provider tells the organizer and the calendar shows the answer.
@@ -316,7 +319,10 @@ export function CalendarCard({
   return (
     <div className={`message-calendar ${cancellation ? "cancelled" : ""}`}>
       {visible.map((event, index) => {
-        const cancelled = cancellation || event.status === "CANCELLED";
+        const method = eventMethod(calendar, event);
+        const cancelled = method === "CANCEL" || event.status === "CANCELLED";
+        const invitation = method === "REQUEST";
+        const reply = method === "REPLY";
         const zoneNote = writtenZoneNote(event);
         const done = added[index];
         const held = event.in_calendars[0];

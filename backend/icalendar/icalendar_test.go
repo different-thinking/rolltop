@@ -357,8 +357,8 @@ func TestParseFileReadsEveryObject(t *testing.T) {
 		}
 	}
 	cal, err := ParseFile([]byte(object("REQUEST", "a") + object("CANCEL", "b")))
-	if err != nil || cal.Events[0].Status != "" || cal.Events[1].Status != "CANCELLED" {
-		t.Fatalf("a cancelled event among others = %+v, %v", cal.Events, err)
+	if err != nil || cal.Events[0].Method != "REQUEST" || cal.Events[1].Method != "CANCEL" {
+		t.Fatalf("the events' own methods = %+v, %v", cal.Events, err)
 	}
 	if _, err := ParseFile([]byte("%PDF-1.7")); !errors.Is(err, ErrNoCalendar) {
 		t.Fatalf("not a calendar: %v", err)

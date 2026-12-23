@@ -12,8 +12,12 @@ vi.mock("../../api", async (original) => ({
   ...(await original<typeof import("../../api")>()),
   api: { readCalendarFile: mocks.readCalendarFile }
 }));
-vi.mock("../../lib/androidNative", () => ({ loadAndroidSharedFiles: mocks.loadAndroidSharedFiles }));
+vi.mock("../../lib/androidNative", async (original) => ({
+  ...(await original<typeof import("../../lib/androidNative")>()),
+  loadAndroidSharedFiles: mocks.loadAndroidSharedFiles
+}));
 
+import { SharedFileTooLargeError } from "../../lib/androidNative";
 import { CalendarFileView } from "./CalendarFileView";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -64,7 +68,7 @@ describe("an opened calendar file", () => {
     mocks.loadAndroidSharedFiles.mockResolvedValue([file]);
     mocks.readCalendarFile.mockResolvedValue(review);
     await open("?android_share=session");
-    expect(mocks.loadAndroidSharedFiles).toHaveBeenCalledWith("session");
+    expect(mocks.loadAndroidSharedFiles).toHaveBeenCalledWith("session", 1 << 20);
     expect(mocks.readCalendarFile).toHaveBeenCalledWith("token", file);
     expect(host.textContent).toContain("termin.ics");
     expect(host.textContent).toContain("Review 6");
@@ -98,6 +102,22 @@ describe("an opened calendar file", () => {
     expect(host.textContent).not.toContain("There is no calendar to add this to");
   });
 
+  it("reads each event under the method of its own object", async () => {
+    mocks.loadAndroidSharedFiles.mockResolvedValue([new File(["x"], "termine.ics")]);
+    const [first, second, third] = review.events;
+    mocks.readCalendarFile.mockResolvedValue({
+      can_add: true,
+      events: [{ ...first, method: "REQUEST" }, { ...second, method: "REPLY" }, { ...third, method: "CANCEL" }]
+    });
+    await open("?android_share=session");
+    expect(Array.from(host.querySelectorAll(".message-calendar-kind")).map((item) => item.textContent)).toEqual([
+      "Invitation",
+      "Answer",
+      "Cancelled"
+    ]);
+    expect(Array.from(host.querySelectorAll("button")).filter((item) => item.textContent === "Add to calendar")).toHaveLength(1);
+  });
+
   it("asks for the file when the app no longer has it", async () => {
     mocks.loadAndroidSharedFiles.mockRejectedValue(new Error("gone"));
     await open("?android_share=session");
@@ -118,6 +138,13 @@ describe("an opened calendar file", () => {
 
   it("does not send a file the server would refuse for its size", async () => {
     mocks.loadAndroidSharedFiles.mockResolvedValue([new File(["a".repeat((1 << 20) + 1)], "big.ics")]);
+    await open("?android_share=session");
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("too large");
+    expect(mocks.readCalendarFile).not.toHaveBeenCalled();
+  });
+
+  it("says so when the app holds a file that is too large", async () => {
+    mocks.loadAndroidSharedFiles.mockRejectedValue(new SharedFileTooLargeError("too large"));
     await open("?android_share=session");
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("too large");
     expect(mocks.readCalendarFile).not.toHaveBeenCalled();

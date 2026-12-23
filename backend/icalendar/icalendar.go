@@ -73,6 +73,9 @@ type Event struct {
 	// (RECURRENCE-ID) rather than describing the series.
 	Occurrence bool
 	Sequence   int
+	// Method is the method of the object the event came in. A file or a message
+	// may hold several objects, and what an event asks for is its own object's.
+	Method string
 	// recurrenceID is the RECURRENCE-ID, resolved the way DTSTART is, carried
 	// into a reply so the answer names the occurrence it was asked about.
 	recurrenceID *resolvedTime
@@ -136,8 +139,7 @@ func Parse(data []byte) (Calendar, error) {
 // ParseFile reads the events of every VCALENDAR in data as one calendar: an
 // exported file may hold one object per event, or be several files joined. The
 // objects share one limit on the events read. The method is the one all of
-// them name, and none when they differ; a cancellation among them is kept on
-// its events instead.
+// them name, and none when they differ; each event keeps its own.
 func ParseFile(data []byte) (Calendar, error) {
 	out := Calendar{}
 	objects, methods := 0, 0
@@ -146,15 +148,13 @@ func ParseFile(data []byte) (Calendar, error) {
 			continue
 		}
 		objects++
+		if out.More {
+			break
+		}
 		cal := readCalendar(child, maxEvents-len(out.Events))
 		out.More = out.More || cal.More
 		if len(cal.Events) == 0 {
 			continue
-		}
-		if cal.Method == "CANCEL" {
-			for i := range cal.Events {
-				cal.Events[i].Status = "CANCELLED"
-			}
 		}
 		if methods == 0 {
 			out.Method = cal.Method
@@ -196,6 +196,7 @@ func readCalendar(cal *component, limit int) Calendar {
 			out.More = true
 			break
 		}
+		event.Method = out.Method
 		out.Events = append(out.Events, event)
 	}
 	return out

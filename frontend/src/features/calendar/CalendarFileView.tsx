@@ -13,7 +13,7 @@ import { api } from "../../api";
 import type { AddToast, DatePrefs } from "../../appTypes";
 import type { MessageCalendar } from "../../types";
 import { Icon } from "../../components/Icon";
-import { loadAndroidSharedFiles } from "../../lib/androidNative";
+import { loadAndroidSharedFiles, SharedFileTooLargeError } from "../../lib/androidNative";
 import { messageFromError } from "../../lib/errors";
 import { organizerURL } from "../../lib/routes";
 import { CalendarCard, offersAdding } from "../mail/MessageCalendarCard";
@@ -22,6 +22,7 @@ import { CalendarCard, offersAdding } from "../mail/MessageCalendarCard";
  * asked here first because a refused upload may only show as a lost
  * connection. */
 const maxCalendarFileBytes = 1 << 20;
+const tooLarge = "This calendar file is too large to open.";
 
 export function CalendarFileView({
   csrf,
@@ -59,7 +60,7 @@ export function CalendarFileView({
     setProblem("");
     if (next.size > maxCalendarFileBytes) {
       setLoading(false);
-      setProblem("This calendar file is too large to open.");
+      setProblem(tooLarge);
       return;
     }
     setLoading(true);
@@ -77,18 +78,19 @@ export function CalendarFileView({
     if (!shareID) return;
     let cancelled = false;
     setLoading(true);
-    loadAndroidSharedFiles(shareID)
-      .then((files) => files[0] || null)
-      .catch(() => null)
-      .then((shared) => {
-        if (cancelled) return;
-        if (shared) {
-          void read(shared);
-          return;
-        }
-        setLoading(false);
-        setProblem("The file is no longer available. Open it again, or choose it here.");
-      });
+    const refuse = (reason: string) => {
+      if (cancelled) return;
+      setLoading(false);
+      setProblem(reason);
+    };
+    const gone = "The file is no longer available. Open it again, or choose it here.";
+    loadAndroidSharedFiles(shareID, maxCalendarFileBytes).then(
+      (files) => {
+        if (!files[0]) refuse(gone);
+        else if (!cancelled) void read(files[0]);
+      },
+      (err: unknown) => refuse(err instanceof SharedFileTooLargeError ? tooLarge : gone)
+    );
     return () => {
       cancelled = true;
     };

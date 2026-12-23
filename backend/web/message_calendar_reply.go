@@ -105,7 +105,7 @@ func (s *Server) apiMessageCalendarReply(w http.ResponseWriter, r *http.Request,
 	}
 	event := events[in.EventIndex]
 	own := s.ownAddresses(r.Context(), cu.User)
-	if !invitationAnswerable(calendar.Method, event, own) {
+	if !invitationAnswerable(calendarEventMethod(calendar, event), event, own) {
 		writeAPIError(w, http.StatusUnprocessableEntity, "This message does not ask for an answer.")
 		return
 	}

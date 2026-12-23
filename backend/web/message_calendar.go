@@ -86,6 +86,9 @@ type apiMessageCalendarMatch struct {
 }
 
 type apiMessageCalendarEvent struct {
+	// Method is the event's own iTIP method where its object names one; without
+	// it the calendar's applies.
+	Method      string `json:"method,omitempty"`
 	UID         string `json:"uid,omitempty"`
 	Summary     string `json:"summary"`
 	Description string `json:"description,omitempty"`
@@ -196,7 +199,7 @@ func (s *Server) writeCalendarCard(w http.ResponseWriter, r *http.Request, user 
 	}
 	for _, event := range events {
 		presented := presentMessageCalendarEvent(event, held, names)
-		presented.CanReply = byMail && invitationAnswerable(object.Method, event, own)
+		presented.CanReply = byMail && invitationAnswerable(calendarEventMethod(object, event), event, own)
 		out.Events = append(out.Events, presented)
 	}
 	writeJSON(w, out)
@@ -250,8 +253,17 @@ func calendarFromParts(parts []mailparse.CalendarPart) icalendar.Calendar {
 	return out
 }
 
+// calendarEventMethod is the method an event is read under.
+func calendarEventMethod(object icalendar.Calendar, event icalendar.Event) string {
+	if event.Method != "" {
+		return event.Method
+	}
+	return object.Method
+}
+
 func presentMessageCalendarEvent(event icalendar.Event, held []store.CalendarEvent, names map[int64]string) apiMessageCalendarEvent {
 	out := apiMessageCalendarEvent{
+		Method:      event.Method,
 		UID:         event.UID,
 		Summary:     event.Summary,
 		Description: event.Description,
