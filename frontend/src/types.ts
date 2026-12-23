@@ -410,6 +410,8 @@ export type MessageCalendar = {
   events: MessageCalendarEvent[];
   /** can_add says the reader has a calendar a new event could be entered in. */
   can_add: boolean;
+  /** more says an opened file holds further events that were not read. */
+  more?: boolean;
 };
 
 

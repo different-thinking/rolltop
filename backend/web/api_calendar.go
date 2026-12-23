@@ -319,6 +319,12 @@ func (s *Server) apiCalendarPath(w http.ResponseWriter, r *http.Request, rest st
 			return
 		}
 		s.apiCalendarEventByID(w, r, cu.User.ID, tail)
+	case "file":
+		if tail != "" {
+			http.NotFound(w, r)
+			return
+		}
+		s.apiCalendarFile(w, r, cu.User)
 	default:
 		http.NotFound(w, r)
 	}

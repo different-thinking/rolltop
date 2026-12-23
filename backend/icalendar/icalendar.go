@@ -79,6 +79,8 @@ type Calendar struct {
 	// cancellation, PUBLISH for a plain shared event -- upper case, or empty.
 	Method string
 	Events []Event
+	// More says the object holds events beyond the ones read (maxEvents).
+	More bool
 }
 
 type property struct {
@@ -149,10 +151,11 @@ func Parse(data []byte) (Calendar, error) {
 		if !ok {
 			continue
 		}
-		out.Events = append(out.Events, event)
 		if len(out.Events) >= maxEvents {
+			out.More = true
 			break
 		}
+		out.Events = append(out.Events, event)
 	}
 	return out, nil
 }

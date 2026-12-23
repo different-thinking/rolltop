@@ -125,6 +125,11 @@ const organizerRoutes = {
   trips: { url: "/trips", nested: false }
 } as const;
 
+/** calendarFilePath shows a calendar file the reader opened. It lies below the
+ * calendar so that it belongs to the calendar's area, but no date follows it.
+ * The Android app opens it by this path (NativeSharePolicy.CALENDAR_FILE_PATH). */
+export const calendarFilePath = "/calendar/file";
+
 /** OrganizerRoute names one of those destinations. */
 export type OrganizerRoute = keyof typeof organizerRoutes;
 

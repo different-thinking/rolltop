@@ -118,6 +118,8 @@ type apiMessageCalendar struct {
 	// CanAdd says whether the reader has a calendar a new event could go
 	// into; without one the card shows the event and offers nothing.
 	CanAdd bool `json:"can_add"`
+	// More says the calendar holds further events that were not read.
+	More bool `json:"more,omitempty"`
 }
 
 // apiMessageCalendar answers GET /api/messages/:id/calendar.
@@ -149,13 +151,23 @@ func (s *Server) apiMessageCalendar(w http.ResponseWriter, r *http.Request, id i
 		writeAPIError(w, http.StatusUnprocessableEntity, "The calendar attached to this message could not be read.")
 		return
 	}
-	out := apiMessageCalendar{Events: []apiMessageCalendarEvent{}}
-	events := calendarEventsFromParts(parts, &out.Method)
+	var method string
+	events := calendarEventsFromParts(parts, &method)
+	s.writeCalendarCard(w, r, cu.User, method, events, false, s.sender != nil)
+}
+
+// writeCalendarCard answers with a calendar object's events as the card draws
+// them: which of the reader's calendars already hold each, whether a new one
+// could be entered, and -- only where byMail says there is a message to answer
+// -- whether the invitation can be answered by mail.
+func (s *Server) writeCalendarCard(w http.ResponseWriter, r *http.Request, user store.User, method string, events []icalendar.Event, more, byMail bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	out := apiMessageCalendar{Method: method, More: more, Events: []apiMessageCalendarEvent{}}
 	if len(events) == 0 {
 		writeJSON(w, out)
 		return
 	}
-	calendars, err := s.store.ListCalendars(r.Context(), userID)
+	calendars, err := s.store.ListCalendars(r.Context(), user.ID)
 	if err != nil {
 		s.serverError(w, r, err)
 		return
@@ -172,18 +184,20 @@ func (s *Server) apiMessageCalendar(w http.ResponseWriter, r *http.Request, id i
 	for _, event := range events {
 		uids = append(uids, event.UID)
 	}
-	held, err := s.store.ListCalendarEventsByICalUID(r.Context(), userID, uids)
+	held, err := s.store.ListCalendarEventsByICalUID(r.Context(), user.ID, uids)
 	if err != nil {
 		s.serverError(w, r, err)
 		return
 	}
-	own := s.ownAddresses(r.Context(), cu.User)
+	var own map[string]bool
+	if byMail {
+		own = s.ownAddresses(r.Context(), user)
+	}
 	for _, event := range events {
 		presented := presentMessageCalendarEvent(event, held, names)
-		presented.CanReply = s.sender != nil && invitationAnswerable(out.Method, event, own)
+		presented.CanReply = byMail && invitationAnswerable(method, event, own)
 		out.Events = append(out.Events, presented)
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, out)
 }
 

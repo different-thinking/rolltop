@@ -32,6 +32,14 @@ class NativeSharePolicyTest {
     }
 
     @Test
+    fun anOpenedCalendarFileIsNotWhereTheAppComesBackTo() {
+        assertEquals("/calendar", NativeSharePolicy.locationToRemember("/calendar/file?android_share=session"))
+        assertEquals("/calendar", NativeSharePolicy.locationToRemember("/calendar/file"))
+        assertEquals("/calendar/2026-12-23", NativeSharePolicy.locationToRemember("/calendar/2026-12-23"))
+        assertEquals("/mail?q=/calendar/file", NativeSharePolicy.locationToRemember("/mail?q=/calendar/file"))
+    }
+
+    @Test
     fun sharedStreamRequestsRejectOtherOriginsAndMalformedPaths() {
         val origin = "https://mail.example.test"
         assertNull(

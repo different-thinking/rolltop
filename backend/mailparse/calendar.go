@@ -110,12 +110,19 @@ func collectCalendarParts(header textproto.MIMEHeader, body io.Reader, parts *[]
 	if len(data) > maxCalendarPartBytes {
 		return nil
 	}
-	// Unfold before decoding: RFC 5545 lets a fold fall inside a multi-octet
-	// character, and decoding first would read each half as a bad byte and
-	// repair it into mojibake that unfolding afterwards cannot undo.
-	text := DecodeTextBytes(unfoldCalendarBytes(data), params["charset"])
-	*parts = append(*parts, CalendarPart{Filename: filename, Data: []byte(text)})
+	*parts = append(*parts, CalendarPart{Filename: filename, Data: DecodeCalendar(data, params["charset"])})
 	return nil
+}
+
+// DecodeCalendar turns the bytes of a calendar object into UTF-8, whether they
+// came as a message part or as a file of the reader's own. A file names no
+// charset; bytes that are not UTF-8 are then repaired as mail text is.
+//
+// It unfolds before decoding: RFC 5545 lets a fold fall inside a multi-octet
+// character, and decoding first would read each half as a bad byte and repair
+// it into mojibake that unfolding afterwards cannot undo.
+func DecodeCalendar(data []byte, charset string) []byte {
+	return []byte(DecodeTextBytes(unfoldCalendarBytes(data), charset))
 }
 
 // unfoldCalendarBytes joins folded content lines (RFC 5545 3.1) on the raw

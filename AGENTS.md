@@ -1287,6 +1287,16 @@ site and in review.
   per message. And "already in your calendar" is the provider's `iCalUID`
   matched against `calendar_events.ical_uid`, never a guess from title and
   time.
+- **An opened calendar file gets the message card, and is not kept.** The
+  Android app offers itself for `.ics` files and hands them to `/calendar/file`
+  (`CalendarFileView`) over the shared-file bridge; `POST /api/calendar/file`
+  parses the body and answers with the payload a message's calendar has
+  (`writeCalendarCard`), storing nothing. It draws `CalendarCard`, so adding is
+  the dialog's Save without the guests there too. An answer by mail is never
+  offered for a file: without the message there is no account it arrived
+  through to answer from. An invitation a connected calendar holds is still
+  answered there. The app does not come back to that page on its next start
+  (`NativeSharePolicy.locationToRemember`), because the file is gone by then.
 - **An invitation is answered where the event lives.** When a connected
   calendar holds the event with the reader as a guest (`my_response` on the
   match), the card answers through `/api/calendar/events/:id/respond`, so the

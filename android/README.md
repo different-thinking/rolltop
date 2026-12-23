@@ -28,6 +28,10 @@ The stream bridge is exposed only to the configured Rolltop HTTPS origin. It use
 
 The ordinary compose attachment and inline-photo buttons use Android's system file chooser as well.
 
+## Calendar Files
+
+The app offers itself for `.ics` files (`ACTION_VIEW` on a content URI, by calendar media type or, where the sending app names none, by file name). The file travels over the same stream bridge as a shared attachment and opens Rolltop's `/calendar/file` page, which shows the events and leads into the ordinary event dialog; nothing is entered in a calendar until the reader saves there. The server reads the file and does not keep it. *Sharing* an `.ics` to Rolltop still attaches it to a new message. The installed web app (PWA) does not offer itself for these files, so opening them needs this app even beside one.
+
 ## Android Contacts
 
 Recipient fields always show a contact-picker button in the Android app. It opens the system email contact picker and returns only the address the user selected, without requiring broad contacts access.

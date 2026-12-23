@@ -507,7 +507,12 @@ class MainActivity : ComponentActivity() {
         return when (sourceIntent?.action) {
             Intent.ACTION_SENDTO, Intent.ACTION_VIEW -> {
                 val data = sourceIntent.data
-                if (data?.scheme == "mailto") composeUrlFromMailto(data) else null
+                when {
+                    data?.scheme == "mailto" -> composeUrlFromMailto(data)
+                    sourceIntent.action == Intent.ACTION_VIEW && NativeSharePolicy.acceptsScheme(data?.scheme) ->
+                        calendarFileUrl(sourceIntent)
+                    else -> null
+                }
             }
             Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE -> composeUrlFromShare(sourceIntent)
             else -> null
@@ -697,6 +702,15 @@ class MainActivity : ComponentActivity() {
         val text = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
         return composeUrl(subject = subject, body = text, nativeShareID = nativeShareStore.capture(intent).orEmpty())
     }
+
+    /** The manifest offers this app for calendar files only, so a file it is
+     * asked to open is one. A file that cannot be held still opens the page,
+     * which says so. */
+    private fun calendarFileUrl(intent: Intent): String =
+        Uri.parse(RolltopPrefs.buildUrl(this, NativeSharePolicy.CALENDAR_FILE_PATH)).buildUpon()
+            .appendQueryParameter("android_share", nativeShareStore.captureOpenedFile(intent) ?: "unavailable")
+            .build()
+            .toString()
 
     private fun composeUrl(
         to: String = "",

@@ -1,0 +1,153 @@
+/**
+ * File overview: A calendar file the reader opened -- an .ics tapped on the
+ * phone, which the Android app hands over the way it hands over a shared
+ * attachment -- drawn with the card a mailed invitation gets, so adding it is
+ * the event dialog's Save here too.
+ *
+ * The file is held by this page alone. A reload, or the app coming back after
+ * Android ended it, finds none, and the page then asks for one instead.
+ */
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api } from "../../api";
+import type { AddToast, DatePrefs } from "../../appTypes";
+import type { MessageCalendar } from "../../types";
+import { Icon } from "../../components/Icon";
+import { loadAndroidSharedFiles } from "../../lib/androidNative";
+import { messageFromError } from "../../lib/errors";
+import { organizerURL } from "../../lib/routes";
+import { CalendarCard } from "../mail/MessageCalendarCard";
+
+/** maxCalendarFileBytes is the server's limit (backend/web/calendar_file.go),
+ * asked here first because a refused upload may only show as a lost
+ * connection. */
+const maxCalendarFileBytes = 1 << 20;
+
+export function CalendarFileView({
+  csrf,
+  datePrefs,
+  search,
+  navigate,
+  addToast
+}: {
+  csrf: string;
+  datePrefs?: DatePrefs;
+  search: string;
+  navigate: (url: string) => void;
+  addToast: AddToast;
+}) {
+  // Read once: the parameter leaves the address bar as soon as the app has
+  // handed the file over, and the file must not leave with it.
+  const [shareID] = useState(() => new URLSearchParams(search).get("android_share") || "");
+  const [file, setFile] = useState<File | null>(null);
+  const [calendar, setCalendar] = useState<MessageCalendar | null>(null);
+  const [loading, setLoading] = useState(Boolean(shareID));
+  const [problem, setProblem] = useState("");
+  const chooser = useRef<HTMLInputElement>(null);
+  /** reading numbers the attempts, so an answer for a file the reader has
+   * already replaced is dropped. */
+  const reading = useRef(0);
+
+  const read = useCallback(
+    async (next: File) => {
+      const attempt = ++reading.current;
+      setFile(next);
+      setCalendar(null);
+      setProblem("");
+      if (next.size > maxCalendarFileBytes) {
+        setLoading(false);
+        setProblem("This calendar file is too large to open.");
+        return;
+      }
+      setLoading(true);
+      try {
+        const data = await api.readCalendarFile(csrf, next);
+        if (attempt === reading.current) setCalendar(data);
+      } catch (err) {
+        if (attempt === reading.current) setProblem(messageFromError(err));
+      } finally {
+        if (attempt === reading.current) setLoading(false);
+      }
+    },
+    [csrf]
+  );
+
+  useEffect(() => {
+    if (!shareID) return;
+    let cancelled = false;
+    setLoading(true);
+    loadAndroidSharedFiles(shareID)
+      .then((files) => files[0] || null)
+      .catch(() => null)
+      .then((shared) => {
+        if (cancelled) return;
+        if (shared) {
+          void read(shared);
+          return;
+        }
+        setLoading(false);
+        setProblem("The file is no longer available. Open it again, or choose it here.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [shareID, read]);
+
+  return (
+    <>
+      <div className="content-head">
+        <div>
+          <h1>Calendar file</h1>
+        </div>
+        <button className="secondary" type="button" onClick={() => navigate(organizerURL("calendar"))}>
+          <Icon name="calendar" />
+          Open calendar
+        </button>
+      </div>
+      <section className="panel calendar-file">
+        {file ? <p className="calendar-file-name">{file.name}</p> : null}
+        {loading ? <p className="muted">Reading the file…</p> : null}
+        {problem ? <div className="error" role="alert">{problem}</div> : null}
+        {!file && !loading && !problem ? <p className="muted">Choose an .ics file to see its events and add them to your calendar.</p> : null}
+        {calendar ? (
+          <>
+            <CalendarCard key={reading.current} calendar={calendar} csrf={csrf} datePrefs={datePrefs} navigate={navigate} addToast={addToast} />
+            {calendar.events.length === 0 ? <p className="muted">This file holds no events.</p> : null}
+            {calendar.more ? (
+              <p className="muted">Only the first {calendar.events.length} events are shown. The file holds more.</p>
+            ) : null}
+            {calendar.events.length > 0 && !calendar.can_add ? (
+              <p className="muted">There is no calendar to add this to. Connect one under Settings first.</p>
+            ) : null}
+          </>
+        ) : null}
+        {!loading ? (
+          <div className="calendar-file-actions">
+            {problem && file ? (
+              <button className="secondary" type="button" onClick={() => void read(file)}>
+                <Icon name="sync" />
+                Try again
+              </button>
+            ) : null}
+            <button className="secondary" type="button" onClick={() => chooser.current?.click()}>
+              <Icon name="folder" />
+              {file ? "Choose another file" : "Choose a file"}
+            </button>
+          </div>
+        ) : null}
+        <input
+          ref={chooser}
+          type="file"
+          accept=".ics,text/calendar"
+          hidden
+          onChange={(event) => {
+            const chosen = event.target.files?.[0];
+            // Cleared so that choosing the same file again is a change too.
+            event.target.value = "";
+            if (chosen) void read(chosen);
+          }}
+        />
+      </section>
+    </>
+  );
+}

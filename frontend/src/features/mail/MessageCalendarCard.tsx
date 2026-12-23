@@ -20,7 +20,8 @@ import type {
   MessageCalendar,
   MessageCalendarEvent,
   MessageCalendarMatch,
-  MessageCalendarPerson
+  MessageCalendarPerson,
+  MessageCalendarReplyResult
 } from "../../types";
 import { Icon } from "../../components/Icon";
 import { messageFromError } from "../../lib/errors";
@@ -29,7 +30,7 @@ import type { EventPrefill } from "../calendar/EventDialog";
 import { startOfDay } from "../calendar/weekModel";
 import { calendarDayURL } from "../calendar/mobileModel";
 
-/** shownEvents bounds the card: an invitation holds one event, a shared
+/** shownEvents bounds a message's card: an invitation holds one event, a shared
  * calendar of holidays may hold dozens, and the file is still attached. */
 const shownEvents = 5;
 
@@ -145,30 +146,11 @@ export function MessageCalendarCard({
 }) {
   const [calendar, setCalendar] = useState<MessageCalendar | null>(null);
   const [failed, setFailed] = useState("");
-  const [calendars, setCalendars] = useState<CalendarSummary[] | null>(null);
-  const [dialogFor, setDialogFor] = useState<number | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [problem, setProblem] = useState("");
-  const [added, setAdded] = useState<Record<number, Added>>({});
-  /** answers holds what the reader answered here, by event; an answer given
-   * through the calendar also updates the copy that calendar holds. */
-  const [answers, setAnswers] = useState<Record<number, string>>({});
-  const [answering, setAnswering] = useState<number | null>(null);
-  const locale = datePrefs?.date_locale?.trim() || undefined;
-  const dialogOpen = dialogFor !== null;
-
-  useEffect(() => {
-    if (!dialogOpen) return;
-    onDialogOpenChange?.(true);
-    return () => onDialogOpenChange?.(false);
-  }, [dialogOpen, onDialogOpenChange]);
 
   useEffect(() => {
     let cancelled = false;
     setCalendar(null);
     setFailed("");
-    setAdded({});
-    setAnswers({});
     api
       .messageCalendar(messageID)
       .then((data) => {
@@ -190,7 +172,68 @@ export function MessageCalendarCard({
       </div>
     );
   }
-  if (!calendar || calendar.events.length === 0) return null;
+  if (!calendar) return null;
+  return (
+    <CalendarCard
+      key={messageID}
+      calendar={calendar}
+      csrf={csrf}
+      datePrefs={datePrefs}
+      navigate={navigate}
+      addToast={addToast}
+      onDialogOpenChange={onDialogOpenChange}
+      limit={shownEvents}
+      answerByMail={(index, event, response) =>
+        api.messageCalendarReply(csrf, messageID, { event_index: index, uid: event.uid || "", response })
+      }
+    />
+  );
+}
+
+/** CalendarCard draws a calendar object's events, whether a message carried it
+ * or the reader opened the file (CalendarFileView). */
+export function CalendarCard({
+  calendar,
+  csrf,
+  datePrefs,
+  navigate,
+  addToast,
+  onDialogOpenChange,
+  limit,
+  answerByMail
+}: {
+  calendar: MessageCalendar;
+  csrf: string;
+  datePrefs?: DatePrefs;
+  navigate: (url: string) => void;
+  addToast: AddToast;
+  onDialogOpenChange?: (open: boolean) => void;
+  /** limit bounds how many events are drawn; without one, all of them are. */
+  limit?: number;
+  /** answerByMail answers an invitation no calendar holds, by mail to its
+   * organizer. Without a message there is nothing to answer, and the server
+   * offers it for none of the events (`can_reply`). */
+  answerByMail?: (index: number, event: MessageCalendarEvent, response: string) => Promise<MessageCalendarReplyResult>;
+}) {
+  const [calendars, setCalendars] = useState<CalendarSummary[] | null>(null);
+  const [dialogFor, setDialogFor] = useState<number | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState("");
+  const [added, setAdded] = useState<Record<number, Added>>({});
+  /** answers holds what the reader answered here, by event; an answer given
+   * through the calendar also updates the copy that calendar holds. */
+  const [answers, setAnswers] = useState<Record<number, string>>({});
+  const [answering, setAnswering] = useState<number | null>(null);
+  const locale = datePrefs?.date_locale?.trim() || undefined;
+  const dialogOpen = dialogFor !== null;
+
+  useEffect(() => {
+    if (!dialogOpen) return;
+    onDialogOpenChange?.(true);
+    return () => onDialogOpenChange?.(false);
+  }, [dialogOpen, onDialogOpenChange]);
+
+  if (calendar.events.length === 0) return null;
 
   const cancellation = calendar.method === "CANCEL";
   const invitation = calendar.method === "REQUEST";
@@ -208,11 +251,8 @@ export function MessageCalendarCard({
         await api.respondToCalendarEvent(csrf, held.event_id, response);
         addToast(`Answer sent. ${held.calendar_name || "Your calendar"} shows it too.`, "success");
       } else {
-        const data = await api.messageCalendarReply(csrf, messageID, {
-          event_index: index,
-          uid: event.uid || "",
-          response
-        });
+        if (!answerByMail) return;
+        const data = await answerByMail(index, event, response);
         addToast(`Answer sent to ${data.sent_to}.`, "success");
         if (data.warning) addToast(data.warning, "error");
       }
@@ -261,7 +301,7 @@ export function MessageCalendarCard({
     }
   };
 
-  const visible = calendar.events.slice(0, shownEvents);
+  const visible = calendar.events.slice(0, limit);
   const hidden = calendar.events.length - visible.length;
   const dialogEvent = dialogFor === null ? null : calendar.events[dialogFor];
 
@@ -381,7 +421,7 @@ export function MessageCalendarCard({
       {dialogEvent && calendars
         ? createPortal(
             <EventDialog
-              key={`message-${messageID}-${dialogFor}`}
+              key={`calendar-card-${dialogFor}`}
               event={null}
               day={startOfDay(eventBounds(dialogEvent).start)}
               prefill={prefillFor(dialogEvent)}
