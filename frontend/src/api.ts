@@ -211,7 +211,20 @@ function cacheSet(key: string, value: { etag: string; data: unknown }): void {
     getCache.delete(oldest);
   }
 }
-type MutationRequestOptions = { keepalive?: boolean };
+// requestID names one decision of the reader's, however often it has to be sent.
+// The server answers a repeat with what the first request got (answerOnce in
+// backend/web/repeated_request.go).
+type MutationRequestOptions = { keepalive?: boolean; requestID?: string };
+
+function requestIDHeader(options: MutationRequestOptions): Record<string, string> {
+  return options.requestID ? { "X-Rolltop-Request": options.requestID } : {};
+}
+
+// Not crypto.randomUUID: a browser offers that on HTTPS only, and Rolltop also
+// runs on plain-http home networks.
+function newRequestID(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
 // Every request passes through here so the app's idea of its connection is
 // the verdict of the request it last made (`lib/offline.ts`), not only the
@@ -285,7 +298,8 @@ export async function postJSON<T>(url: string, csrf: string, body: unknown = {},
       headers: {
         Accept: "application/json",
         "Content-Type": "application/json",
-        "X-CSRF-Token": csrf
+        "X-CSRF-Token": csrf,
+        ...requestIDHeader(options)
       },
       body: JSON.stringify(body),
       ...(options.keepalive ? { keepalive: true } : {})
@@ -301,7 +315,8 @@ export async function putJSON<T>(url: string, csrf: string, body: unknown = {}, 
       headers: {
         Accept: "application/json",
         "Content-Type": "application/json",
-        "X-CSRF-Token": csrf
+        "X-CSRF-Token": csrf,
+        ...requestIDHeader(options)
       },
       body: JSON.stringify(body),
       ...(options.keepalive ? { keepalive: true } : {})
@@ -316,7 +331,8 @@ export async function deleteJSON<T>(url: string, csrf: string, options: Mutation
       method: "DELETE",
       headers: {
         Accept: "application/json",
-        "X-CSRF-Token": csrf
+        "X-CSRF-Token": csrf,
+        ...requestIDHeader(options)
       },
       ...(options.keepalive ? { keepalive: true } : {})
     })
@@ -328,6 +344,11 @@ export async function deleteJSON<T>(url: string, csrf: string, options: Mutation
 // limit, and so background (keepalive) commits hand all requests to the
 // browser before the page can unload.
 export const bulkMessageIDLimit = 1000;
+
+// The backend moves up to this many messages while the request waits and answers
+// for them. A larger selection becomes a background run, which reports one result
+// for everything in it.
+export const inlineMoveMessageLimit = 5;
 
 function chunkMessageIDs(ids: number[]): number[][] {
   if (ids.length <= bulkMessageIDLimit) return [ids];
@@ -342,8 +363,9 @@ function chunkMessageIDs(ids: number[]): number[][] {
 // commit. Keepalive belongs to the first attempt alone: a later one is made with
 // the app on screen, where the browser's keepalive quota is only a second reason
 // to be refused.
-function deliverMutation<T>(options: MutationRequestOptions | undefined, send: (options: MutationRequestOptions) => Promise<T>): Promise<T> {
-  return deliverRequest((first) => send({ keepalive: Boolean(options?.keepalive) && first }));
+function deliverMutation<T>(options: MutationRequestOptions | undefined, send: (options: MutationRequestOptions, first: boolean) => Promise<T>): Promise<T> {
+  const requestID = newRequestID();
+  return deliverRequest((first) => send({ keepalive: Boolean(options?.keepalive) && first, requestID }, first));
 }
 
 type BulkMoveResult = { ok: boolean; queued: boolean; moved?: number; run_id?: number; run_ids: number[]; mailbox: string };
@@ -367,10 +389,36 @@ async function sendBulkMove(csrf: string, ids: number[], mailboxID: number, opti
   }), { ok: true, queued: false, moved: 0, run_ids: [], mailbox: "" });
 }
 
+// Joined up to what the server moves inline: past that the joined messages would
+// become one background run, and one of them failing would fail the run for all.
 const moveInBackground = createMoveBatcher(
   (csrf, ids, mailboxID) => sendBulkMove(csrf, ids, mailboxID, { keepalive: true }),
-  bulkMessageIDLimit
+  inlineMoveMessageLimit,
+  refusedByMoving
 );
+
+// refusedByMoving reports a refusal that can be about one of the messages: the
+// mail server's, or a selection the route would not take. Both carry Rolltop's
+// own error text, which a gateway answering 502 in its place does not.
+function refusedByMoving(err: unknown): boolean {
+  return err instanceof ApiError && (err.status === 502 || err.status === 400) && typeof err.payload.error === "string";
+}
+
+type ScopeSelection = { mailboxID: number; query: string; view?: MailView; before?: string };
+
+// deliverScopeMove sends a move of everything a filter matches. The server
+// resolves the filter when the request arrives, so one sent again - minutes or
+// hours after the reader decided - is held to the mail there was at that moment.
+function deliverScopeMove(url: string, csrf: string, scope: ScopeSelection): Promise<ScopeMoveResponse> {
+  const decidedAt = new Date().toISOString();
+  return deliverMutation(undefined, (sending, first) =>
+    postJSON<ScopeMoveResponse>(url, csrf, {
+      scope_mailbox_id: scope.mailboxID,
+      scope_query: scope.query,
+      scope_view: scope.view || "",
+      before: scope.before || (first ? "" : decidedAt)
+    }, sending));
+}
 
 /** DELETE JSON with a request body for endpoints keyed by payload rather than path. */
 export async function deleteJSONBody<T>(url: string, csrf: string, body: unknown = {}): Promise<T> {
@@ -813,8 +861,13 @@ export const api = {
   snoozes: (page: number) => getJSON<SnoozeListResponse>(`/api/snoozes?${new URLSearchParams({ page: String(page) })}`)
     .then(answeredFiledConversations),
   snoozeMessage: (csrf: string, id: number, until: Date, options?: MutationRequestOptions) =>
-    deliverMutation(options, (sending) =>
-      putJSON<{ ok: boolean; snoozed: boolean; snooze: MessageSnooze }>(`/api/messages/${id}/snooze`, csrf, { until: until.toISOString() }, sending)),
+    deliverMutation(options, async (sending, first): Promise<{ ok: boolean; snoozed: boolean; snooze?: MessageSnooze }> => {
+      // The app stayed closed past the time the mail was put off to. It is due
+      // back in the list whether or not the first request arrived, and the
+      // server would only refuse a time that has passed.
+      if (!first && until.getTime() <= Date.now()) return { ok: true, snoozed: false };
+      return putJSON(`/api/messages/${id}/snooze`, csrf, { until: until.toISOString() }, sending);
+    }),
   unsnoozeMessage: (csrf: string, id: number, options?: MutationRequestOptions) =>
     deliverMutation(options, (sending) =>
       deleteJSON<{ ok: boolean; snoozed: boolean }>(`/api/messages/${id}/snooze`, csrf, sending)),
@@ -872,23 +925,13 @@ export const api = {
   // this is "delete everything older than", and it is the exact instant the
   // chosen day begins in the reader's own timezone, so the day they name is
   // kept whole wherever they are.
-  scopeTrashMessages: (csrf: string, scope: { mailboxID: number; query: string; view?: MailView; before?: string }) =>
-    postJSON<ScopeMoveResponse>("/api/messages/scope-trash", csrf, {
-      scope_mailbox_id: scope.mailboxID,
-      scope_query: scope.query,
-      scope_view: scope.view || "",
-      before: scope.before || ""
-    }),
+  scopeTrashMessages: (csrf: string, scope: ScopeSelection) =>
+    deliverScopeMove("/api/messages/scope-trash", csrf, scope),
   // Archiving by date uses the same scope description plus the cutoff. The
   // cutoff is the exact instant the chosen day begins in the reader's own
   // timezone, so the day they name is kept whole wherever they are.
-  scopeArchiveMessages: (csrf: string, scope: { mailboxID: number; query: string; view?: MailView; before: string }) =>
-    postJSON<ScopeMoveResponse>("/api/messages/scope-archive", csrf, {
-      scope_mailbox_id: scope.mailboxID,
-      scope_query: scope.query,
-      scope_view: scope.view || "",
-      before: scope.before
-    }),
+  scopeArchiveMessages: (csrf: string, scope: ScopeSelection & { before: string }) =>
+    deliverScopeMove("/api/messages/scope-archive", csrf, scope),
   // Emptying the Trash is the one action that deletes mail on the IMAP server
   // instead of moving it, so it names a single folder and nothing else.
   emptyTrash: (csrf: string, mailboxID: number) =>

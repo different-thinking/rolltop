@@ -25,6 +25,10 @@ function pageHidden(): boolean {
   return typeof document !== "undefined" && document.visibilityState === "hidden";
 }
 
+function browserOffline(): boolean {
+  return typeof navigator !== "undefined" && navigator.onLine === false;
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -68,11 +72,17 @@ function watchForHiding(): () => boolean {
  * Whatever the server answered, a refusal included, is final and is not retried.
  * `send` is told whether this is the first attempt: only that one may still be
  * racing an unload.
+ *
+ * Without a connection there is nothing to ride out: a request made on screen
+ * while the browser knows it is offline fails at once, as it always did. One the
+ * app was left during still gets its attempts, because the radio is often a
+ * moment behind the reader.
  */
 export async function deliverRequest<T>(send: (first: boolean) => Promise<T>): Promise<T> {
   pending += 1;
   try {
     let onScreenFailures = 0;
+    let everInterrupted = false;
     for (let first = true; ; first = false) {
       const wasHidden = watchForHiding();
       try {
@@ -82,7 +92,9 @@ export async function deliverRequest<T>(send: (first: boolean) => Promise<T>): P
       } catch (err) {
         const interrupted = wasHidden();
         if (!isNetworkError(err)) throw err;
-        if (!interrupted) onScreenFailures += 1;
+        if (interrupted) everInterrupted = true;
+        else onScreenFailures += 1;
+        if (!everInterrupted && browserOffline()) throw err;
         if (onScreenFailures > retryDelaysMS.length) throw err;
       }
       await whenPageVisible();
@@ -101,13 +113,41 @@ export function whenDeliveriesSettle(limitMS: number): Promise<void> {
   if (pending === 0) return Promise.resolve();
   return new Promise((resolve) => {
     const done = () => {
-      settledListeners.delete(done);
+      settledListeners.delete(check);
       clearTimeout(timer);
       resolve();
     };
+    // A conversation is moved one request after another, and the next one is
+    // only made once the code behind the last answer has run. Looking again on
+    // the next turn of the event loop is what tells the two apart.
+    const check = () => setTimeout(() => {
+      if (pending === 0) done();
+    }, 0);
     const timer = setTimeout(done, limitMS);
-    settledListeners.add(done);
+    settledListeners.add(check);
   });
+}
+
+/**
+ * whenSafeToReload waits for deliveries like `whenDeliveriesSettle` and answers
+ * whether the page may still reload itself without being asked. It may not once
+ * the reader has touched it - seconds have passed since they came back, and they
+ * may be in the middle of a reply - nor while the app is in the background with
+ * requests that wait for them to return.
+ */
+export async function whenSafeToReload(limitMS: number): Promise<boolean> {
+  let touched = false;
+  const note = () => {
+    touched = true;
+  };
+  const signs = ["pointerdown", "keydown"] as const;
+  signs.forEach((sign) => window.addEventListener(sign, note, { capture: true, passive: true }));
+  try {
+    await whenDeliveriesSettle(limitMS);
+  } finally {
+    signs.forEach((sign) => window.removeEventListener(sign, note, { capture: true }));
+  }
+  return !touched && (pending === 0 || !pageHidden());
 }
 
 type MoveJob<T> = { ids: number[]; resolve: (value: T | PromiseLike<T>) => void; reject: (err: unknown) => void };
@@ -119,13 +159,18 @@ type MoveJob<T> = { ids: number[]; resolve: (value: T | PromiseLike<T>) => void;
  * server and each was one more connection for the phone to cut.
  *
  * The joined request leaves in a microtask, so it is on its way before the event
- * handler that hid the page returns to the browser. When the server refuses one,
- * its callers are asked about separately - otherwise one message that cannot be
- * moved would report every message it happened to travel with as failed.
+ * handler that hid the page returns to the browser. `limit` is how many messages
+ * share a request; a caller with more travels alone. When a refusal may be about
+ * one of the messages (`concernsMessages`), the callers are asked about
+ * separately - otherwise one message that cannot be moved would report every
+ * message it happened to travel with as failed. Any other refusal would only be
+ * repeated once per caller. They all hear back together, so failures that share a
+ * reason can share a notice.
  */
 export function createMoveBatcher<T>(
   send: (csrf: string, ids: number[], mailboxID: number) => Promise<T>,
-  limit: number
+  limit: number,
+  concernsMessages: (err: unknown) => boolean
 ): (csrf: string, ids: number[], mailboxID: number) => Promise<T> {
   let queue: { csrf: string; mailboxID: number; size: number; jobs: MoveJob<T>[] }[] = [];
 
@@ -136,9 +181,16 @@ export function createMoveBatcher<T>(
       const ids = Array.from(new Set(jobs.flatMap((job) => job.ids)));
       send(csrf, ids, mailboxID).then(
         (value) => jobs.forEach((job) => job.resolve(value)),
-        (err) => {
-          if (jobs.length === 1 || isNetworkError(err)) jobs.forEach((job) => job.reject(err));
-          else jobs.forEach((job) => job.resolve(send(csrf, job.ids, mailboxID)));
+        async (err) => {
+          if (jobs.length === 1 || !concernsMessages(err)) {
+            jobs.forEach((job) => job.reject(err));
+            return;
+          }
+          const answers = await Promise.allSettled(jobs.map((job) => send(csrf, job.ids, mailboxID)));
+          answers.forEach((answer, index) => {
+            if (answer.status === "fulfilled") jobs[index].resolve(answer.value);
+            else jobs[index].reject(answer.reason);
+          });
         }
       );
     }

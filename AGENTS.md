@@ -863,7 +863,8 @@ site and in review.
   Delete, and a row that reappears on its own is the thing they reported as mail
   coming back from the dead. What is handed back without asking is the mail
   nobody was asked about - the chunks a background commit's keepalive budget
-  never sent (`executeMailboxMove`'s `skippedIDs`), which never left the
+  never sent and the messages behind one the connection failed for
+  (`executeMailboxMove`'s `skippedIDs`), which never left the
   browser, and a drag/drop the server refused - nobody asked for those rows to
   be out of the way, they were asked to be somewhere else and are not there.
   Never release a dismissal or a filing because the request finished or a run
@@ -873,22 +874,39 @@ site and in review.
 - **Leaving the app must not turn a delete into a failure.** Hiding the page is
   what commits every action still inside its undo window, and on a phone it is
   also what cuts the connection, so the requests sent there are the ones whose
-  answer never arrives. Four things keep that from coming back as a stack of red
-  bars, and as mail that was never deleted. A move runs under
-  `moveRequestContext`, not under the request: a dropped connection used to
-  cancel it while it waited its turn. The browser sends a request it could not
-  deliver again (`lib/deliver.ts`), once the reader is back, where attempts the
-  app was in the background for do not count and those made on screen are
-  bounded; only then is the connection named. This is a retry held in memory and
-  not a queue - it is not kept across a reload, and reloading for a new build
-  waits for it (`whenDeliveriesSettle`). It is only for requests that mean the
-  same thing twice (move, read state, snooze), never for a copy or a send.
-  The moves one commit hands over travel as one request per destination
-  (`createMoveBatcher`), sent in a microtask so it leaves before the page is
-  frozen, and asked about separately when the server refuses it, so one bad
-  message does not fail its neighbours. And failures that share a reason share
-  one toast (`lib/filingFailures.ts`). The queued-move watch likewise spends its
-  limit only while it is watching, never on time the page was suspended.
+  answer never arrives. These keep that from coming back as a stack of red bars,
+  and as mail that was never deleted:
+  - A move, of messages or of a whole filter, runs under `moveRequestContext`
+    and not under the request: a dropped connection used to cancel it while it
+    waited its turn. Once its client is gone it ends with the server's lifetime,
+    so it cannot hold a shutdown, and a move that ran out of time is logged
+    (`moveError`) because nobody may be left to be told.
+  - The browser sends a request it could not deliver again (`lib/deliver.ts`),
+    once the reader is back. Attempts the app was in the background for do not
+    count, those made on screen are bounded, and one made on screen while the
+    browser knows it is offline fails at once. This is a retry held in memory and
+    not a queue: it is not kept across a reload, and reloading for a new build
+    waits for it and is dropped when the reader has started something
+    (`whenSafeToReload`). It is only for requests that mean the same thing twice
+    (move, read state, snooze), never for a copy, a send or emptying the Trash.
+  - A repeat names the decision it repeats (`X-Rolltop-Request`) and gets the
+    answer the first request got (`answerOnce`), waiting for it if that one is
+    still working. Without it the repeat of a large move queued behind its own
+    first run and was refused, and a read mark sent again in the evening undid
+    what the reader had done since. Only successes are remembered, per user, in
+    memory. A whole-filter move sent again is also held to the moment it was
+    decided, because the server resolves the filter when the request arrives.
+  - The moves one commit hands over travel joined per destination
+    (`createMoveBatcher`), sent in a microtask so they leave before the page is
+    frozen, and never more than the server moves inline
+    (`inlineMoveMessageLimit`): past that they would be one background run, and
+    one bad message would fail the run for its neighbours. A refusal that may be
+    about a message is asked about separately; any other is every caller's.
+  - A background commit does not count as the list being busy, a request that
+    lands late does not navigate a reader who has gone on, and failures that
+    share a reason share one toast that waits for the reader to see it
+    (`lib/filingFailures.ts`). The queued-move watch spends its limit only while
+    it is watching, never on time the page was suspended.
 - **A move of a message the server no longer has is done, not failed.**
   `apiBulkMoveMessages` has answered ids that resolve to nothing with
   `ok, moved: 0` for a while, and `apiMoveMessage` - the path a single delete

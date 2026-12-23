@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"rolltop/backend/logging"
 	"rolltop/backend/mailparse"
 	"rolltop/backend/plugins"
 	"rolltop/backend/search"
@@ -63,7 +64,7 @@ func (s *Server) apiMessagePath(w http.ResponseWriter, r *http.Request, rest str
 		return
 	}
 	if len(parts) == 2 && parts[1] == "move" {
-		s.apiMoveMessage(w, r, id)
+		s.answerOnce(w, r, func(w http.ResponseWriter, r *http.Request) { s.apiMoveMessage(w, r, id) })
 		return
 	}
 	if len(parts) == 2 && parts[1] == "star" {
@@ -71,7 +72,7 @@ func (s *Server) apiMessagePath(w http.ResponseWriter, r *http.Request, rest str
 		return
 	}
 	if len(parts) == 2 && parts[1] == "snooze" {
-		s.apiMessageSnooze(w, r, id)
+		s.answerOnce(w, r, func(w http.ResponseWriter, r *http.Request) { s.apiMessageSnooze(w, r, id) })
 		return
 	}
 	if len(parts) == 2 && parts[1] == "unsubscribe" {
@@ -796,7 +797,7 @@ func (s *Server) apiMoveMessage(w http.ResponseWriter, r *http.Request, id int64
 		writeAPIError(w, http.StatusServiceUnavailable, "IMAP sync is not configured")
 		return
 	}
-	ctx, cancel := moveRequestContext(r)
+	ctx, cancel := s.moveRequestContext(r)
 	defer cancel()
 	dest, err := s.store.GetMailboxForUser(ctx, cu.User.ID, in.MailboxID)
 	if store.IsNotFound(err) {
@@ -831,7 +832,7 @@ func (s *Server) apiMoveMessage(w http.ResponseWriter, r *http.Request, id int64
 	}
 	finishForeground, err := s.beginMailForegroundOperation(ctx, cu.User.ID)
 	if err != nil {
-		s.apiError(w, r, http.StatusServiceUnavailable, "could not schedule message move", err)
+		s.moveError(w, r, http.StatusServiceUnavailable, "could not schedule message move", err)
 		return
 	}
 	defer finishForeground()
@@ -842,7 +843,7 @@ func (s *Server) apiMoveMessage(w http.ResponseWriter, r *http.Request, id int64
 			writeJSON(w, map[string]any{"ok": true, "moved": 0, "mailbox": dest.Name})
 			return
 		}
-		s.apiError(w, r, http.StatusBadGateway, "could not move message", err)
+		s.moveError(w, r, http.StatusBadGateway, "could not move message", err)
 		return
 	}
 	s.startMoveRefresh(cu.User.ID, dest.AccountID, refreshMailboxes)
@@ -962,9 +963,34 @@ const moveRequestTimeout = 10 * time.Minute
 // so a move tied to the connection was abandoned while it waited its turn - or
 // halfway through - for mail the reader had already been told was gone. The
 // decision was made when it arrived here; only the answer needs the connection.
-// A client that lost the answer asks again, and finds nothing left to move.
-func moveRequestContext(r *http.Request) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(r.Context()), moveRequestTimeout)
+// A client that lost the answer asks again (answerOnce), and is told what became
+// of the first request.
+//
+// Once nobody is waiting for the answer, a server that stops ends the move: it
+// would otherwise hold the shutdown for as long as it takes, and could still be
+// working when the database closes. Anybody still connected has the drain to
+// finish in, as before.
+func (s *Server) moveRequestContext(r *http.Request) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), moveRequestTimeout)
+	stopWatching := context.AfterFunc(r.Context(), func() {
+		release := context.AfterFunc(s.Lifetime(), cancel)
+		context.AfterFunc(ctx, func() { release() })
+	})
+	return ctx, func() {
+		stopWatching()
+		cancel()
+	}
+}
+
+// moveError answers a move that did not happen. A move is detached from its
+// client, so running out of time is the server giving up on mail the reader
+// deleted, and often nobody is left to be told: it is logged, where the same
+// error on an ordinary request is only a closed tab.
+func (s *Server) moveError(w http.ResponseWriter, r *http.Request, status int, message string, err error) {
+	if errors.Is(err, context.DeadlineExceeded) || (isClientDisconnect(err) && s.Lifetime().Err() != nil) {
+		logging.Errorf("move abandoned %s %s: %s: %v", r.Method, r.URL.Path, message, err)
+	}
+	s.apiError(w, r, status, message, err)
 }
 
 func (s *Server) startMoveRefresh(userID, accountID int64, mailboxes []string) {
@@ -1006,7 +1032,7 @@ func (s *Server) apiBulkMoveMessages(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "select messages and a destination folder")
 		return
 	}
-	ctx, cancel := moveRequestContext(r)
+	ctx, cancel := s.moveRequestContext(r)
 	defer cancel()
 	dest, err := s.store.GetMailboxForUser(ctx, cu.User.ID, in.MailboxID)
 	if store.IsNotFound(err) {
@@ -1046,7 +1072,7 @@ func (s *Server) apiBulkMoveMessages(w http.ResponseWriter, r *http.Request) {
 	if len(in.MessageIDs) > 5 {
 		finishForeground, err := s.beginMailForegroundOperation(ctx, cu.User.ID)
 		if err != nil {
-			s.apiError(w, r, http.StatusServiceUnavailable, "could not schedule bulk move", err)
+			s.moveError(w, r, http.StatusServiceUnavailable, "could not schedule bulk move", err)
 			return
 		}
 		run, err := s.syncer.StartMoveMessages(ctx, cu.User.ID, in.MessageIDs, in.MailboxID, func() {
@@ -1059,7 +1085,7 @@ func (s *Server) apiBulkMoveMessages(w http.ResponseWriter, r *http.Request) {
 				http.NotFound(w, r)
 				return
 			}
-			s.apiError(w, r, http.StatusBadGateway, "could not start bulk move", err)
+			s.moveError(w, r, http.StatusBadGateway, "could not start bulk move", err)
 			return
 		}
 		writeJSON(w, map[string]any{"ok": true, "queued": true, "run_id": run.ID, "mailbox": dest.Name})
@@ -1067,17 +1093,23 @@ func (s *Server) apiBulkMoveMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	finishForeground, err := s.beginMailForegroundOperation(ctx, cu.User.ID)
 	if err != nil {
-		s.apiError(w, r, http.StatusServiceUnavailable, "could not schedule bulk move", err)
+		s.moveError(w, r, http.StatusServiceUnavailable, "could not schedule bulk move", err)
 		return
 	}
 	defer finishForeground()
 	moved, err := s.syncer.MoveMessages(ctx, cu.User.ID, in.MessageIDs, in.MailboxID)
 	if err != nil {
+		if moved > 0 {
+			// The messages ahead of the refused one have left their folder and
+			// lost their local rows. Asking again finds nothing left to move for
+			// them, so nobody else would fetch them back from the destination.
+			s.startMoveRefresh(cu.User.ID, dest.AccountID, refreshMailboxes)
+		}
 		if store.IsNotFound(err) {
 			http.NotFound(w, r)
 			return
 		}
-		s.apiError(w, r, http.StatusBadGateway, "could not move messages", err)
+		s.moveError(w, r, http.StatusBadGateway, "could not move messages", err)
 		return
 	}
 	s.startMoveRefresh(cu.User.ID, dest.AccountID, refreshMailboxes)

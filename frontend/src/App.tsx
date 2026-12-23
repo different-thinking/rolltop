@@ -12,7 +12,7 @@ import { SetupPage, LoginPage, PasswordResetPage } from "./features/auth/AuthPag
 import { AppShell } from "./features/layout/AppShell";
 import { ComposeOverlay } from "./features/compose/ComposeViews";
 import { RouteView } from "./RouteView";
-import { whenDeliveriesSettle } from "./lib/deliver";
+import { whenSafeToReload } from "./lib/deliver";
 import { messageFromError } from "./lib/errors";
 import { recordFiledMessages, releaseFiledMessages } from "./lib/filedMessages";
 import { messageCountLabel } from "./lib/format";
@@ -312,7 +312,12 @@ export default function App() {
     shellReloadingRef.current = true;
     // Returning to the app is both when a new build is noticed and when moves
     // the phone interrupted are sent again; reloading first would drop them.
-    void whenDeliveriesSettle(freshShellDeliveryWaitMS).then(() => window.location.reload());
+    // A reader who has started something in the meantime keeps it: the next
+    // return to the app notices the new build again.
+    void whenSafeToReload(freshShellDeliveryWaitMS).then((safe) => {
+      if (safe) window.location.reload();
+      else shellReloadingRef.current = false;
+    });
   }, []);
 
   // Navigation is intentionally tiny and local: Go serves every SPA route, so
@@ -570,9 +575,17 @@ export default function App() {
 
   useEffect(() => {
     function flushDeferredToasts() {
-      Array.from(pendingToastUndos.current.keys()).forEach((id) => settleToast(id, "background"));
+      Array.from(pendingToastUndos.current.entries()).forEach(([id, undo]) => {
+        if (undo.notice) window.clearTimeout(toastTimers.current.get(id));
+        else settleToast(id, "background");
+      });
     }
     function removeStaleDeferredToasts() {
+      pendingToastUndos.current.forEach((undo, id) => {
+        if (!undo.notice) return;
+        window.clearTimeout(toastTimers.current.get(id));
+        toastTimers.current.set(id, window.setTimeout(() => settleToast(id, "timeout"), undoToastDurationMS));
+      });
       setToasts((items) => items.filter((toast) => !toast.action || pendingToastUndos.current.has(toast.id)));
     }
     function onVisibilityChange() {

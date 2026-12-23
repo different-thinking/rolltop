@@ -155,15 +155,15 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
 	case path == "admin/remote-image-blocklist":
 		s.apiAdminRemoteImageBlocklist(w, r)
 	case path == "messages/bulk-move":
-		s.apiBulkMoveMessages(w, r)
+		s.answerOnce(w, r, s.apiBulkMoveMessages)
 	case path == "messages/bulk-copy":
 		s.apiBulkCopyMessages(w, r)
 	case path == "messages/bulk-read":
-		s.apiBulkReadMessages(w, r)
+		s.answerOnce(w, r, s.apiBulkReadMessages)
 	case path == "messages/scope-trash":
-		s.apiScopeTrashMessages(w, r)
+		s.answerOnce(w, r, s.apiScopeTrashMessages)
 	case path == "messages/scope-archive":
-		s.apiScopeArchiveMessages(w, r)
+		s.answerOnce(w, r, s.apiScopeArchiveMessages)
 	case path == "messages/empty-trash":
 		s.apiEmptyTrash(w, r)
 	case strings.HasPrefix(path, "messages/"):

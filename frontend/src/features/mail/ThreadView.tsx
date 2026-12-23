@@ -943,6 +943,16 @@ export function ThreadView({
 }) {
   const id = location.path.split("/").pop() || "";
   const currentMessageID = Number(id) || 0;
+  // The message on screen, for actions that return to the list once the server
+  // has answered. That can be many seconds and several attempts later, and a
+  // reader who has gone on by then is not to be pulled back.
+  const shownMessageID = useRef(0);
+  useEffect(() => {
+    shownMessageID.current = currentMessageID;
+    return () => {
+      shownMessageID.current = 0;
+    };
+  }, [currentMessageID]);
   const highlightQuery = messageHighlightQuery(location);
   const highlightTerms = messageHighlightTerms(location);
   const searchHitID = messageSearchHitID(location);
@@ -1631,7 +1641,7 @@ export function ThreadView({
       else await api.moveMessage(csrf, item.message.id, trashMailbox.id);
       addToast(`Moved message to ${trashMailbox.name}.`);
       await refreshChrome();
-      navigate(backURL);
+      if (shownMessageID.current === currentMessageID) navigate(backURL);
     } catch (err) {
       reportFilingFailure(addToast, `Move to trash failed: ${messageFromError(err)}.`, ids, () => releaseFiledMessages(ids));
     }
@@ -1845,7 +1855,7 @@ export function ThreadView({
       throw err;
     }
     addToast(`Conversation snoozed until ${displaySnoozeUntil(until, datePrefs)}.`);
-    navigate(backURL);
+    if (shownMessageID.current === currentMessageID) navigate(backURL);
     void refreshChrome().catch(() => undefined);
   }
 
@@ -1980,7 +1990,7 @@ export function ThreadView({
       void refreshChrome().catch(() => undefined);
       // Opening a conversation marks it read again, so returning to the list is
       // part of the action rather than a convenience.
-      navigate(backURL);
+      if (shownMessageID.current === currentMessageID) navigate(backURL);
     } catch (err) {
       addToast(`Mark unread failed: ${messageFromError(err)}`, "error");
     } finally {
