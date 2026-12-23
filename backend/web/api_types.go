@@ -337,6 +337,10 @@ type apiThreadMessage struct {
 	// included. It is absent unless another copy of the same mail was hidden
 	// behind it, and marking the message unread has to reach all of them.
 	CopyIDs []int64 `json:"copy_ids,omitempty"`
+	// FolderCopyIDs names those of them that sit in this message's own folder. It
+	// is absent unless that is more than one, and moving the message has to take
+	// all of them along.
+	FolderCopyIDs []int64 `json:"folder_copy_ids,omitempty"`
 	// HasCalendar says the message carries a calendar object, such as an
 	// invitation; the client reads it from /api/messages/:id/calendar.
 	HasCalendar bool `json:"has_calendar,omitempty"`

@@ -322,6 +322,12 @@ export type ThreadMessage = {
    */
   copy_ids?: number[];
   /**
+   * folder_copy_ids names those of copy_ids that sit in this message's own folder,
+   * itself included. It is absent unless that is more than one, and moving the
+   * message has to take all of them along.
+   */
+  folder_copy_ids?: number[];
+  /**
    * has_calendar says the message carries a calendar object -- an invitation
    * or a shared event -- which is read on demand from /api/messages/:id/calendar.
    */

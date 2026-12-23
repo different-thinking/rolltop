@@ -1352,17 +1352,29 @@ site and in review.
   Detection cannot answer this: it never hides mail in Sent, and must not, or it
   leaves the Sent list too. Four properties keep the fold honest. Only a row in
   Sent, or in a label view and from one of that account's own addresses, is a
-  sender's copy. It folds with exactly **one** delivery, so two folders the
+  sender's copy; a row in that account's Trash stands in for it only when no such
+  row is left. It folds with exactly **one** delivery, so two folders the
   receiver filed the mail in both stay. The delivery has to name the same sender,
-  because a Message-ID is the sender's to choose. And the row the reader
-  **opened** is the one drawn, whichever end it is: Delete and Archive act on the
-  drawn row's folder, and deleting a mail opened from Sent must not take it out
-  of another account's Inbox.
+  because a Message-ID is the sender's to choose - which narrows a reused id and
+  does not prove one, since `From` is the sender's to write too; the reader's own
+  copy keeps its row in Sent and is the one drawn when it is opened from there.
+  And the row drawn is the one nearest to where the thread was **opened** - that
+  row, then its folder, then its account, then the delivery. Delete and Archive
+  act on the drawn rows of the opened folder and Reply sends from the drawn row's
+  account, so a mail opened from Sent must not be taken out of another account's
+  Inbox, and a reply must not leave from an account the thread was not read in.
+- **Everything that counts or fetches for a thread view collapses first.** The
+  loading dialog (`apiMessageLoadStatus`) and the prefetch run
+  `CollapseThreadCopies` like the view does, or one mail held by two accounts is
+  announced as "2 messages" and downloaded from both servers.
 - **A drawn message has to name the rows it stands for.**
   `ThreadCopyCollapse.CopyIDs` reaches the client as `copy_ids`, and
-  `markThreadUnread` marks all of them: the rows are one Gmail message, and
-  leaving one read keeps the conversation read in the list the reader just
-  returned to. `StandIn` maps a hidden row to the one drawn in its place, which
+  `markThreadUnread` marks all of them: the rows are one mail, possibly held by
+  two accounts, and leaving one read keeps the conversation read in the list the
+  reader just returned to. `FolderCopyIDs` (`folder_copy_ids`) names the ones in
+  the drawn row's own folder, and a move of the drawn message takes those along
+  and no others - a provider that files sent mail by itself leaves a second copy
+  beside Rolltop's, and deleting one of them leaves the mail in Sent. `StandIn` maps a hidden row to the one drawn in its place, which
   the message view follows so a reader who opened the hidden copy still gets a
   thread containing what they asked for. That is the common path rather than a
   corner: the lists pick the newest row by date and id, and a folder mirrored
@@ -1370,10 +1382,13 @@ site and in review.
 - **A drawn row's flags are the flags of every row behind it.** It carries the
   hidden rows' state merged the way `dedupeConversationMessages` merges it - read
   only when every copy is read, starred when any of them is - or the thread would
-  contradict the conversation row that was clicked to reach it. A star set on a
-  drawn message fans out to the hidden copies (`ThreadCopyIDsForMessage`): a
-  star left on a row nothing draws is one the lists keep showing and the reader
-  cannot clear.
+  contradict the conversation row that was clicked to reach it. Taking a star off
+  a drawn message reaches every copy it can be folded with
+  (`StarCopyIDsForMessage`): a star left on a row nothing draws is one the lists
+  keep showing and the reader cannot clear. Setting one reaches only the label
+  views of its own account, which hold the same Gmail message. One starred copy
+  is enough for the lists, and a flag put on another account's copy survives the
+  reader taking the star off in another mail app.
 - **Do not collapse copies on the conversation path.** `summarizeConversation`
   already dedupes by Message-ID for what a list row prints
   (`dedupeConversationMessages`), and it does so *after*

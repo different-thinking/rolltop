@@ -122,11 +122,19 @@ func (s *Server) apiMessagePrefetch(w http.ResponseWriter, r *http.Request, id i
 		s.serverError(w, r, err)
 		return
 	}
-	for _, threadMsg := range thread {
+	// Only what the thread will draw is worth hydrating. A second copy of a mail
+	// is hidden behind the first, and its body may cost a fetch of its own from
+	// another account's server.
+	collapse, err := s.store.CollapseThreadCopies(r.Context(), cu.User.ID, msg, thread)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	for _, threadMsg := range collapse.Messages {
 		s.displayBodiesForMessage(r.Context(), cu.User.ID, threadMsg)
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, map[string]any{"ok": true, "message_id": id, "thread_messages": len(thread)})
+	writeJSON(w, map[string]any{"ok": true, "message_id": id, "thread_messages": len(collapse.Messages)})
 }
 
 // apiMessage returns the full thread around one message. threadViewsForMessage may
@@ -699,6 +707,15 @@ func (s *Server) apiMessageLoadStatus(w http.ResponseWriter, r *http.Request, id
 		s.serverError(w, r, err)
 		return
 	}
+	// The dialog names a number of messages, and the reader counts the ones the
+	// thread draws: a mail held twice is fetched once and has to be announced as
+	// one.
+	collapse, err := s.store.CollapseThreadCopies(r.Context(), cu.User.ID, msg, threadMessages)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	threadMessages = collapse.Messages
 	imapFetchCount := 0
 	localBlobCount := 0
 	indexedCount := 0
@@ -1167,14 +1184,14 @@ func (s *Server) apiSetMessageStarred(w http.ResponseWriter, r *http.Request, id
 		s.serverError(w, r, err)
 		return
 	}
-	// A mirrored label view holds the same Gmail message a second time, and so
-	// does the Sent folder of mail the reader wrote to themselves; a thread draws
-	// the copies as one row. The star has to reach the copy the reader cannot
-	// see: left behind, it keeps the conversation starred in the lists, which OR
-	// the flag across the copies, with no row left to clear it from.
+	// A mirrored label view holds the same Gmail message a second time, and mail
+	// the reader wrote to themselves has a copy in Sent; a thread draws the copies
+	// as one row. A star taken off has to reach the copies the reader cannot see:
+	// left behind, it keeps the conversation starred in the lists, which OR the
+	// flag across the copies, with no row left to clear it from.
 	starIDs := []int64{msg.ID}
-	if copies, copyErr := s.store.ThreadCopyIDsForMessage(r.Context(), cu.User.ID, msg.ID); copyErr != nil {
-		log.Printf("thread copies user_id=%d message_id=%d: %v", cu.User.ID, msg.ID, copyErr)
+	if copies, copyErr := s.store.StarCopyIDsForMessage(r.Context(), cu.User.ID, msg.ID, in.Starred); copyErr != nil {
+		log.Printf("star copies user_id=%d message_id=%d: %v", cu.User.ID, msg.ID, copyErr)
 	} else {
 		for _, copyID := range copies {
 			if _, starErr := s.syncer.SetStarredForMessage(r.Context(), cu.User.ID, copyID, in.Starred); starErr != nil {
@@ -1397,12 +1414,12 @@ func (s *Server) threadViewsForMessagePeek(ctx context.Context, cu currentUser, 
 		stop()
 	}
 	// Every physical row is read above before any of them is hidden: a hidden
-	// copy is the same mail, and leaving its \Seen behind would
-	// keep the conversation unread in the list the reader just read it from.
+	// copy is the same mail, and leaving its \Seen behind would keep the
+	// conversation unread in the list the reader just read it from.
 	if timing != nil {
 		stop = timing.measure(&timing.thread)
 	}
-	collapse, err := s.store.CollapseThreadCopies(ctx, cu.User.ID, msg.ID, threadMessages)
+	collapse, err := s.store.CollapseThreadCopies(ctx, cu.User.ID, msg, threadMessages)
 	stop()
 	if err != nil {
 		return nil, msg, err
@@ -1536,6 +1553,7 @@ func (s *Server) threadViewsForMessagePeek(ctx context.Context, cu currentUser, 
 			Expanded:                 expanded,
 			CanReplyAll:              canReplyAll(threadMsg, threadMessages, own),
 			CopyIDs:                  collapse.CopyIDs[threadMsg.ID],
+			FolderCopyIDs:            collapse.FolderCopyIDs[threadMsg.ID],
 			HasCalendar:              s.messageCarriesCalendar(ctx, cu.User.ID, threadMsg, allAttachments, expanded),
 		})
 		previousBodies = append(previousBodies, sourceText)
