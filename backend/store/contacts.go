@@ -10,6 +10,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"rolltop/backend/mailparse"
 )
 
 type contactAutocompleteCandidate struct {
@@ -21,7 +24,7 @@ type contactAutocompleteCandidate struct {
 
 // NormalizeContactEmail canonicalizes email addresses for contact matching and Me identity lookup.
 func NormalizeContactEmail(value string) string {
-	value = strings.TrimSpace(value)
+	value = strings.TrimSpace(mailparse.SanitizeText(value))
 	if value == "" {
 		return ""
 	}
@@ -1196,6 +1199,7 @@ func normalizeContactForSave(userID int64, c Contact) Contact {
 	c.Birthday = trimLimit(c.Birthday, 32)
 	c.Notes = trimLimit(c.Notes, 12000)
 	c.Categories = trimLimit(c.Categories, 1000)
+	clipContactDetails(&c)
 	if c.DisplayName == "" {
 		c.DisplayName = contactName("", c.GivenName, c.FamilyName)
 	}
@@ -1228,10 +1232,59 @@ func normalizeContactForSave(userID int64, c Contact) Contact {
 	return c
 }
 
+// maxContactLabelBytes and maxContactDetailBytes bound one detail row. They are
+// far above anything a person enters; what they stop is a card that is not one.
+const (
+	maxContactLabelBytes  = 200
+	maxContactDetailBytes = 2000
+)
+
+// clipContactDetails makes every detail row text the database stores and drops
+// the rows that hold nothing then, before one of them is taken for the primary.
+// A link stays whole: one cut short leads nowhere.
+func clipContactDetails(c *Contact) {
+	label := func(value *string) { *value = trimLimit(*value, maxContactLabelBytes) }
+	detail := func(value *string) { *value = trimLimit(*value, maxContactDetailBytes) }
+	for i := range c.Emails {
+		label(&c.Emails[i].Label)
+		detail(&c.Emails[i].Email)
+	}
+	for i := range c.Phones {
+		label(&c.Phones[i].Label)
+		detail(&c.Phones[i].Number)
+	}
+	for i := range c.Addresses {
+		address := &c.Addresses[i]
+		label(&address.Label)
+		for _, field := range []*string{&address.Street, &address.Locality, &address.Region, &address.PostalCode, &address.Country} {
+			detail(field)
+		}
+	}
+	for i := range c.URLs {
+		label(&c.URLs[i].Label)
+		c.URLs[i].URL = trimLimit(c.URLs[i].URL, 0)
+	}
+	c.Emails = keepIf(c.Emails, func(item ContactEmail) bool { return NormalizeContactEmail(item.Email) != "" })
+	c.Phones = keepIf(c.Phones, func(item ContactPhone) bool { return item.Number != "" })
+	c.Addresses = keepIf(c.Addresses, func(item ContactAddress) bool {
+		return item.Street+item.Locality+item.Region+item.PostalCode+item.Country != ""
+	})
+	c.URLs = keepIf(c.URLs, func(item ContactURL) bool { return item.URL != "" })
+}
+
+// keepIf returns the items keep accepts and leaves the given slice as it is.
+func keepIf[T any](items []T, keep func(T) bool) []T {
+	var out []T
+	for _, item := range items {
+		if keep(item) {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
 // dedupeContactEmails keeps one entry per normalized address, the first, and
-// gives it the primary flag if any of its copies carried one. Entries that
-// normalize to nothing are left alone: replaceContactChildren drops them, and
-// collapsing them here would merge two unrelated malformed addresses.
+// gives it the primary flag if any of its copies carried one.
 func dedupeContactEmails(emails []ContactEmail) []ContactEmail {
 	if len(emails) < 2 {
 		return emails
@@ -1240,10 +1293,6 @@ func dedupeContactEmails(emails []ContactEmail) []ContactEmail {
 	index := map[string]int{}
 	for _, email := range emails {
 		key := NormalizeContactEmail(email.Email)
-		if key == "" {
-			out = append(out, email)
-			continue
-		}
 		if at, ok := index[key]; ok {
 			if email.IsPrimary {
 				out[at].IsPrimary = true
@@ -1283,12 +1332,25 @@ func contactName(display, given, family string) string {
 	return strings.TrimSpace(strings.Join(strings.Fields(strings.TrimSpace(given)+" "+strings.TrimSpace(family)), " "))
 }
 
+// trimLimit is clipText without space around the result, whatever was cleaned
+// or cut off beside it.
 func trimLimit(value string, limit int) string {
-	value = strings.TrimSpace(value)
-	if limit > 0 && len(value) > limit {
-		value = value[:limit]
+	return strings.TrimSpace(clipText(strings.TrimSpace(mailparse.SanitizeText(value)), limit))
+}
+
+// clipText bounds a value in bytes and leaves it as text PostgreSQL stores. A
+// cut inside a character, or a NUL a provider passed through, is refused by
+// the database, and one refused row used to stop the whole sync it came with.
+func clipText(value string, limit int) string {
+	value = mailparse.SanitizeText(value)
+	if limit <= 0 || len(value) <= limit {
+		return value
 	}
-	return value
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(value[cut]) {
+		cut--
+	}
+	return value[:cut]
 }
 
 func (s *Store) ensurePrimaryMeContact(ctx context.Context, userID int64) error {

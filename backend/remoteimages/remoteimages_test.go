@@ -11,7 +11,10 @@ func TestExtractFindsImageSources(t *testing.T) {
 		<img src="cid:inline">
 	</div>`
 
-	got := Extract(html)
+	got, err := Extract(html)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var urls []string
 	for _, item := range got {
 		urls = append(urls, item.URL+" "+item.Source)
@@ -68,7 +71,8 @@ func TestReplaceCachedReachesEveryExtractedImage(t *testing.T) {
 		"<img src=\"https://img.exam\tple.test/p\n.png\">",
 	} {
 		cache := map[string]string{}
-		for _, candidate := range Extract(body) {
+		found, _ := Extract(body)
+		for _, candidate := range found {
 			cache[Hash(candidate.URL)] = CachedURL(Hash(candidate.URL))
 		}
 		if len(cache) == 0 {
@@ -78,7 +82,7 @@ func TestReplaceCachedReachesEveryExtractedImage(t *testing.T) {
 			t.Errorf("%s\n=> %s", body, got)
 		}
 	}
-	if got := Extract(`<a title='<img src="https://img.example.test/p.png">' href="https://example.test/">x</a><script src="https://example.test/x.js"></script>`); len(got) != 0 {
+	if got, _ := Extract(`<a title='<img src="https://img.example.test/p.png">' href="https://example.test/">x</a><script src="https://example.test/x.js"></script>`); len(got) != 0 {
 		t.Errorf("found pictures where there are none: %v", got)
 	}
 }
@@ -97,5 +101,78 @@ func TestAddressReadsWhatABrowserReads(t *testing.T) {
 		if got := Address(raw); got != want {
 			t.Errorf("Address(%q) = %q, want %q", raw, got, want)
 		}
+	}
+}
+
+// A sender decides how the markup is written, so what counts is the page a
+// browser builds from it.
+func TestReplaceReachesWhatABrowserLoads(t *testing.T) {
+	const p = "https://img.example.test/p.png"
+	for name, body := range map[string]string{
+		"escaped function":     `<p style="background:\75rl(` + p + `)">x</p>`,
+		"image-set":            `<p style="background:image-set('` + p + `' 1x)">x</p>`,
+		"custom property":      `<p style="--a:'` + p + `';background:image-set(var(--a) 1x)">x</p>`,
+		"import":               `<style>@import '` + p + `';</style>`,
+		"open style":           `<style>p{background:url(` + p + `)}`,
+		"svg style":            `<svg><style>p{background:u<![CDATA[rl(` + p + `)]]>}</style></svg>`,
+		"svg attribute":        `<svg><rect mask="\75rl(` + p + `)"/></svg>`,
+		"filter picture":       `<svg><filter><feImage href="` + p + `"/></filter></svg>`,
+		"image element":        `<image src="` + p + `">`,
+		"attribute in comment": `<!-- <a title=" --><img src="` + p + `"><!-- "> -->`,
+		"attribute in text":    `<textarea><a title="</textarea><img src=` + p + `>">x`,
+		"end tag":              `</p title='><i title="'><img src=` + p + `>">`,
+		"changes when read":    `<svg></p><style><a id="</style><img src=` + p + `>">`,
+		"base":                 `<!--<base href="https://other.example.test/">--><base href="https://img.example.test/"><img src="p.png">`,
+	} {
+		if found, _ := Extract(body); len(found) == 0 {
+			t.Errorf("%s: nothing found", name)
+		}
+		got, err := Replace(body, func(string) (string, bool) { return CachedURLPrefix + "x", true })
+		if err != nil || strings.Contains(got, `"`+p) || strings.Contains(got, "("+p) || !strings.Contains(got, CachedURLPrefix) {
+			t.Errorf("%s: %v\n%s", name, err, got)
+		}
+		if again, err := Replace(got, func(address string) (string, bool) { return "", true }); err != nil || again != got {
+			t.Errorf("%s: reads differently the second time\n%s\n%s", name, got, again)
+		}
+	}
+}
+
+func TestReplaceKeepsTheRestOfTheMessage(t *testing.T) {
+	const body = `<html dir="rtl"><body bgcolor="#eee"><p style="font-family:'Open Sans'">a &amp; b</p><img src="cid:x" alt="a &gt; b"/><a href="https://example.test/?a=1&amp;copy=2">c</a></body></html>`
+	got, err := Replace(body, func(string) (string, bool) { return "", true })
+	want := `<html dir="rtl"><body bgcolor="#eee"><p style="font-family:&#39;Open Sans&#39;">a &amp; b</p><img src="cid:x" alt="a &gt; b"/><a href="https://example.test/?a=1&amp;copy=2">c</a>`
+	if err != nil || got != want {
+		t.Errorf("%v\n got %s\nwant %s", err, got, want)
+	}
+}
+
+// Text about markup stays text when the body is written out again.
+func TestReplaceKeepsMarkupWrittenAsText(t *testing.T) {
+	const text = `&lt;img src=https://img.example.test/p.png&gt;`
+	for _, tag := range []string{"noscript", "xmp", "p"} {
+		body := "<" + tag + ">" + text + "</" + tag + ">"
+		if tag == "xmp" {
+			body = `<xmp><img src=https://img.example.test/p.png></xmp>`
+		}
+		got, err := Replace(body, func(address string) (string, bool) {
+			t.Errorf("%s: asked for %s", tag, address)
+			return "", true
+		})
+		if err != nil || !strings.Contains(got, text) {
+			t.Errorf("%s: %v %s", tag, err, got)
+		}
+	}
+}
+
+func TestReplaceTakesOutAnAnimatedAddress(t *testing.T) {
+	got, err := Replace(`<svg><image><set attributeName="href" to="https://img.example.test/p.png"/></image><animate attributeName="href" values="https://img.example.test/q.png"/></svg>`, func(string) (string, bool) { return "", false })
+	if err != nil || strings.Contains(got, "example.test") {
+		t.Errorf("%v %s", err, got)
+	}
+}
+
+func TestReplaceRefusesWhatItCannotRead(t *testing.T) {
+	if got, err := Replace(strings.Repeat("<b>", 1000)+`<img src="https://img.example.test/p.png">`, func(string) (string, bool) { return "", false }); err == nil || got != "" {
+		t.Errorf("answered %q", got)
 	}
 }

@@ -432,7 +432,7 @@ func TestPermanentRefusalIsRecordedAndTheRuleMovesOn(t *testing.T) {
 	item := f.createRule(t)
 	f.mailbox.deliver(invoice(1), time.Now())
 	f.mailbox.deliver(invoice(2), time.Now())
-	f.sender.errs = []error{refusal("finish SMTP message", 552, "5.3.4 message too big")}
+	f.sender.errs = []error{refusal("finish SMTP message", 552, "5.3.4 Nachricht zu gro\xdf")} // as a server without UTF-8 says it
 	if _, err := f.pass(t, item); err != nil {
 		t.Fatal(err)
 	}

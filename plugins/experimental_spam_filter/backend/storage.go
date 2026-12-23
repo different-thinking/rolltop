@@ -414,7 +414,7 @@ func safeError(value string) string {
 		return r
 	}, strings.TrimSpace(value))
 	if len(value) > 300 {
-		value = value[:300]
+		value = strings.ToValidUTF8(value[:300], "")
 	}
 	return value
 }

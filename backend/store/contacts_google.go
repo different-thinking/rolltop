@@ -76,7 +76,7 @@ func (c Contact) IsGoogleContact() bool {
 // combination is resolved here rather than left to every caller.
 func normalizeContactProvenance(source string, connectionID int64, externalID, etag string) (string, int64, string, string) {
 	source = strings.ToLower(strings.TrimSpace(source))
-	externalID = trimLimit(externalID, 200)
+	externalID = providerID(externalID)
 	etag = trimLimit(etag, 200)
 	if source != ContactSourceGoogle || connectionID <= 0 {
 		return ContactSourceLocal, 0, "", ""
@@ -161,7 +161,7 @@ func demoteGoogleContacts(ctx context.Context, db execer, userID, connectionID i
 
 // GetContactByGoogleResourceForUser finds the local mirror of one Google person.
 func (s *Store) GetContactByGoogleResourceForUser(ctx context.Context, userID, connectionID int64, externalID string) (Contact, error) {
-	externalID = strings.TrimSpace(externalID)
+	externalID = providerID(externalID)
 	if userID <= 0 || connectionID <= 0 || externalID == "" {
 		return Contact{}, ErrNotFound
 	}

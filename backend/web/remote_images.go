@@ -21,23 +21,27 @@ import (
 const heldBackImage = "data:,held-back"
 
 // routeRemoteImages points the remote pictures of a body the reader allowed them
-// for at Rolltop's own image route. One that got no route, because the message
-// names more of them than are remembered, is held back rather than left at the
-// sender's address, which the reader's browser would then ask for it.
-func (s *Server) routeRemoteImages(ctx context.Context, userID int64, bodyHTML string, blockRules []string) string {
-	// The sender's relative addresses are remote once the base is applied.
-	bodyHTML = resolveRefsAgainstDeclaredBase(bodyHTML)
-	urls := s.remoteImageURLs(ctx, userID, htmlCommentRE.ReplaceAllString(bodyHTML, ""), blockRules)
+// for at Rolltop's own image route and takes out the ones a rule blocks. One that
+// got no route, because the message names more of them than are remembered, is
+// held back rather than left at the sender's address, which the reader's browser
+// would then ask for it. ok is false for a body whose pictures cannot be told
+// for certain; it is shown without them.
+func (s *Server) routeRemoteImages(ctx context.Context, userID int64, bodyHTML string, blockRules []string) (routed string, ok bool) {
+	urls := s.remoteImageURLs(ctx, userID, bodyHTML, blockRules)
 	blockers := compileRemoteImageBlockPatterns(blockRules)
-	return remoteimages.Replace(bodyHTML, func(address string) string {
+	routed, err := remoteimages.Replace(bodyHTML, func(address string) (string, bool) {
 		if route := urls[remoteimages.Hash(address)]; route != "" {
-			return route
+			return route, true
 		}
 		if remoteImageURLBlocked(blockers, address) {
-			return ""
+			return "", true
 		}
-		return heldBackImage
+		return heldBackImage, true
 	})
+	if err != nil {
+		return bodyHTML, false
+	}
+	return routed, true
 }
 
 // remoteImageURLs maps the remote images of a body onto Rolltop's own image
@@ -47,8 +51,7 @@ func (s *Server) routeRemoteImages(ctx context.Context, userID int64, bodyHTML s
 // the reader's own address and browser out of the sender's log.
 //
 // A blocked image is deliberately left out of the map: the block rules are
-// written against the URL the sender wrote, and removeBlockedRemoteImages
-// recognises the tag to drop by exactly that URL, so an image rewritten to
+// written against the URL the sender wrote, so an image rewritten to
 // /remote-images/<hash> would survive every rule - among them a rule added
 // after the image was cached, which would then never match again for as long as
 // the cache entry lives.
@@ -56,8 +59,8 @@ func (s *Server) remoteImageURLs(ctx context.Context, userID int64, bodyHTML str
 	if s == nil || s.store == nil || s.blobs == nil || strings.TrimSpace(bodyHTML) == "" {
 		return nil
 	}
-	candidates := remoteimages.Extract(bodyHTML)
-	if len(candidates) == 0 {
+	candidates, err := remoteimages.Extract(bodyHTML)
+	if err != nil || len(candidates) == 0 {
 		return nil
 	}
 	blockers := compileRemoteImageBlockPatterns(blockRules)

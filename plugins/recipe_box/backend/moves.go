@@ -324,7 +324,7 @@ func hideFolderFromAllMail(ctx context.Context, host plugins.BackendHost, db *sq
 func moveErrorText(err error) string {
 	text := strings.TrimSpace(err.Error())
 	if len(text) > 300 {
-		text = text[:300]
+		text = strings.ToValidUTF8(text[:300], "")
 	}
 	return text
 }

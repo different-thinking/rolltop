@@ -44,6 +44,9 @@ const maxResponseBytes = 32 << 20
 
 const defaultMaxAttempts = 4
 
+// maxPhotoRedirects bounds the hops of one contact photo.
+const maxPhotoRedirects = 5
+
 var (
 	// ErrSyncTokenExpired reports that Google has discarded the delta cursor,
 	// which it does after roughly a week. The only recovery is a full resync,
@@ -280,9 +283,18 @@ func (c *Client) FetchPhoto(ctx context.Context, photoURL string) ([]byte, error
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.httpClient().Do(req)
+	// A redirect is held to the same hosts, or the pin above only covers the
+	// first request.
+	client := *c.httpClient()
+	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if len(via) >= maxPhotoRedirects || next.URL.Scheme != "https" || !c.photoHostAllowed(next.URL.Host) {
+			return errors.New("photo redirected away from Google")
+		}
+		return nil
+	}
+	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUpstream, err)
+		return nil, fmt.Errorf("%w: %v", ErrUpstream, transportError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -349,25 +361,43 @@ func (c *Client) do(ctx context.Context, accessToken string, build func() (*http
 	return nil, fmt.Errorf("%w after %d attempts: %w", ErrUpstream, defaultMaxAttempts, lastErr)
 }
 
+// transportError drops the address from a failed call: it carries the sync
+// cursor or names a person, and this error reaches the log.
+func transportError(err error) error {
+	var failed *url.Error
+	if errors.As(err, &failed) {
+		return failed.Err
+	}
+	return err
+}
+
 func (c *Client) attempt(accessToken string, build func() (*http.Request, error)) (body []byte, retryable bool, err error) {
 	req, err := build()
 	if err != nil {
 		return nil, false, err
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
+	// A POST creates a contact, so it is only sent again when Google said it
+	// did not process it: a lost connection or a server error may have let the
+	// first one land.
+	idempotent := req.Method != http.MethodPost
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return nil, true, fmt.Errorf("%w: %v", ErrUpstream, err)
+		if ctxErr := req.Context().Err(); ctxErr != nil {
+			return nil, false, ctxErr
+		}
+		return nil, idempotent, fmt.Errorf("%w: %v", ErrUpstream, transportError(err))
 	}
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	_ = resp.Body.Close()
 	if readErr != nil {
-		return nil, true, fmt.Errorf("%w: %v", ErrUpstream, readErr)
+		return nil, idempotent, fmt.Errorf("%w: %v", ErrUpstream, readErr)
 	}
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return body, false, nil
 	}
-	retry := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError
+	retry := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable ||
+		(idempotent && resp.StatusCode >= http.StatusInternalServerError)
 	return nil, retry, statusError(resp.StatusCode, body)
 }
 

@@ -288,7 +288,7 @@ func summarize(fields []headerField) sourceSummary {
 		if decoded, err := decoder.DecodeHeader(value); err == nil {
 			value = decoded
 		}
-		return truncate(mailparse.SanitizeText(value), 300)
+		return truncate(value, 300)
 	}
 	for _, field := range fields {
 		switch field.name {
@@ -329,7 +329,10 @@ func fromAddressOnly(value string) string {
 	return value
 }
 
+// truncate bounds a text for the ledger. What a mail server answers comes in
+// whatever encoding it uses, and the database takes only UTF-8.
 func truncate(value string, limit int) string {
+	value = mailparse.SanitizeText(value)
 	if len(value) <= limit {
 		return value
 	}

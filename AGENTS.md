@@ -569,12 +569,19 @@ site and in review.
   element created by the page loads the pictures put into it, attached or not.
 - **A `<link>` in a mail is a stylesheet or it is gone** (`removeLinkElements`):
   a connection hint is governed by no content policy.
+- **Pictures of a mail are found and routed in the tree a browser builds, never
+  in its text** (`remoteimages.Extract`, `remoteimages.Replace`). A comment, a
+  text field, an end tag or an SVG style sheet shows a pattern another document
+  than the browser lays out, and the picture it misses is loaded from the sender
+  past every block rule. `Replace` writes the body out again and repeats until
+  the result reads as itself; a body for which that fails is shown without
+  pictures (`routeRemoteImages`), never with the ones nobody could check. CSS is
+  read by `backend/cssref` alone: an address needs no `url(` in it.
 - **One reader decides where a tag of a mail ends and what it carries**
-  (`backend/htmltag`). The passes that block pictures, the block rules, the
-  image route and the "Show images" notice all ask it; a pattern of its own in
-  one of them sees another tag than the rest, and that picture is loaded from
-  the sender or held back without a word. A tag taken out of a body leaves
-  `removedTag`, or the text around it joins into one that was already filtered.
+  (`backend/htmltag`) for the passes that work on the text of a body. A pattern
+  of its own in one of them sees another tag than the rest. A tag taken out of a
+  body leaves `removedTag`, or the text around it joins into one that was already
+  filtered.
 - **A link in a previewed document opens a web page or a mail address, cut off
   from the app** (`lib/documentLinks.ts`). The PDF library opens outline entries
   with a bare `window.open` and has no setting for it, so the guard holds
@@ -691,6 +698,16 @@ site and in review.
   primary inbox, which a rule may be watching, so it carries
   `plugins.UserNoticeHeader` and the relay never sends one on: it names the
   subjects, senders and errors of what failed.
+- **Text a provider hands over is stored through `trimLimit` or `clipText`, and
+  its ids through `providerID`** (`backend/store`). An event's notes are written
+  by whoever sent the invitation; a cut inside a character or a NUL is refused
+  by PostgreSQL, and one refused event kept its calendar from ever storing a
+  cursor again. An id is looked up by the spelling it was stored under, and the
+  notes hold what Google allows, because an edit writes them back whole.
+- **A create sent to Google or Microsoft is not repeated after a lost connection
+  or a server error**: the first one may have landed, with its invitations. Only
+  an answer that says it was not processed (429, 503, a rate limit) is tried
+  again.
 - Keep IMAP credentials, OAuth tokens and two-factor secrets encrypted with
   `ROLLTOP_MASTER_KEY`.
 - **The compose editor renders line breaks that are not in the markup, so the

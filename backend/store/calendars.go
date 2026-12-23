@@ -179,7 +179,7 @@ type CalendarUpsert struct {
 // UpsertCalendar records a calendar the list sync returned and answers with the
 // stored row.
 func (s *Store) UpsertCalendar(ctx context.Context, userID int64, in CalendarUpsert) (Calendar, error) {
-	googleID := strings.TrimSpace(in.RemoteCalendarID)
+	googleID := providerID(in.RemoteCalendarID)
 	if userID <= 0 || in.GoogleConnectionID <= 0 || googleID == "" {
 		return Calendar{}, ErrNotFound
 	}
@@ -198,7 +198,7 @@ func (s *Store) UpsertCalendar(ctx context.Context, userID int64, in CalendarUps
 			is_primary = excluded.is_primary,
 			default_reminders = excluded.default_reminders,
 			updated_at = excluded.updated_at`,
-		userID, in.GoogleConnectionID, trimLimit(googleID, 300), trimLimit(in.Summary, 300),
+		userID, in.GoogleConnectionID, googleID, trimLimit(in.Summary, 300),
 		trimLimit(in.Description, 2000), trimLimit(in.TimeZone, 100), trimLimit(in.Color, 20),
 		trimLimit(strings.ToLower(strings.TrimSpace(in.AccessRole)), 40),
 		boolInt(in.IsPrimary), boolInt(in.Selected), trimLimit(strings.TrimSpace(in.DefaultReminders), 200), ts, ts)
@@ -280,7 +280,7 @@ func (s *Store) Calendar(ctx context.Context, userID, calendarID int64) (Calenda
 
 // CalendarByGoogleID loads one calendar by the identifier Google knows it under.
 func (s *Store) CalendarByGoogleID(ctx context.Context, userID, connectionID int64, googleCalendarID string) (Calendar, error) {
-	googleID := strings.TrimSpace(googleCalendarID)
+	googleID := providerID(googleCalendarID)
 	if userID <= 0 || connectionID <= 0 || googleID == "" {
 		return Calendar{}, ErrNotFound
 	}
@@ -308,7 +308,7 @@ type MicrosoftCalendarUpsert struct {
 
 // UpsertMicrosoftCalendar records a calendar the Microsoft list sync returned.
 func (s *Store) UpsertMicrosoftCalendar(ctx context.Context, userID int64, in MicrosoftCalendarUpsert) (Calendar, error) {
-	remoteID := strings.TrimSpace(in.RemoteCalendarID)
+	remoteID := providerID(in.RemoteCalendarID)
 	if userID <= 0 || in.ConnectionID <= 0 || remoteID == "" {
 		return Calendar{}, ErrNotFound
 	}
@@ -325,7 +325,7 @@ func (s *Store) UpsertMicrosoftCalendar(ctx context.Context, userID int64, in Mi
 			is_primary = excluded.is_primary,
 			online_meeting_providers = excluded.online_meeting_providers,
 			updated_at = excluded.updated_at`,
-		userID, in.ConnectionID, trimLimit(remoteID, 600), trimLimit(in.Summary, 300),
+		userID, in.ConnectionID, remoteID, trimLimit(in.Summary, 300),
 		trimLimit(in.Color, 20), trimLimit(strings.ToLower(strings.TrimSpace(in.AccessRole)), 40),
 		boolInt(in.IsPrimary), boolInt(in.Selected),
 		trimLimit(strings.Join(cleanWords(in.OnlineMeetingProviders), " "), 300), ts, ts)
@@ -338,7 +338,7 @@ func (s *Store) UpsertMicrosoftCalendar(ctx context.Context, userID int64, in Mi
 // CalendarByMicrosoftID loads one calendar by the identifier Graph knows it
 // under.
 func (s *Store) CalendarByMicrosoftID(ctx context.Context, userID, connectionID int64, remoteCalendarID string) (Calendar, error) {
-	remoteID := strings.TrimSpace(remoteCalendarID)
+	remoteID := providerID(remoteCalendarID)
 	if userID <= 0 || connectionID <= 0 || remoteID == "" {
 		return Calendar{}, ErrNotFound
 	}

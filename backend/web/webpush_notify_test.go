@@ -407,3 +407,11 @@ func saveNotifierTestSubscription(t *testing.T, ctx context.Context, db *store.S
 	}
 	return sub
 }
+
+func TestPushTextIsCutBetweenCharacters(t *testing.T) {
+	for max, want := range map[int]string{3: "aü", 2: "a", 7: "aü...", 10: "aüüü...", 20: "aüüüüüü"} {
+		if got := truncateWebPushText("aüüüüüü", max); got != want {
+			t.Errorf("max %d = %q, want %q", max, got, want)
+		}
+	}
+}

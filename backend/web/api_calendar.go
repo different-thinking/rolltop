@@ -12,6 +12,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -200,6 +201,16 @@ func calendarDefaultReminderMinutes(calendar store.Calendar) []int {
 	return minutes
 }
 
+// webLink hands the calendar only an address a browser opens as a page. The
+// join link of a meeting can come from whoever sent the invitation.
+func webLink(raw string) string {
+	target, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || target.Host == "" || (target.Scheme != "https" && target.Scheme != "http") {
+		return ""
+	}
+	return target.String()
+}
+
 func apiCalendarEventFromStore(event store.CalendarEvent) apiCalendarEvent {
 	remindersDefault, reminderMinutes := store.DecodeCalendarReminders(event.Reminders)
 	if reminderMinutes == nil {
@@ -233,7 +244,7 @@ func apiCalendarEventFromStore(event store.CalendarEvent) apiCalendarEvent {
 		OrganizerName:    event.OrganizerName,
 		Attendees:        attendees,
 		MyResponse:       event.MyResponse,
-		HTMLLink:         event.HTMLLink,
+		HTMLLink:         webLink(event.HTMLLink),
 		LinkPrimary:      event.Linked() && event.LinkPrimary,
 		LinkMasked:       event.Linked() && event.LinkMasked,
 		AlsoIn:           []apiCalendarEventCopy{},
@@ -242,7 +253,7 @@ func apiCalendarEventFromStore(event store.CalendarEvent) apiCalendarEvent {
 
 		OnlineMeeting:         event.OnlineMeeting,
 		OnlineMeetingProvider: event.OnlineMeetingProvider,
-		OnlineMeetingURL:      event.OnlineMeetingURL,
+		OnlineMeetingURL:      webLink(event.OnlineMeetingURL),
 		Travel:                event.LinkTravel,
 	}
 }

@@ -1470,7 +1470,7 @@ func pageOffset(pageToken string) int {
 func snippet(text string) string {
 	text = strings.Join(strings.Fields(text), " ")
 	if len(text) > 180 {
-		return text[:180]
+		return strings.ToValidUTF8(text[:180], "")
 	}
 	return text
 }

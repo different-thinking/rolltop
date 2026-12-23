@@ -45,10 +45,16 @@ func clippedEmailBody(bodyHTML, bodyText string, previousBodies []string) (strin
 
 // hasRemoteImages says whether a body asks for remote pictures, which is what
 // the reader is offered to load. It asks the code that finds them for loading,
-// so a picture cannot be held back without anybody being told.
+// so a picture cannot be held back without anybody being told. A body nested too
+// deeply to be read is offered as soon as it names an address: that is a long
+// thread, and the newest message in it is shown and loaded on its own.
 func hasRemoteImages(bodyHTML string) bool {
-	bodyHTML = htmlCommentRE.ReplaceAllString(resolveRefsAgainstDeclaredBase(bodyHTML), "")
-	return len(remoteimages.Extract(fontFaceRE.ReplaceAllString(bodyHTML, ""))) > 0
+	bodyHTML = fontFaceRE.ReplaceAllString(bodyHTML, "")
+	pictures, err := remoteimages.Extract(bodyHTML)
+	if err != nil {
+		return containsRemoteRef(bodyHTML)
+	}
+	return len(pictures) > 0
 }
 
 func preferTextOverClippedHTML(displayHTML, displayText string) bool {

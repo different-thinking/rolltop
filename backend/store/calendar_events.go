@@ -163,12 +163,36 @@ type CalendarEventRef struct {
 	RemindersRead bool
 }
 
+// maxProviderIDBytes bounds an identifier a provider chose. Google's go up to
+// 1024 characters: the id of an event that came in as an invitation is made
+// from the invitation's own UID, and the id of a subscribed calendar from its
+// address. A shorter limit stored a row under an id nothing found again.
+const maxProviderIDBytes = 1024
+
+// providerID is the one spelling of a provider's identifier, for the row that
+// stores it and for every query that looks it up.
+func providerID(value string) string {
+	return trimLimit(value, maxProviderIDBytes)
+}
+
+// The title and the notes of an event are written back whole when it is
+// edited, so what is stored has to hold what Google does: 8192 characters of
+// notes, four bytes each at most.
+const (
+	maxEventTitleBytes = 4096
+	maxEventNotesBytes = 32768
+)
+
+// maxEventLinkBytes bounds a link of an event. Google's holds the event's id in
+// base64, and a link cut off anywhere leads nowhere.
+const maxEventLinkBytes = 4096
+
 // UpsertCalendarEvent stores one occurrence, replacing the mirror if it exists.
 // Google is the leading system for events, so the incoming copy is the whole
 // truth: folding the old row back in would make a field cleared at Google
 // unrepresentable here.
 func (s *Store) UpsertCalendarEvent(ctx context.Context, userID int64, event CalendarEvent) (CalendarEvent, error) {
-	externalID := strings.TrimSpace(event.ExternalID)
+	externalID := providerID(event.ExternalID)
 	if userID <= 0 || event.CalendarID <= 0 || externalID == "" {
 		return CalendarEvent{}, ErrNotFound
 	}
@@ -207,17 +231,17 @@ func (s *Store) UpsertCalendarEvent(ctx context.Context, userID int64, event Cal
 			link_travel = excluded.link_travel,
 			reminders = excluded.reminders,
 			updated_at = excluded.updated_at`,
-		userID, event.CalendarID, trimLimit(externalID, 300), trimLimit(event.ETag, 200),
-		trimLimit(event.ICalUID, 300), trimLimit(event.Summary, 500),
-		trimLimit(event.Description, 20000), trimLimit(event.Location, 1000),
+		userID, event.CalendarID, externalID, trimLimit(event.ETag, 200),
+		providerID(event.ICalUID), trimLimit(event.Summary, maxEventTitleBytes),
+		trimLimit(event.Description, maxEventNotesBytes), trimLimit(event.Location, maxEventTitleBytes),
 		trimLimit(strings.TrimSpace(event.Status), 40), timeUnix(event.StartAt), timeUnix(event.EndAt),
-		boolInt(event.AllDay), trimLimit(event.TimeZone, 100), trimLimit(event.RecurringEventID, 300),
-		cleanEmail(event.OrganizerEmail), trimLimit(event.OrganizerName, 300),
+		boolInt(event.AllDay), trimLimit(event.TimeZone, 100), providerID(event.RecurringEventID),
+		trimLimit(cleanEmail(event.OrganizerEmail), 320), trimLimit(event.OrganizerName, 300),
 		encodeAttendees(event.Attendees), trimLimit(strings.TrimSpace(event.MyResponse), 40),
-		trimLimit(event.HTMLLink, 1000), timeUnix(event.RemoteUpdatedAt),
+		trimLimit(event.HTMLLink, maxEventLinkBytes), timeUnix(event.RemoteUpdatedAt),
 		trimLimit(strings.TrimSpace(event.LinkKey), 100), boolInt(event.LinkPrimary),
 		boolInt(event.OnlineMeeting), trimLimit(strings.TrimSpace(event.OnlineMeetingProvider), 60),
-		trimLimit(strings.TrimSpace(event.OnlineMeetingURL), 2000),
+		trimLimit(event.OnlineMeetingURL, maxEventLinkBytes),
 		boolInt(event.Linked() && event.LinkMasked), storedTravel(event),
 		trimLimit(strings.TrimSpace(event.Reminders), 200), ts, ts)
 	if err != nil {
@@ -376,7 +400,7 @@ func (s *Store) ListCalendarEventsByICalUID(ctx context.Context, userID int64, u
 	clean := make([]string, 0, len(uids))
 	seen := map[string]bool{}
 	for _, uid := range uids {
-		uid = strings.TrimSpace(uid)
+		uid = providerID(uid)
 		if uid == "" || seen[uid] {
 			continue
 		}
@@ -419,7 +443,7 @@ func (s *Store) ListCalendarEventsByICalUID(ctx context.Context, userID int64, u
 
 // CalendarEventByExternalID loads the mirror of one Google event.
 func (s *Store) CalendarEventByExternalID(ctx context.Context, userID, calendarID int64, externalID string) (CalendarEvent, error) {
-	externalID = strings.TrimSpace(externalID)
+	externalID = providerID(externalID)
 	if userID <= 0 || calendarID <= 0 || externalID == "" {
 		return CalendarEvent{}, ErrNotFound
 	}
@@ -445,7 +469,7 @@ func (s *Store) DeleteCalendarEvent(ctx context.Context, userID, eventID int64) 
 // reports whether there was one. A tombstone for an event Rolltop never had is
 // normal on a delta and is not an error.
 func (s *Store) DeleteCalendarEventByExternalID(ctx context.Context, userID, calendarID int64, externalID string) (bool, error) {
-	externalID = strings.TrimSpace(externalID)
+	externalID = providerID(externalID)
 	if userID <= 0 || calendarID <= 0 || externalID == "" {
 		return false, nil
 	}

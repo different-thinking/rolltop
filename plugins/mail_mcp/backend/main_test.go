@@ -486,3 +486,9 @@ func TestConsentRouteOptsOutOfTheHostCSRFCheck(t *testing.T) {
 		t.Fatalf("%q must set SkipCSRFCheck: its consent form sends no CSRF token, so the host would refuse every authorization", wantPath)
 	}
 }
+
+func TestSnippetIsCutBetweenCharacters(t *testing.T) {
+	if got, want := snippet("x"+strings.Repeat("ü", 100)), "x"+strings.Repeat("ü", 89); got != want {
+		t.Fatalf("snippet = %q", got)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"rolltop/backend/cssref"
 	"rolltop/backend/htmltag"
 	"rolltop/backend/remoteimages"
 	"rolltop/backend/store"
@@ -350,8 +351,6 @@ func normalizeProtocolRelativeRemoteRefs(value string) string {
 
 var (
 	styleBlockRE     = regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style>`)
-	cssImportRuleRE  = regexp.MustCompile(`(?is)@import\s+(?:url\(\s*("[^"]*"|'[^']*'|[^'")\s]*)\s*\)|("[^"]*"|'[^']*'))[^;]*;?`)
-	cssURLTokenRE    = regexp.MustCompile(`(?is)url\(\s*("([^"]*)"|'([^']*)'|([^'")\s]+))\s*\)`)
 	remoteRefSchemes = []string{"http://", "https://", "//"}
 	// Attributes the browser fetches on its own, whatever the element is.
 	remoteFetchAttrs = map[string]bool{"src": true, "srcset": true, "lowsrc": true, "dynsrc": true, "poster": true, "background": true}
@@ -422,44 +421,29 @@ func neutralizeUnresolvableRefs(bodyHTML string) string {
 // already knows how to read: an absolute URL is remote, and remote is decided
 // by whether the reader allowed images. What is left relative afterwards had no
 // base to resolve against and is dropped as unresolvable.
+//
+// The element goes whatever it says. A string in a custom property is no address
+// until a function takes it, so only a base that is gone keeps it off the
+// sender's server.
 func resolveRefsAgainstDeclaredBase(bodyHTML string) string {
-	base, ok := declaredBase(bodyHTML)
-	if !ok {
+	if !strings.Contains(strings.ToLower(bodyHTML), "<base") {
 		return bodyHTML
 	}
-	bodyHTML = styleBlockRE.ReplaceAllStringFunc(bodyHTML, func(css string) string {
-		return resolveCSSRefs(css, base, rawText)
-	})
+	base := remoteimages.Base(bodyHTML)
+	if base != nil {
+		bodyHTML = styleBlockRE.ReplaceAllStringFunc(bodyHTML, func(css string) string {
+			return resolveCSSRefs(css, base)
+		})
+	}
 	return htmltag.Replace(bodyHTML, func(tag string) string {
-		if htmltag.Name(tag) == "base" && strings.TrimSpace(htmltag.Attr(tag, "href")) != "" {
+		if htmltag.Name(tag) == "base" {
 			return removedTag
+		}
+		if base == nil {
+			return tag
 		}
 		return resolveTagRefs(tag, base)
 	})
-}
-
-// declaredBase reads the base the browser would use: the first <base> element
-// carrying an href, and only when that href names an origin of its own. A base
-// inside a comment sets nothing, and a relative one cannot move a reference off
-// this origin, so neither is read here.
-func declaredBase(bodyHTML string) (*url.URL, bool) {
-	if !strings.Contains(strings.ToLower(bodyHTML), "<base") {
-		return nil, false
-	}
-	href := ""
-	htmltag.Each(htmlCommentRE.ReplaceAllString(bodyHTML, ""), func(tag string) {
-		if href == "" && htmltag.Name(tag) == "base" {
-			href = strings.TrimSpace(html.UnescapeString(htmltag.Attr(tag, "href")))
-		}
-	})
-	if strings.HasPrefix(href, "//") {
-		href = "https:" + href
-	}
-	parsed, err := url.Parse(href)
-	if err != nil || !parsed.IsAbs() || parsed.Host == "" {
-		return nil, false
-	}
-	return parsed, true
 }
 
 func resolveTagRefs(tag string, base *url.URL) string {
@@ -468,14 +452,7 @@ func resolveTagRefs(tag string, base *url.URL) string {
 		lower := strings.ToLower(attrName)
 		switch {
 		case lower == "style":
-			// An attribute value reaches the CSS parser already decoded by the
-			// HTML one, so the URLs inside it are read - and written back -
-			// the way every other attribute is.
-			resolved := resolveCSSRefs(value, base, htmlEscapedText)
-			if resolved == value {
-				return "", false
-			}
-			return "style=" + htmltag.Quote(resolved, quote), true
+			return rewriteStyleAttr(value, quote, func(css string) string { return resolveCSSRefs(css, base) })
 		case lower == "srcset":
 			resolved, changed := resolvedSrcset(value, base)
 			if !changed {
@@ -493,22 +470,9 @@ func resolveTagRefs(tag string, base *url.URL) string {
 	})
 }
 
-func resolveCSSRefs(css string, base *url.URL, encoding refEncoding) string {
-	css = cssImportRuleRE.ReplaceAllStringFunc(css, func(rule string) string {
-		raw := strings.Trim(attrValueFromMatch(cssImportRuleRE.FindStringSubmatch(rule), 1), `"'`)
-		resolved, changed := resolvedRef(raw, base, encoding)
-		if !changed {
-			return rule
-		}
-		return strings.Replace(rule, raw, resolved, 1)
-	})
-	return cssURLTokenRE.ReplaceAllStringFunc(css, func(token string) string {
-		raw := attrValueFromMatch(cssURLTokenRE.FindStringSubmatch(token), 2)
-		resolved, changed := resolvedRef(raw, base, encoding)
-		if !changed {
-			return token
-		}
-		return "url(" + resolved + ")"
+func resolveCSSRefs(css string, base *url.URL) string {
+	return cssref.Rewrite(css, func(address string) (string, bool) {
+		return resolvedRef(address, base, rawText)
 	})
 }
 
@@ -583,11 +547,7 @@ func neutralizeTagRefs(tag string, filter refFilter) string {
 		lower := strings.ToLower(attrName)
 		switch {
 		case lower == "style":
-			neutralized := neutralizeFilteredCSS(value, filter)
-			if neutralized == value {
-				return "", false
-			}
-			return "style=" + htmltag.Quote(neutralized, quote), true
+			return rewriteStyleAttr(value, quote, func(css string) string { return neutralizeFilteredCSS(css, filter) })
 		case lower == "srcset":
 			kept, removed := withoutFilteredSrcsetCandidates(value, filter)
 			if !removed {
@@ -608,22 +568,20 @@ func neutralizeTagRefs(tag string, filter refFilter) string {
 	})
 }
 
+// rewriteStyleAttr hands a style attribute to rewrite as the CSS parser gets it,
+// which is with its entities read.
+func rewriteStyleAttr(value, quote string, rewrite func(css string) string) (string, bool) {
+	css := html.UnescapeString(value)
+	rewritten := rewrite(css)
+	if rewritten == css {
+		return "", false
+	}
+	return "style=" + htmltag.Quote(html.EscapeString(rewritten), quote), true
+}
+
 func neutralizeFilteredCSS(css string, filter refFilter) string {
-	css = cssImportRuleRE.ReplaceAllStringFunc(css, func(rule string) string {
-		if filter.blocks(attrValueFromMatch(cssImportRuleRE.FindStringSubmatch(rule), 1)) {
-			return ""
-		}
-		return rule
-	})
-	return cssURLTokenRE.ReplaceAllStringFunc(css, func(token string) string {
-		if !filter.blocks(attrValueFromMatch(cssURLTokenRE.FindStringSubmatch(token), 2)) {
-			return token
-		}
-		// "none" is the one replacement that stays inert in every context a
-		// url() token can appear in: it is a valid background or list image and
-		// it makes an @font-face src declaration invalid, so the rule is
-		// dropped instead of fetched.
-		return "none"
+	return cssref.Rewrite(css, func(address string) (string, bool) {
+		return "", filter.blocks(address)
 	})
 }
 
@@ -648,11 +606,16 @@ func withoutFilteredSrcsetCandidates(value string, filter refFilter) (string, bo
 }
 
 // containsRemoteRef says whether a body can name a remote address at all. A
-// browser takes a backslash in one for a slash.
+// browser takes a backslash in one for a slash and passes over white space that a
+// CSS escape ends with or a line break leaves inside.
 func containsRemoteRef(value string) bool {
-	value = strings.ReplaceAll(html.UnescapeString(value), `\`, "/")
-	return strings.Contains(value, "//")
+	value = strings.Join(strings.Fields(html.UnescapeString(value)), "")
+	value = escapedSlashRE.ReplaceAllString(value, "/")
+	return strings.Contains(strings.ReplaceAll(value, `\`, "/"), "//")
 }
+
+// escapedSlashRE matches a slash of either kind written as a CSS escape.
+var escapedSlashRE = regexp.MustCompile(`(?i)\\0{0,4}(2f|5c)`)
 
 func isRemoteRef(value string) bool {
 	if remoteimages.Address(value) != "" {
@@ -697,20 +660,6 @@ func isUnresolvableRef(value string) bool {
 		}
 	}
 	return true
-}
-
-// attrValueFromMatch reads the first non-empty alternative of a quoted or
-// unquoted capture group starting at start.
-func attrValueFromMatch(match []string, start int) string {
-	if len(match) <= start {
-		return ""
-	}
-	for _, candidate := range match[start:] {
-		if strings.TrimSpace(candidate) != "" {
-			return strings.TrimSpace(candidate)
-		}
-	}
-	return ""
 }
 
 func escapeBlockedRef(value string) string {

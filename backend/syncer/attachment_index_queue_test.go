@@ -610,7 +610,9 @@ func TestRunnerDelayedContinuationReachesHealthyNextPage(t *testing.T) {
 	}
 	fixture.service.Search = searchService
 	fixture.service.Fetcher = fetcher
-	fixture.service.attachmentIndexContinuationDelay = 80 * time.Millisecond
+	// The checks that the next page has not started poll the database; on a
+	// loaded machine they alone have taken more than half a second.
+	fixture.service.attachmentIndexContinuationDelay = 3 * time.Second
 	runner := NewRunnerWithContext(ctx, fixture.service)
 
 	if !runner.StartAttachmentIndex(fixture.userID) {

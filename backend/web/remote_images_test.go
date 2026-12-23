@@ -134,17 +134,64 @@ func TestEveryAllowedPictureStaysOffTheSendersServer(t *testing.T) {
 		"many":      many.String() + `<p style="background:url(https://img.example.test/last.png)">x</p>`,
 		"commented": commented.String() + `<img src="https://img.example.test/seen.png">`,
 		"base":      `<base href="https://img.example.test/a/"><img src="hero.png"><p style="background:url(bg.png)">x</p>`,
+		"no base":   `<base href=""><base href="https://img.example.test/"><img src="hero.png"><img src="https://img.example.test/p.png">`,
+		"svg base":  `<svg><base href="https://img.example.test/"></base></svg><img src="hero.png"><img src="https://img.example.test/p.png">`,
+		"text base": `<textarea><base href="https://img.example.test/"></textarea><img src="hero.png"><img src="https://img.example.test/p.png">`,
 	} {
-		doc := emailDocumentWithInlineAttachments(f.server.routeRemoteImages(ctx, user.ID, body, nil), "", true, nil, nil)
-		if strings.Contains(doc, "img.example.test") {
-			t.Errorf("%s: a picture is left at the sender's address", name)
+		routed, ok := f.server.routeRemoteImages(ctx, user.ID, body, nil)
+		doc := emailDocumentWithInlineAttachments(routed, "", ok, nil, nil)
+		if strings.Contains(strings.ReplaceAll(doc, `&lt;base href=&#34;https://img.example.test/`, ""), "img.example.test") {
+			t.Errorf("%s: a picture is left at the sender's address\n%.300s", name, doc[strings.Index(doc, "<body>"):])
 		}
 		if !strings.Contains(doc, remoteimages.CachedURLPrefix) {
 			t.Errorf("%s: no picture leads to the image route", name)
 		}
 	}
-	seen := f.server.routeRemoteImages(ctx, user.ID, commented.String()+`<img src="https://img.example.test/seen.png">`, nil)
+	seen, _ := f.server.routeRemoteImages(ctx, user.ID, commented.String()+`<img src="https://img.example.test/seen.png">`, nil)
 	if !strings.Contains(seen, remoteimages.CachedURL(remoteimages.Hash("https://img.example.test/seen.png"))) {
 		t.Error("pictures in comments took the place of a visible one")
+	}
+}
+
+// A rule holds however the sender spells the reference, and a body that cannot be
+// read for certain is shown without its pictures.
+func TestABlockedPictureIsTakenOutHoweverItIsWritten(t *testing.T) {
+	f := newTwoFactorFixture(t)
+	f.server.blobs = blob.New(t.TempDir())
+	user := f.user("me@example.test", false)
+	rules := []string{`img\.example\.test`}
+	for _, body := range []string{
+		`<img src="https://img.example.test/p.png">`,
+		`<p style="background:\75rl(https://img.example.test/p.png)">x</p>`,
+		`<style>p{background:image-set("https://img.example.test/p.png" 1x)}</style>`,
+		`<svg><rect mask="url(https://img.example.test/p.png)"/></svg>`,
+	} {
+		routed, ok := f.server.routeRemoteImages(t.Context(), user.ID, body, rules)
+		if !ok || strings.Contains(routed, "img.example.test") || strings.Contains(routed, remoteimages.CachedURLPrefix) {
+			t.Errorf("%s\n=> %v %s", body, ok, routed)
+		}
+	}
+	deep := strings.Repeat("<b>", 1000) + `<img src="https://img.example.test/p.png">`
+	if _, ok := f.server.routeRemoteImages(t.Context(), user.ID, deep, nil); ok {
+		t.Error("a body too deep to read is shown with its pictures")
+	}
+}
+
+// A string in a custom property is measured from the base like any reference, so
+// no spelling of one may outlast the document.
+func TestNoDeclaredBaseIsLeftInTheDocument(t *testing.T) {
+	for _, href := range []string{
+		"https://img.example.test/", `https:\\img.example.test/`, "https:///img.example.test/", "http:img.example.test/",
+		"ht\ntps://img.example.test/", "&#1;https://img.example.test/", "https://img.example.test/a%zz/", "",
+	} {
+		body := `<base href="` + href + `"><p style="--p:'p.png';background:image-set(var(--p) 1x)">x</p>`
+		doc := emailDocumentWithInlineAttachments(body, "", true, nil, nil)
+		if doc = doc[strings.Index(doc, "<body>"):]; strings.Contains(doc, "<base") {
+			t.Errorf("base %q is left: %s", href, doc)
+		}
+	}
+	got := resolveRefsAgainstDeclaredBase(`<base href="https:\\img.example.test/a/"><img src="p.png">`)
+	if !strings.Contains(got, `src="https://img.example.test/a/p.png"`) {
+		t.Errorf("resolved against another base than the browser's: %s", got)
 	}
 }
