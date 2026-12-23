@@ -202,6 +202,11 @@ func TestBlockedPicturesAreAlwaysOffered(t *testing.T) {
 	if !hasRemoteImages(`<img src="https://img.example.test/p.png">` + quoted) {
 		t.Error("the picture of a long thread is not offered")
 	}
+	for _, css := range []string{`url(https:\2f\2f img.example.test/p.png)`, `url(https:\00002F\/img.example.test/p.png)`} {
+		if !hasRemoteImages(`<p style="background:` + css + `">x</p>` + quoted) {
+			t.Errorf("%s in a long thread is not offered", css)
+		}
+	}
 	if hasRemoteImages(`<img src="cid:logo">` + quoted) {
 		t.Error("a long thread without an address offers pictures")
 	}

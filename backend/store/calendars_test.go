@@ -766,6 +766,34 @@ func TestCreateContactIsNamedByWhatIsStored(t *testing.T) {
 	}
 }
 
+// A detail with nothing in it is not stored, so it cannot be the primary one.
+func TestCreateContactKeepsAPrimaryAndWholeLinks(t *testing.T) {
+	db, ctx := openCalendarStore(t)
+	userID := mustUser(t, db, ctx, "primary@example.test")
+	link := "https://example.test/?signature=" + strings.Repeat("s", 3000)
+	c, err := db.CreateContact(ctx, userID, Contact{
+		Emails:    []ContactEmail{{Email: "\x00", IsPrimary: true}, {Email: "a@example.test"}},
+		Phones:    []ContactPhone{{Number: "\x00", IsPrimary: true}, {Number: "555-0100"}},
+		Addresses: []ContactAddress{{Street: "\x00", IsPrimary: true}, {Street: "Street 1"}},
+		URLs:      []ContactURL{{URL: "\x00", IsPrimary: true}, {URL: link}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, err = db.GetContactForUser(ctx, userID, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Emails) != 1 || len(c.Phones) != 1 || len(c.Addresses) != 1 || len(c.URLs) != 1 {
+		t.Fatalf("stored %d emails, %d phones, %d addresses, %d links", len(c.Emails), len(c.Phones), len(c.Addresses), len(c.URLs))
+	}
+	if !c.Emails[0].IsPrimary || !c.Phones[0].IsPrimary || !c.Addresses[0].IsPrimary || !c.URLs[0].IsPrimary {
+		t.Errorf("a list has no primary: %+v", c)
+	}
+	if c.URLs[0].URL != link || c.DisplayName != "a@example.test" {
+		t.Errorf("name %q, link of %d bytes", c.DisplayName, len(c.URLs[0].URL))
+	}
+}
+
 func TestTrimLimitLeavesNoSpaceAround(t *testing.T) {
 	for value, want := range map[string]string{"\x00 a": "a", "abc def": "abc", " \x00 ": "", "aüüüü": "aü"} {
 		if got := trimLimit(value, 4); got != want {

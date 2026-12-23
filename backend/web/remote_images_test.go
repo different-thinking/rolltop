@@ -134,11 +134,14 @@ func TestEveryAllowedPictureStaysOffTheSendersServer(t *testing.T) {
 		"many":      many.String() + `<p style="background:url(https://img.example.test/last.png)">x</p>`,
 		"commented": commented.String() + `<img src="https://img.example.test/seen.png">`,
 		"base":      `<base href="https://img.example.test/a/"><img src="hero.png"><p style="background:url(bg.png)">x</p>`,
+		"no base":   `<base href=""><base href="https://img.example.test/"><img src="hero.png"><img src="https://img.example.test/p.png">`,
+		"svg base":  `<svg><base href="https://img.example.test/"></base></svg><img src="hero.png"><img src="https://img.example.test/p.png">`,
+		"text base": `<textarea><base href="https://img.example.test/"></textarea><img src="hero.png"><img src="https://img.example.test/p.png">`,
 	} {
 		routed, ok := f.server.routeRemoteImages(ctx, user.ID, body, nil)
 		doc := emailDocumentWithInlineAttachments(routed, "", ok, nil, nil)
-		if strings.Contains(doc, "img.example.test") {
-			t.Errorf("%s: a picture is left at the sender's address", name)
+		if strings.Contains(strings.ReplaceAll(doc, `&lt;base href=&#34;https://img.example.test/`, ""), "img.example.test") {
+			t.Errorf("%s: a picture is left at the sender's address\n%.300s", name, doc[strings.Index(doc, "<body>"):])
 		}
 		if !strings.Contains(doc, remoteimages.CachedURLPrefix) {
 			t.Errorf("%s: no picture leads to the image route", name)

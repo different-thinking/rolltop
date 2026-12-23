@@ -121,11 +121,10 @@ func TestReplaceReachesWhatABrowserLoads(t *testing.T) {
 		"attribute in comment": `<!-- <a title=" --><img src="` + p + `"><!-- "> -->`,
 		"attribute in text":    `<textarea><a title="</textarea><img src=` + p + `>">x`,
 		"end tag":              `</p title='><i title="'><img src=` + p + `>">`,
-		"written out as code":  `<noscript>&lt;img src=` + p + `&gt;</noscript>`,
 		"changes when read":    `<svg></p><style><a id="</style><img src=` + p + `>">`,
 		"base":                 `<!--<base href="https://other.example.test/">--><base href="https://img.example.test/"><img src="p.png">`,
 	} {
-		if found, _ := Extract(body); len(found) == 0 && name != "written out as code" {
+		if found, _ := Extract(body); len(found) == 0 {
 			t.Errorf("%s: nothing found", name)
 		}
 		got, err := Replace(body, func(string) (string, bool) { return CachedURLPrefix + "x", true })
@@ -144,6 +143,24 @@ func TestReplaceKeepsTheRestOfTheMessage(t *testing.T) {
 	want := `<html dir="rtl"><body bgcolor="#eee"><p style="font-family:&#39;Open Sans&#39;">a &amp; b</p><img src="cid:x" alt="a &gt; b"/><a href="https://example.test/?a=1&amp;copy=2">c</a>`
 	if err != nil || got != want {
 		t.Errorf("%v\n got %s\nwant %s", err, got, want)
+	}
+}
+
+// Text about markup stays text when the body is written out again.
+func TestReplaceKeepsMarkupWrittenAsText(t *testing.T) {
+	const text = `&lt;img src=https://img.example.test/p.png&gt;`
+	for _, tag := range []string{"noscript", "xmp", "p"} {
+		body := "<" + tag + ">" + text + "</" + tag + ">"
+		if tag == "xmp" {
+			body = `<xmp><img src=https://img.example.test/p.png></xmp>`
+		}
+		got, err := Replace(body, func(address string) (string, bool) {
+			t.Errorf("%s: asked for %s", tag, address)
+			return "", true
+		})
+		if err != nil || !strings.Contains(got, text) {
+			t.Errorf("%s: %v %s", tag, err, got)
+		}
 	}
 }
 

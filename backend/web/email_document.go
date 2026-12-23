@@ -429,7 +429,7 @@ func resolveRefsAgainstDeclaredBase(bodyHTML string) string {
 	if !strings.Contains(strings.ToLower(bodyHTML), "<base") {
 		return bodyHTML
 	}
-	base := declaredBase(bodyHTML)
+	base := remoteimages.Base(bodyHTML)
 	if base != nil {
 		bodyHTML = styleBlockRE.ReplaceAllStringFunc(bodyHTML, func(css string) string {
 			return resolveCSSRefs(css, base)
@@ -444,24 +444,6 @@ func resolveRefsAgainstDeclaredBase(bodyHTML string) string {
 		}
 		return resolveTagRefs(tag, base)
 	})
-}
-
-// declaredBase reads the base the browser would use: the first <base> element
-// carrying an href, and only when that href names an origin of its own. A base
-// inside a comment sets nothing, and a relative one cannot move a reference off
-// this origin, so neither is read here.
-func declaredBase(bodyHTML string) *url.URL {
-	href := ""
-	htmltag.Each(htmlCommentRE.ReplaceAllString(bodyHTML, ""), func(tag string) {
-		if href == "" && htmltag.Name(tag) == "base" {
-			href = strings.TrimSpace(html.UnescapeString(htmltag.Attr(tag, "href")))
-		}
-	})
-	parsed, err := url.Parse(remoteimages.Address(href))
-	if err != nil || parsed.Host == "" {
-		return nil
-	}
-	return parsed
 }
 
 func resolveTagRefs(tag string, base *url.URL) string {
@@ -626,9 +608,12 @@ func withoutFilteredSrcsetCandidates(value string, filter refFilter) (string, bo
 // containsRemoteRef says whether a body can name a remote address at all. A
 // browser takes a backslash in one for a slash.
 func containsRemoteRef(value string) bool {
-	value = strings.ReplaceAll(html.UnescapeString(value), `\`, "/")
-	return strings.Contains(value, "//")
+	value = escapedSlashRE.ReplaceAllString(html.UnescapeString(value), "/")
+	return strings.Contains(strings.ReplaceAll(value, `\`, "/"), "//")
 }
+
+// escapedSlashRE matches a slash of either kind written as a CSS escape.
+var escapedSlashRE = regexp.MustCompile(`(?i)\\0{0,4}(2f|5c)`)
 
 func isRemoteRef(value string) bool {
 	if remoteimages.Address(value) != "" {

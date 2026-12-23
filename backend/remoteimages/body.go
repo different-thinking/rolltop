@@ -163,6 +163,14 @@ func (w walker) node(n *html.Node) bool {
 		if w.rewrites {
 			n.Data, n.DataAtom = "pre", atom.Pre
 		}
+	case "base":
+		// One that sets nothing here must not set something for a later reader.
+		return !w.rewrites || w.base != nil
+	case "noscript":
+		// Its text is written out unescaped and would come back as markup.
+		if w.rewrites && n.Namespace == "" {
+			n.Data, n.DataAtom = "span", atom.Span
+		}
 	case "style":
 		w.style(n)
 	}
@@ -270,6 +278,17 @@ func (w walker) resolve(raw string) string {
 		return ""
 	}
 	return remoteAddress(w.base.ResolveReference(ref).String())
+}
+
+// Base returns the base a body declares for its relative addresses, nil when it
+// names no server of its own or the body cannot be read. Whoever resolves one
+// asks here: a base that only one reader sees sends a picture past the other.
+func Base(bodyHTML string) *url.URL {
+	doc, err := parse(bodyHTML)
+	if err != nil {
+		return nil
+	}
+	return documentBase(doc)
 }
 
 // documentBase returns the address the first <base> with one sets, when it

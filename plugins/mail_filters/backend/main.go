@@ -829,7 +829,11 @@ func applyActions(ctx context.Context, host plugins.StoredMessageHost, db *sql.D
 			// A forward that would loop is an expected outcome, not a failure;
 			// match the host's sentinel rather than its error text so a reworded
 			// message cannot silently reclassify a prevented loop as a failure.
+			// A read that could not be pushed stays the failure it is.
 			if errors.Is(err, plugins.ErrAlreadyForwarded) {
+				if readErr != "" {
+					return mustJSON(results), false, statusFailed, readErr
+				}
 				return mustJSON(results), false, statusLoop, err.Error()
 			}
 			return mustJSON(results), false, statusFailed, err.Error()

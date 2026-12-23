@@ -1239,7 +1239,9 @@ const (
 	maxContactDetailBytes = 2000
 )
 
-// clipContactDetails makes every detail row text the database stores.
+// clipContactDetails makes every detail row text the database stores and drops
+// the rows that hold nothing then, before one of them is taken for the primary.
+// A link stays whole: one cut short leads nowhere.
 func clipContactDetails(c *Contact) {
 	label := func(value *string) { *value = trimLimit(*value, maxContactLabelBytes) }
 	detail := func(value *string) { *value = trimLimit(*value, maxContactDetailBytes) }
@@ -1260,14 +1262,29 @@ func clipContactDetails(c *Contact) {
 	}
 	for i := range c.URLs {
 		label(&c.URLs[i].Label)
-		detail(&c.URLs[i].URL)
+		c.URLs[i].URL = trimLimit(c.URLs[i].URL, 0)
 	}
+	c.Emails = keepIf(c.Emails, func(item ContactEmail) bool { return NormalizeContactEmail(item.Email) != "" })
+	c.Phones = keepIf(c.Phones, func(item ContactPhone) bool { return item.Number != "" })
+	c.Addresses = keepIf(c.Addresses, func(item ContactAddress) bool {
+		return item.Street+item.Locality+item.Region+item.PostalCode+item.Country != ""
+	})
+	c.URLs = keepIf(c.URLs, func(item ContactURL) bool { return item.URL != "" })
+}
+
+// keepIf returns the items keep accepts and leaves the given slice as it is.
+func keepIf[T any](items []T, keep func(T) bool) []T {
+	var out []T
+	for _, item := range items {
+		if keep(item) {
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 // dedupeContactEmails keeps one entry per normalized address, the first, and
-// gives it the primary flag if any of its copies carried one. Entries that
-// normalize to nothing are left alone: replaceContactChildren drops them, and
-// collapsing them here would merge two unrelated malformed addresses.
+// gives it the primary flag if any of its copies carried one.
 func dedupeContactEmails(emails []ContactEmail) []ContactEmail {
 	if len(emails) < 2 {
 		return emails
@@ -1276,10 +1293,6 @@ func dedupeContactEmails(emails []ContactEmail) []ContactEmail {
 	index := map[string]int{}
 	for _, email := range emails {
 		key := NormalizeContactEmail(email.Email)
-		if key == "" {
-			out = append(out, email)
-			continue
-		}
 		if at, ok := index[key]; ok {
 			if email.IsPrimary {
 				out[at].IsPrimary = true

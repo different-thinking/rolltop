@@ -1206,15 +1206,16 @@ func TestEveryOutcomeOfAnActionIsRecorded(t *testing.T) {
 	db := st.DB()
 	ctx := context.Background()
 	user, account, mailbox := mailFilterFixture(t, st, "outcomes@example.test")
-	rule := insertRule(t, db, user.ID, "from:studio@example.test", Actions{ForwardTo: "bookkeeping@example.test", MoveMailboxID: mailbox.ID})
+	rule := insertRule(t, db, user.ID, "from:studio@example.test", Actions{MarkRead: true, ForwardTo: "bookkeeping@example.test", MoveMailboxID: mailbox.ID})
 	for i, test := range []struct {
-		forward, move error
-		want          string
+		read, forward, move error
+		want                string
 	}{
-		{nil, errors.New("Ordner geh\xf6rt jemand anderem\x00"), statusFailed},
-		{plugins.ErrAlreadyForwarded, nil, statusLoop},
+		{nil, nil, errors.New("Ordner geh\xf6rt jemand anderem\x00"), statusFailed},
+		{nil, plugins.ErrAlreadyForwarded, nil, statusLoop},
+		{errors.New("no connection"), plugins.ErrAlreadyForwarded, nil, statusFailed},
 	} {
-		host := &fakeFilterHost{store: st, matches: map[string]bool{"from:studio@example.test": true}, forwardErr: test.forward, moveErr: test.move}
+		host := &fakeFilterHost{store: st, matches: map[string]bool{"from:studio@example.test": true}, readErr: test.read, forwardErr: test.forward, moveErr: test.move}
 		msg := storedMessage(user.ID, account.ID, mailbox.ID, int64(501+i), time.Now().UTC())
 		if _, err := evaluateRule(ctx, host, db, rule, &msg, inboundPass(), 0); err != nil {
 			t.Fatal(err)
