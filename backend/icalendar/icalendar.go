@@ -78,13 +78,13 @@ type Event struct {
 	recurrenceID *resolvedTime
 }
 
-// Calendar is one VCALENDAR object.
+// Calendar is one VCALENDAR object, or a file of them (ParseFile).
 type Calendar struct {
 	// Method is the iTIP method -- REQUEST for an invitation, CANCEL for a
 	// cancellation, PUBLISH for a plain shared event -- upper case, or empty.
 	Method string
 	Events []Event
-	// More says the object holds events beyond the ones read (maxEvents).
+	// More says there are events beyond the ones read (maxEvents).
 	More bool
 }
 
@@ -125,17 +125,53 @@ func (c *component) all(name string) []property {
 
 // Parse reads every event of the first VCALENDAR in data.
 func Parse(data []byte) (Calendar, error) {
-	root := parseComponents(data)
-	var cal *component
-	for _, child := range root.children {
+	for _, child := range parseComponents(data).children {
 		if child.name == "VCALENDAR" {
-			cal = child
-			break
+			return readCalendar(child, maxEvents), nil
 		}
 	}
-	if cal == nil {
+	return Calendar{}, ErrNoCalendar
+}
+
+// ParseFile reads the events of every VCALENDAR in data as one calendar: an
+// exported file may hold one object per event, or be several files joined. The
+// objects share one limit on the events read. The method is the one all of
+// them name, and none when they differ; a cancellation among them is kept on
+// its events instead.
+func ParseFile(data []byte) (Calendar, error) {
+	out := Calendar{}
+	objects, methods := 0, 0
+	for _, child := range parseComponents(data).children {
+		if child.name != "VCALENDAR" {
+			continue
+		}
+		objects++
+		cal := readCalendar(child, maxEvents-len(out.Events))
+		out.More = out.More || cal.More
+		if len(cal.Events) == 0 {
+			continue
+		}
+		if cal.Method == "CANCEL" {
+			for i := range cal.Events {
+				cal.Events[i].Status = "CANCELLED"
+			}
+		}
+		if methods == 0 {
+			out.Method = cal.Method
+		} else if out.Method != cal.Method {
+			out.Method = ""
+		}
+		methods++
+		out.Events = append(out.Events, cal.Events...)
+	}
+	if objects == 0 {
 		return Calendar{}, ErrNoCalendar
 	}
+	return out, nil
+}
+
+// readCalendar reads one VCALENDAR and at most limit of its events.
+func readCalendar(cal *component, limit int) Calendar {
 	out := Calendar{}
 	if method, ok := cal.first("METHOD"); ok {
 		out.Method = strings.ToUpper(strings.TrimSpace(method.value))
@@ -156,13 +192,13 @@ func Parse(data []byte) (Calendar, error) {
 		if !ok {
 			continue
 		}
-		if len(out.Events) >= maxEvents {
+		if len(out.Events) >= limit {
 			out.More = true
 			break
 		}
 		out.Events = append(out.Events, event)
 	}
-	return out, nil
+	return out
 }
 
 // parseComponents unfolds the content lines and nests them by BEGIN/END. An

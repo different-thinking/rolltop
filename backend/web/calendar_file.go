@@ -42,10 +42,10 @@ func (s *Server) apiCalendarFile(w http.ResponseWriter, r *http.Request, user st
 		writeAPIError(w, http.StatusBadRequest, "The calendar file could not be read.")
 		return
 	}
-	calendar, err := icalendar.Parse(mailparse.DecodeCalendar(data, ""))
+	calendar, err := icalendar.ParseFile(mailparse.DecodeCalendar(data, ""))
 	if err != nil {
 		writeAPIError(w, http.StatusUnprocessableEntity, "This is not a calendar file.")
 		return
 	}
-	s.writeCalendarCard(w, r, user, calendar.Method, calendar.Events, calendar.More, false)
+	s.writeCalendarCard(w, r, user, calendar, false)
 }

@@ -16,7 +16,7 @@ import { Icon } from "../../components/Icon";
 import { loadAndroidSharedFiles } from "../../lib/androidNative";
 import { messageFromError } from "../../lib/errors";
 import { organizerURL } from "../../lib/routes";
-import { CalendarCard } from "../mail/MessageCalendarCard";
+import { CalendarCard, offersAdding } from "../mail/MessageCalendarCard";
 
 /** maxCalendarFileBytes is the server's limit (backend/web/calendar_file.go),
  * asked here first because a refused upload may only show as a lost
@@ -47,30 +47,31 @@ export function CalendarFileView({
   /** reading numbers the attempts, so an answer for a file the reader has
    * already replaced is dropped. */
   const reading = useRef(0);
+  /** The token at the time of the request. A new one must not start the effect
+   * below again: the app gives a file away once. */
+  const csrfRef = useRef(csrf);
+  csrfRef.current = csrf;
 
-  const read = useCallback(
-    async (next: File) => {
-      const attempt = ++reading.current;
-      setFile(next);
-      setCalendar(null);
-      setProblem("");
-      if (next.size > maxCalendarFileBytes) {
-        setLoading(false);
-        setProblem("This calendar file is too large to open.");
-        return;
-      }
-      setLoading(true);
-      try {
-        const data = await api.readCalendarFile(csrf, next);
-        if (attempt === reading.current) setCalendar(data);
-      } catch (err) {
-        if (attempt === reading.current) setProblem(messageFromError(err));
-      } finally {
-        if (attempt === reading.current) setLoading(false);
-      }
-    },
-    [csrf]
-  );
+  const read = useCallback(async (next: File) => {
+    const attempt = ++reading.current;
+    setFile(next);
+    setCalendar(null);
+    setProblem("");
+    if (next.size > maxCalendarFileBytes) {
+      setLoading(false);
+      setProblem("This calendar file is too large to open.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const data = await api.readCalendarFile(csrfRef.current, next);
+      if (attempt === reading.current) setCalendar(data);
+    } catch (err) {
+      if (attempt === reading.current) setProblem(messageFromError(err));
+    } finally {
+      if (attempt === reading.current) setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (!shareID) return;
@@ -116,7 +117,7 @@ export function CalendarFileView({
             {calendar.more ? (
               <p className="muted">Only the first {calendar.events.length} events are shown. The file holds more.</p>
             ) : null}
-            {calendar.events.length > 0 && !calendar.can_add ? (
+            {!calendar.can_add && calendar.events.some((event) => offersAdding(calendar, event)) ? (
               <p className="muted">There is no calendar to add this to. Connect one under Settings first.</p>
             ) : null}
           </>

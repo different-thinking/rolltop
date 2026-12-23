@@ -35,9 +35,9 @@ const review: MessageCalendar = {
 let host: HTMLDivElement;
 let root: Root;
 
-async function open(search: string) {
+async function open(search: string, csrf = "token") {
   await act(async () => {
-    root.render(<CalendarFileView csrf="token" search={search} navigate={() => undefined} addToast={() => 0} />);
+    root.render(<CalendarFileView csrf={csrf} search={search} navigate={() => undefined} addToast={() => 0} />);
   });
 }
 
@@ -73,6 +73,29 @@ describe("an opened calendar file", () => {
     // The parameter leaves the address bar once the file is read.
     await open("");
     expect(host.textContent).toContain("Review 6");
+  });
+
+  it("keeps what it read when the CSRF token changes", async () => {
+    mocks.loadAndroidSharedFiles.mockResolvedValue([new File(["x"], "termin.ics")]);
+    mocks.readCalendarFile.mockResolvedValue(review);
+    await open("?android_share=session");
+    await open("", "another token");
+    expect(mocks.loadAndroidSharedFiles).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("asks for a calendar only when an event could be added", async () => {
+    mocks.loadAndroidSharedFiles.mockResolvedValue([new File(["x"], "termin.ics")]);
+    mocks.readCalendarFile.mockResolvedValue({ ...review, can_add: false });
+    await open("?android_share=session");
+    expect(host.textContent).toContain("There is no calendar to add this to");
+
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    mocks.readCalendarFile.mockResolvedValue({ ...review, method: "CANCEL", can_add: false });
+    await open("?android_share=session");
+    expect(host.textContent).toContain("Cancelled");
+    expect(host.textContent).not.toContain("There is no calendar to add this to");
   });
 
   it("asks for the file when the app no longer has it", async () => {

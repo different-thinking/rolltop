@@ -116,6 +116,14 @@ function calendarDay(at: string, allDay: boolean): Date {
   return new Date(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
 }
 
+/** offersAdding says whether an event could be entered in a calendar: it takes
+ * place, it is no answer to an invitation, and no calendar holds it yet. */
+export function offersAdding(calendar: MessageCalendar, event: MessageCalendarEvent): boolean {
+  return (
+    calendar.method !== "CANCEL" && calendar.method !== "REPLY" && event.status !== "CANCELLED" && event.in_calendars.length === 0
+  );
+}
+
 type Added = { calendarName: string; start: string };
 
 /** answerWords says an attendee's answer as the card reads it. */
@@ -316,6 +324,7 @@ export function CalendarCard({
         const guests = event.attendees.length;
         const answerable = !cancelled && !reply && (Boolean(invited) || Boolean(event.can_reply));
         const answer = answers[index] || invited?.my_response || "";
+        const addable = calendar.can_add && !done && offersAdding(calendar, event);
         return (
           <div className="message-calendar-event" key={`${event.uid || ""}-${event.start_at}-${index}`}>
             <div className="message-calendar-head">
@@ -363,7 +372,7 @@ export function CalendarCard({
                 </>
               ) : null}
             </dl>
-            {event.recurring && !cancelled && !reply && !held && !done && calendar.can_add ? (
+            {event.recurring && addable ? (
               <p className="message-calendar-hint">This event repeats. Adding it enters the first date only.</p>
             ) : null}
             {answerable ? (
@@ -403,7 +412,7 @@ export function CalendarCard({
                   </button>
                 </>
               ) : null}
-              {!cancelled && !reply && !held && !done && calendar.can_add ? (
+              {addable ? (
                 <button className="secondary" type="button" onClick={() => void openDialog(index)}>
                   <Icon name="add" />
                   Add to calendar
@@ -415,7 +424,8 @@ export function CalendarCard({
       })}
       {hidden > 0 ? (
         <p className="message-calendar-hint">
-          {hidden === 1 ? "One more event" : `${hidden} more events`} in the attached calendar file.
+          {/* With more events than were read, their number is not known. */}
+          {calendar.more ? "More events" : hidden === 1 ? "One more event" : `${hidden} more events`} in the attached calendar file.
         </p>
       ) : null}
       {dialogEvent && calendars

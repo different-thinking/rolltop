@@ -151,18 +151,17 @@ func (s *Server) apiMessageCalendar(w http.ResponseWriter, r *http.Request, id i
 		writeAPIError(w, http.StatusUnprocessableEntity, "The calendar attached to this message could not be read.")
 		return
 	}
-	var method string
-	events := calendarEventsFromParts(parts, &method)
-	s.writeCalendarCard(w, r, cu.User, method, events, false, s.sender != nil)
+	s.writeCalendarCard(w, r, cu.User, calendarFromParts(parts), s.sender != nil)
 }
 
 // writeCalendarCard answers with a calendar object's events as the card draws
 // them: which of the reader's calendars already hold each, whether a new one
 // could be entered, and -- only where byMail says there is a message to answer
 // -- whether the invitation can be answered by mail.
-func (s *Server) writeCalendarCard(w http.ResponseWriter, r *http.Request, user store.User, method string, events []icalendar.Event, more, byMail bool) {
+func (s *Server) writeCalendarCard(w http.ResponseWriter, r *http.Request, user store.User, object icalendar.Calendar, byMail bool) {
 	w.Header().Set("Cache-Control", "no-store")
-	out := apiMessageCalendar{Method: method, More: more, Events: []apiMessageCalendarEvent{}}
+	events := object.Events
+	out := apiMessageCalendar{Method: object.Method, More: object.More, Events: []apiMessageCalendarEvent{}}
 	if len(events) == 0 {
 		writeJSON(w, out)
 		return
@@ -181,10 +180,12 @@ func (s *Server) writeCalendarCard(w http.ResponseWriter, r *http.Request, user 
 	}
 	out.CanAdd = out.CanAdd && s.calendarRouter().Available()
 	uids := make([]string, 0, len(events))
+	starts := make([]time.Time, 0, len(events))
 	for _, event := range events {
 		uids = append(uids, event.UID)
+		starts = append(starts, event.Start)
 	}
-	held, err := s.store.ListCalendarEventsByICalUID(r.Context(), user.ID, uids)
+	held, err := s.store.ListCalendarEventsByICalUID(r.Context(), user.ID, uids, starts)
 	if err != nil {
 		s.serverError(w, r, err)
 		return
@@ -195,7 +196,7 @@ func (s *Server) writeCalendarCard(w http.ResponseWriter, r *http.Request, user 
 	}
 	for _, event := range events {
 		presented := presentMessageCalendarEvent(event, held, names)
-		presented.CanReply = byMail && invitationAnswerable(method, event, own)
+		presented.CanReply = byMail && invitationAnswerable(object.Method, event, own)
 		out.Events = append(out.Events, presented)
 	}
 	writeJSON(w, out)
@@ -222,30 +223,31 @@ func (s *Server) messageCalendarParts(ctx context.Context, userID int64, msg sto
 	return parts, true, err
 }
 
-// calendarEventsFromParts reads every part and drops the repeats: Google sends
-// an invitation twice, as the body alternative and as invite.ics, and the
-// reader should see one event. The method is the first one any part names.
-func calendarEventsFromParts(parts []mailparse.CalendarPart, method *string) []icalendar.Event {
-	var events []icalendar.Event
+// calendarFromParts reads every part and drops the repeats: Google sends an
+// invitation twice, as the body alternative and as invite.ics, and the reader
+// should see one event. The method is the first one any part names.
+func calendarFromParts(parts []mailparse.CalendarPart) icalendar.Calendar {
+	var out icalendar.Calendar
 	seen := map[string]bool{}
 	for _, part := range parts {
-		cal, err := icalendar.Parse(part.Data)
+		cal, err := icalendar.ParseFile(part.Data)
 		if err != nil {
 			continue
 		}
-		if *method == "" {
-			*method = cal.Method
+		if out.Method == "" {
+			out.Method = cal.Method
 		}
+		out.More = out.More || cal.More
 		for _, event := range cal.Events {
 			key := event.UID + "\x00" + event.Start.Format(time.RFC3339) + "\x00" + event.Summary
 			if seen[key] {
 				continue
 			}
 			seen[key] = true
-			events = append(events, event)
+			out.Events = append(out.Events, event)
 		}
 	}
-	return events
+	return out
 }
 
 func presentMessageCalendarEvent(event icalendar.Event, held []store.CalendarEvent, names map[int64]string) apiMessageCalendarEvent {

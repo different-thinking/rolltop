@@ -18,6 +18,7 @@ import { recordFiledMessages, releaseFiledMessages } from "./lib/filedMessages";
 import { messageCountLabel } from "./lib/format";
 import { loadMailSortOrder } from "./lib/mailSort";
 import { currentLocation, defaultMailURL, mailRoute, mailViewCategory, messageURL } from "./lib/routes";
+import { keepSignInLanding, takeSignInLanding } from "./lib/signInLanding";
 import { cancelScrollRestore, locationKey, rememberScroll, rememberScrollLeaving, rememberedScroll, restoreScroll, scrollAfterNavigation } from "./lib/scrollMemory";
 import { appIconURL, syncDocumentIcon, syncDocumentManifest } from "./lib/appIcon";
 import {
@@ -511,10 +512,19 @@ export default function App() {
       return;
     }
     if (bootstrap.users_exist && !bootstrap.user && location.path !== "/login" && location.path !== "/reset-password") {
+      keepSignInLanding(currentLocation());
       replaceRoute("/login");
       return;
     }
-    if (bootstrap.user && (location.path === "/" || location.path === "/login" || location.path === "/setup" || location.path === "/reset-password")) {
+    if (!bootstrap.user) return;
+    // Whatever page signing in ended on, a file the app handed over goes first.
+    const landing = takeSignInLanding();
+    if (landing) {
+      replaceRoute(landing);
+      return;
+    }
+    const { path } = currentLocation();
+    if (path === "/" || path === "/login" || path === "/setup" || path === "/reset-password") {
       replaceRoute(defaultMailURL);
     }
   }, [bootstrap, location.path, replaceRoute]);

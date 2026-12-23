@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -63,6 +64,64 @@ func TestCalendarFileShowsItsEventsAndTheCalendarsHoldingThem(t *testing.T) {
 	other := openCalendarFile(t, env, env.other, outlookCalendar)
 	if len(other.Events) != 1 || len(other.Events[0].InCalendars) != 0 || other.CanAdd {
 		t.Fatalf("another user's answer = %+v", other)
+	}
+}
+
+// A series is one row per occurrence, and a long one must not keep the other
+// events of the file from being found.
+func TestCalendarFileFindsAnEventBesideALongSeries(t *testing.T) {
+	env := newGoogleTestEnv(t)
+	withCalendarSync(t, env, &fakeCalendarAPI{}, true)
+	connection := env.connect(t, env.owner)
+	calendar := storedCalendar(t, env, env.owner, connection.ID, store.CalendarAccessRoleOwner)
+	ctx := context.Background()
+	hold := func(externalID, uid string, start time.Time) {
+		if _, err := env.db.UpsertCalendarEvent(ctx, env.owner.ID, store.CalendarEvent{
+			CalendarID: calendar.ID, ExternalID: externalID, ETag: "etag", ICalUID: uid,
+			Summary: uid, StartAt: start, EndAt: start.Add(time.Hour),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := time.Now().UTC().AddDate(-1, 0, 0).Truncate(time.Hour)
+	for i := 0; i < 510; i++ {
+		hold(fmt.Sprintf("daily-%d", i), "daily", first.AddDate(0, 0, i))
+	}
+	late := first.AddDate(0, 0, 600)
+	hold("late", "late", late)
+	event := func(uid string, start time.Time) string {
+		return "BEGIN:VEVENT\r\nUID:" + uid + "\r\nDTSTART:" + start.Format("20060102T150405Z") + "\r\nEND:VEVENT\r\n"
+	}
+	occurrence := first.AddDate(0, 0, 3)
+	file := "BEGIN:VCALENDAR\r\n" + event("daily", occurrence) + event("late", late) + "END:VCALENDAR\r\n"
+
+	payload := openCalendarFile(t, env, env.owner, file)
+	if len(payload.Events) != 2 || len(payload.Events[0].InCalendars) != 1 || len(payload.Events[1].InCalendars) != 1 {
+		t.Fatalf("payload = %+v", payload)
+	}
+	// The occurrence the file names, not the first or the next one.
+	if got := payload.Events[0].InCalendars[0].StartAt; got != occurrence.Format(time.RFC3339) {
+		t.Fatalf("occurrence = %s", got)
+	}
+
+	// A calendar the reader hid is not where they would look for the event.
+	if err := env.db.SetCalendarListed(ctx, env.owner.ID, calendar.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	payload = openCalendarFile(t, env, env.owner, file)
+	if len(payload.Events[1].InCalendars) != 0 {
+		t.Fatalf("a hidden calendar was named: %+v", payload.Events[1].InCalendars)
+	}
+}
+
+func TestCalendarFileReadsEveryCalendarObject(t *testing.T) {
+	env := newGoogleTestEnv(t)
+	object := func(uid string) string {
+		return "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:" + uid + "\r\nDTSTART:20261124T080000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	}
+	payload := openCalendarFile(t, env, env.owner, object("a")+object("b")+object("c"))
+	if len(payload.Events) != 3 || payload.Events[2].UID != "c" || payload.More {
+		t.Fatalf("payload = %+v", payload)
 	}
 }
 

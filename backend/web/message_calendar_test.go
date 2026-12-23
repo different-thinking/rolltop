@@ -198,3 +198,31 @@ func TestMessageCalendarAnswersEmptyForPlainMail(t *testing.T) {
 		t.Fatalf("events = %+v", payload.Events)
 	}
 }
+
+// The card counts the events it leaves out, and must not state that count when
+// the file holds more events than were read.
+func TestMessageCalendarSaysWhenTheFileHoldsMore(t *testing.T) {
+	env := newGoogleTestEnv(t)
+	blobs := blob.New(t.TempDir())
+	env.server.blobs = blobs
+	var calendar strings.Builder
+	calendar.WriteString("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n")
+	for i := 0; i < 40; i++ {
+		calendar.WriteString("BEGIN:VEVENT\r\nUID:game-" + strconvInt64(int64(i)) + "\r\nDTSTART:20261124T080000Z\r\nEND:VEVENT\r\n")
+	}
+	calendar.WriteString("END:VCALENDAR\r\n")
+	raw := strings.Replace(outlookInvitation, "%BASE64%", base64Lines(calendar.String()), 1)
+	message := storeRawTestMessage(t, env, blobs, env.owner, 44, raw)
+
+	response := env.send(t, env.owner, http.MethodGet, "/api/messages/"+strconvInt64(message.ID)+"/calendar", nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	var payload apiMessageCalendar
+	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Events) != 25 || !payload.More {
+		t.Fatalf("events = %d, more = %v", len(payload.Events), payload.More)
+	}
+}

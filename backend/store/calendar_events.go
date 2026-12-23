@@ -364,9 +364,15 @@ func (s *Store) CalendarEvent(ctx context.Context, userID, eventID int64) (Calen
 
 // ListCalendarEventsByICalUID returns the reader's events that carry one of
 // the given iCalendar UIDs: the meeting a mailed invitation names, as the
-// calendars it already reached hold it. A series holds one row per
-// occurrence, so the rows come earliest first and bounded.
-func (s *Store) ListCalendarEventsByICalUID(ctx context.Context, userID int64, uids []string) ([]CalendarEvent, error) {
+// calendars it already reached hold it. A calendar the reader hid is left out:
+// it is no longer synced and never drawn, so what it holds is not where the
+// reader would look for the event.
+//
+// A series holds one row per occurrence, so each calendar answers with a few
+// rows per UID: those at one of the given starts first, then the next to come,
+// then the oldest. The bound is per UID, or one long series would leave no room
+// for the other events that were asked about.
+func (s *Store) ListCalendarEventsByICalUID(ctx context.Context, userID int64, uids []string, starts []time.Time) ([]CalendarEvent, error) {
 	clean := make([]string, 0, len(uids))
 	seen := map[string]bool{}
 	for _, uid := range uids {
@@ -380,16 +386,31 @@ func (s *Store) ListCalendarEventsByICalUID(ctx context.Context, userID int64, u
 	if userID <= 0 || len(clean) == 0 {
 		return []CalendarEvent{}, nil
 	}
-	args := make([]any, 0, len(clean)+1)
-	args = append(args, userID)
+	args := make([]any, 0, len(clean)+len(starts)+5)
+	atStart := ""
+	if len(starts) > 0 {
+		atStart = `WHEN start_at IN (` + sqlPlaceholders(len(starts)) + `) THEN 0 `
+		for _, start := range starts {
+			args = append(args, timeUnix(start))
+		}
+	}
+	args = append(args, nowUnix(), userID, CalendarEventStatusCancelled)
 	for _, uid := range clean {
 		args = append(args, uid)
 	}
+	args = append(args, userID, len(starts)+1)
 	rows, err := s.mustDataDB(ctx, userID).QueryContext(ctx, `SELECT `+calendarEventSelectColumns+`
-		FROM calendar_events
-		WHERE user_id = ? AND link_travel = '' AND ical_uid IN (`+sqlPlaceholders(len(clean))+`)
-		ORDER BY start_at ASC, id ASC
-		LIMIT 500`, args...)
+		FROM (
+			SELECT `+calendarEventSelectColumns+`, ROW_NUMBER() OVER (
+				PARTITION BY calendar_id, ical_uid
+				ORDER BY CASE `+atStart+`WHEN end_at >= ? THEN 1 ELSE 2 END, start_at ASC, id ASC
+			) AS place
+			FROM calendar_events
+			WHERE user_id = ? AND link_travel = '' AND status <> ? AND ical_uid IN (`+sqlPlaceholders(len(clean))+`)
+				AND calendar_id IN (SELECT id FROM calendars WHERE user_id = ? AND listed = 1)
+		) AS held
+		WHERE place <= ?
+		ORDER BY start_at ASC, id ASC`, args...)
 	if err != nil {
 		return nil, err
 	}

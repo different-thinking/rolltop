@@ -50,6 +50,15 @@ class MainActivity : ComponentActivity() {
     private var loadingRevealGate: LoadingRevealGate? = null
     private val nativeShareStore by lazy { NativeShareStore(applicationContext) }
     private var updatePromptPolicy = UpdatePromptPolicy()
+
+    /** Whether the page an intent asked for has been opened. Android hands a
+     * recreated activity the intent it was first started with, however long ago
+     * that was followed, so this outlives the activity in its saved state. */
+    private var navigationIntentConsumed = false
+
+    /** The page an intent asked for, until the server has answered with it. It
+     * is what "Try again" opens, since the intent itself is used up by then. */
+    private var unfinishedTarget: String? = null
     private val contactPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         androidWebBridge?.handleContactPermissionResult(granted)
     }
@@ -60,6 +69,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         updatePromptPolicy = UpdatePromptPolicy(savedInstanceState?.getInt(STATE_PROMPTED_UPDATE_CODE) ?: 0)
+        val followedBefore = NavigationIntentPolicy.followedBefore(
+            savedInstanceState?.getBoolean(STATE_NAVIGATION_INTENT_CONSUMED),
+            intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        )
+        if (followedBefore) consumeNavigationIntent()
         installBackNavigation()
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).apply {
@@ -95,10 +109,12 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         dismissNotificationNamedBy(intent)
         setIntent(intent)
+        unfinishedTarget = null
         if (webView == null) {
             if (RolltopPrefs.serverUrl(this).isBlank()) showSetup() else showWeb(intent)
         } else {
             explicitUrlForIntent(intent)?.let { target ->
+                unfinishedTarget = target
                 webView?.loadUrl(target)
                 consumeNavigationIntent()
             }
@@ -121,6 +137,7 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         rememberCurrentLocation()
         outState.putInt(STATE_PROMPTED_UPDATE_CODE, updatePromptPolicy.lastPromptedVersionCode)
+        outState.putBoolean(STATE_NAVIGATION_INTENT_CONSUMED, navigationIntentConsumed)
         outState.putLong(
             STATE_LOADING_ANIMATION_ELAPSED_MS,
             loadingAnimationView?.elapsedMs ?: RolltopLoadingView.DURATION_MS
@@ -347,6 +364,7 @@ class MainActivity : ComponentActivity() {
 
             override fun onPageCommitVisible(view: WebView, url: String) {
                 mainFrameCommitted = true
+                if (!failureHandled) unfinishedTarget = null
                 rememberServedLocation(url)
             }
 
@@ -466,6 +484,8 @@ class MainActivity : ComponentActivity() {
         if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) checkForServerUpdate()
 
         val explicitTarget = explicitUrlForIntent(sourceIntent)
+            ?: unfinishedTarget?.takeIf { RolltopPrefs.internalLocation(serverOrigin, it) != null }
+        unfinishedTarget = explicitTarget
         val restored = explicitTarget == null && restoredState != null && view.restoreState(restoredState) != null
         if (restored) view.reload() else view.loadUrl(explicitTarget ?: urlForIntent(sourceIntent))
         loadingAnimation.start(restoredLoadingElapsedMs)
@@ -664,6 +684,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun consumeNavigationIntent() {
+        navigationIntentConsumed = true
         setIntent(Intent(this, MainActivity::class.java).setAction(Intent.ACTION_MAIN))
     }
 
@@ -738,6 +759,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val STATE_WEB_VIEW = "rolltop.web_view_state"
         private const val STATE_PROMPTED_UPDATE_CODE = "rolltop.prompted_update_code"
+        private const val STATE_NAVIGATION_INTENT_CONSUMED = "rolltop.navigation_intent_consumed"
         private const val STATE_LOADING_ANIMATION_ELAPSED_MS = "rolltop.loading_animation_elapsed_ms"
         private const val LOADING_CROSSFADE_MS = 160L
         // Mirrors R.color.shell_background and theme.LightChrome / the --chrome

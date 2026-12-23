@@ -95,8 +95,8 @@ func (s *Server) apiMessageCalendarReply(w http.ResponseWriter, r *http.Request,
 		writeAPIError(w, http.StatusGone, "The message could not be read from the mail server.")
 		return
 	}
-	var method string
-	events := calendarEventsFromParts(parts, &method)
+	calendar := calendarFromParts(parts)
+	events := calendar.Events
 	// The index and the UID together: the index says which event of the
 	// message, the UID proves the client still means the one it was shown.
 	if in.EventIndex < 0 || in.EventIndex >= len(events) || events[in.EventIndex].UID != strings.TrimSpace(in.UID) {
@@ -105,7 +105,7 @@ func (s *Server) apiMessageCalendarReply(w http.ResponseWriter, r *http.Request,
 	}
 	event := events[in.EventIndex]
 	own := s.ownAddresses(r.Context(), cu.User)
-	if !invitationAnswerable(method, event, own) {
+	if !invitationAnswerable(calendar.Method, event, own) {
 		writeAPIError(w, http.StatusUnprocessableEntity, "This message does not ask for an answer.")
 		return
 	}
