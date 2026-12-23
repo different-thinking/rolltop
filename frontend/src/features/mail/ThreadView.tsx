@@ -29,6 +29,7 @@ import { displayInitial } from "../../lib/senderIdentity";
 import { parseAddressList, type MailAddress } from "../../lib/addresses";
 import { AddressLink, type AddressCardActions } from "./AddressCard";
 import { stickyChromeStyle, useStickyChromeHeight } from "../../lib/stickyChrome";
+import { folderMessageIDs, openedThreadMessage } from "../../lib/threadCopies";
 import { TrustImageSourceAction } from "../../plugins/trustedImageSources/TrustImageSourceAction";
 import { messageQuickActionNodes } from "../../plugins/runtime";
 import type { RuntimeMessageDetailsPlugin, RuntimePlugin } from "../../plugins/runtime";
@@ -1617,13 +1618,16 @@ export function ThreadView({
     event.currentTarget.closest("details")?.removeAttribute("open");
     const trashMailbox = trashByAccount.get(item.message.account_id);
     if (!trashMailbox || item.message.mailbox_id === trashMailbox.id) return;
-    const ids = [item.message.id];
+    // A second copy in the same folder goes along: left behind, the mail is still
+    // in the folder it was deleted from.
+    const ids = folderMessageIDs([item]);
     // Filed before the request, like every other path that files mail: the row
     // this came from is drawn by lists and caches this function never sees, and
     // the cached page is what used to hand the deleted message straight back.
     fileMessages(ids, item.message.mailbox_id, trashMailbox.id);
     try {
-      await api.moveMessage(csrf, item.message.id, trashMailbox.id);
+      if (ids.length > 1) await api.bulkMoveMessages(csrf, ids, trashMailbox.id);
+      else await api.moveMessage(csrf, item.message.id, trashMailbox.id);
       addToast(`Moved message to ${trashMailbox.name}.`);
       await refreshChrome();
       navigate(backURL);
@@ -1804,7 +1808,7 @@ export function ThreadView({
         return;
       }
       if (loading || (key !== "r" && key !== "a" && key !== "f")) return;
-      const item = thread.find((threadItem) => threadItem.message.id === currentMessageID) || thread[thread.length - 1];
+      const item = openedThreadMessage(thread, currentMessageID) || thread[thread.length - 1];
       if (!item || (key === "a" && !item.can_reply_all)) return;
       event.preventDefault();
       if (key === "r") void beginReply(item);
@@ -1815,7 +1819,10 @@ export function ThreadView({
     return () => window.removeEventListener("keydown", handleThreadShortcut);
   }, [backURL, calendarDialogOpen, currentMessageID, inlineReply, loading, messagePluginPanel, originalSource, pendingReply, pendingUnsubscribe, thread]);
 
-  const displaySubject = pgpBodies[currentMessageID]?.protectedSubject || subject;
+  // The row in the URL can be a copy the thread hid, so the opened message is
+  // looked up through the copies and not only by its own id.
+  const openedItem = openedThreadMessage(thread, currentMessageID);
+  const displaySubject = (openedItem && pgpBodies[openedItem.message.id]?.protectedSubject) || subject;
 
   async function toggleThreadStar(event: MouseEvent<HTMLButtonElement>, item: ThreadMessage) {
     event.stopPropagation();
@@ -1864,9 +1871,9 @@ export function ThreadView({
   // or Trash copies stay where they are, exactly as a row action in that
   // folder's list would have behaved. Mark unread is the exception and reaches
   // the whole thread, because opening it is what marked the whole thread read.
-  const headerActionItem = thread.find((item) => item.message.id === currentMessageID) || thread[thread.length - 1] || null;
-  const headerActionMessageIDs = headerActionItem
-    ? thread.filter((item) => item.message.mailbox_id === headerActionItem.message.mailbox_id).map((item) => item.message.id)
+  const headerActionItem = openedItem || thread[thread.length - 1] || null;
+  const headerActionItems = headerActionItem
+    ? thread.filter((item) => item.message.mailbox_id === headerActionItem.message.mailbox_id)
     : [];
   const headerActionsBusy = loading || markUnreadBusy;
   const headerArchiveMailbox = headerActionItem
@@ -1891,13 +1898,13 @@ export function ThreadView({
     if (!headerActionItem) return;
     const target = action === "archive" ? headerArchiveMailbox : action === "trash" ? headerTrashMailbox : headerJunkMailbox;
     if (!target || headerActionItem.message.mailbox_id === target.id) return;
-    const ids = headerActionMessageIDs;
+    const ids = folderMessageIDs(headerActionItems);
     // Trash and spam end a conversation, so they dismiss its snooze reminder
     // too; archive only files it away, and a reminder there still makes sense.
     // The reminder belongs to the opened message, so it only goes when that
     // message is one of the messages this move actually relocates.
     const snoozed = Boolean(snoozedUntil) && Date.parse(snoozedUntil) > Date.now();
-    const snoozedMessageID = action !== "archive" && snoozed && ids.includes(currentMessageID) ? currentMessageID : 0;
+    const snoozedMessageID = action !== "archive" && snoozed && openedItem ? currentMessageID : 0;
     setMessagesHidden(ids, true);
     // The app-wide hidden set covers this session's open lists and nothing more:
     // a reload, or a list painting from a cached page, drew the row again. The
@@ -1905,7 +1912,7 @@ export function ThreadView({
     // the mail is going to, so the row shows again by itself once any list
     // reports it has arrived there.
     fileMessages(ids, undefined, target.id);
-    addToast(`Moved ${messageCountLabel(ids.length)} to ${target.name}.`, "success", {
+    addToast(`Moved ${messageCountLabel(headerActionItems.length)} to ${target.name}.`, "success", {
       onUndo: () => {
         releaseFiledMessages(ids);
         setMessagesHidden(ids, false);
@@ -1966,15 +1973,17 @@ export function ThreadView({
     // Opening the conversation marked every message in it read, across folders
     // and accounts, so marking unread has to reach exactly as far to undo that.
     // A drawn message can stand for more than one row - a mirrored label view
-    // holds Gmail's second copy of it - and copy_ids names them, so the copy the
-    // thread hid is marked unread with the one it was hidden behind. Leaving it
-    // read would keep the conversation read in the list this returns to.
+    // holds Gmail's second copy of it, a Sent folder the sender's - and copy_ids
+    // names them, so the copy the thread hid is marked unread with the one it was
+    // hidden behind. Leaving it read would keep the conversation read in the list
+    // this returns to.
     const ids = [...new Set(thread.flatMap((item) => item.copy_ids ?? [item.message.id]))];
     if (ids.length === 0) return;
     setMarkUnreadBusy(true);
     try {
       await api.bulkRead(csrf, ids, false);
-      addToast(`Marked ${messageCountLabel(ids.length)} unread.`);
+      // The reader counts the messages they saw, not the rows behind them.
+      addToast(`Marked ${messageCountLabel(thread.length)} unread.`);
       void refreshChrome().catch(() => undefined);
       // Opening a conversation marks it read again, so returning to the list is
       // part of the action rather than a convenience.

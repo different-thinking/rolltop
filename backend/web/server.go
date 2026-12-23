@@ -252,9 +252,13 @@ type threadMessageView struct {
 	Expanded                 bool
 	CanReplyAll              bool
 	// CopyIDs names every physical row this drawn message stands for, itself
-	// included, and is empty unless a label view's copy was hidden behind it.
-	// Marking the drawn message unread has to reach all of them.
+	// included, and is empty unless another copy of the same mail was hidden
+	// behind it. Marking the drawn message unread has to reach all of them.
 	CopyIDs []int64
+	// FolderCopyIDs names those of them that sit in the drawn row's own folder,
+	// and is empty unless that is more than one. Moving the drawn message has to
+	// take all of them along.
+	FolderCopyIDs []int64
 	// HasCalendar says the message carries a calendar object -- an invitation
 	// -- which the client reads from /api/messages/:id/calendar.
 	HasCalendar bool

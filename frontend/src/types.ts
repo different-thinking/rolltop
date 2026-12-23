@@ -316,11 +316,17 @@ export type ThreadMessage = {
   has_autocrypt_header: boolean;
   /**
    * copy_ids names every physical message row this drawn message stands for,
-   * itself included. It is absent unless a mirrored label view (Gmail's All
-   * Mail) held a second copy that the thread hid behind this one, and read-state
-   * changes have to reach all of them.
+   * itself included. It is absent unless the thread hid a second copy of the same
+   * mail behind this one - a mirrored label view's (Gmail's All Mail), or the one
+   * the sender's account kept - and read-state changes have to reach all of them.
    */
   copy_ids?: number[];
+  /**
+   * folder_copy_ids names those of copy_ids that sit in this message's own folder,
+   * itself included. It is absent unless that is more than one, and moving the
+   * message has to take all of them along.
+   */
+  folder_copy_ids?: number[];
   /**
    * has_calendar says the message carries a calendar object -- an invitation
    * or a shared event -- which is read on demand from /api/messages/:id/calendar.
