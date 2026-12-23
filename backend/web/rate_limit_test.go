@@ -92,9 +92,9 @@ func TestBackoffGateRefundTakesOneChargeBack(t *testing.T) {
 		if ok, _ := g.reserve("k", base); !ok {
 			t.Fatalf("attempt %d blocked although every one before it was refunded", i)
 		}
-		g.refund("k")
+		g.refund("k", base)
 	}
-	g.refund("never seen")
+	g.refund("never seen", base)
 	if len(g.state) != 0 {
 		t.Fatalf("refunded keys are still held: %d", len(g.state))
 	}
@@ -145,7 +145,7 @@ func TestBackoffGateRefundLiftsTheWaitItStarted(t *testing.T) {
 	if ok, _ := g.reserve("k", now); !ok {
 		t.Fatal("the wait has passed")
 	}
-	g.refund("k")
+	g.refund("k", now)
 	if ok, wait := g.reserve("k", now); !ok {
 		t.Fatalf("an attempt nobody judged left a wait of %v", wait)
 	}
@@ -167,7 +167,7 @@ func TestBackoffGateSuccessForgivesOneAccountOnly(t *testing.T) {
 	fail("me")
 	fail("me")
 	g.reserve("ip", now)
-	g.recordSuccessFor("ip", "me")
+	g.recordSuccessFor("ip", "me", now)
 	if len(g.state) != 0 {
 		t.Fatalf("the caller's own typos were kept: %+v", g.state["ip"])
 	}
@@ -177,7 +177,7 @@ func TestBackoffGateSuccessForgivesOneAccountOnly(t *testing.T) {
 			guesses++
 		}
 		if ok, _ := g.reserve("ip", now); ok {
-			g.recordSuccessFor("ip", "me")
+			g.recordSuccessFor("ip", "me", now)
 		}
 	}
 	if guesses > 4 {
@@ -196,5 +196,26 @@ func TestBackoffGateStartsOverAfterDecay(t *testing.T) {
 	g.reserve("k", now)
 	if failures := g.state["k"].failures; failures != 1 {
 		t.Fatalf("failures after an idle hour = %d", failures)
+	}
+}
+
+// A password can wait seconds for its turn. When such an attempt is taken back,
+// the wait a later one started in the meantime is not its to lift.
+func TestBackoffGateTakesBackOnlyItsOwnWait(t *testing.T) {
+	start := time.UnixMilli(0)
+	for name, takeBack := range map[string]func(*backoffGate, time.Time){
+		"refund":  func(g *backoffGate, at time.Time) { g.refund("ip", at) },
+		"success": func(g *backoffGate, at time.Time) { g.recordSuccessFor("ip", "me", at) },
+	} {
+		g := newBackoffGate(0, time.Second, time.Minute, time.Hour)
+		slow, guess := start, start.Add(time.Second)
+		g.reserve("ip", slow)
+		if ok, _ := g.reserve("ip", guess); !ok {
+			t.Fatal("the first wait has passed")
+		}
+		takeBack(g, slow)
+		if ok, _ := g.reserve("ip", guess); ok {
+			t.Errorf("%s of an earlier attempt lifted the wait of a later one", name)
+		}
 	}
 }

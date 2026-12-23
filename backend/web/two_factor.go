@@ -166,13 +166,14 @@ func (s *Server) apiLoginSecondFactor(w http.ResponseWriter, r *http.Request) {
 // which ends the other's challenge.
 func (s *Server) checkSecondFactor(w http.ResponseWriter, r *http.Request, userID int64, code string) bool {
 	gateKey := strconv.FormatInt(userID, 10)
-	if allowed, retryAfter := s.secondFactorGate.reserve(gateKey, time.Now()); !allowed {
+	attemptAt := time.Now()
+	if allowed, retryAfter := s.secondFactorGate.reserve(gateKey, attemptAt); !allowed {
 		writeRetryAfter(w, retryAfter, "Too many wrong codes. Try again later.")
 		return false
 	}
 	valid, err := s.spendSecondFactor(r, userID, code)
 	if err != nil {
-		s.secondFactorGate.refund(gateKey)
+		s.secondFactorGate.refund(gateKey, attemptAt)
 		s.serverError(w, r, err)
 		return false
 	}
@@ -224,13 +225,14 @@ func (s *Server) confirmPassword(w http.ResponseWriter, r *http.Request, cu curr
 		return false
 	}
 	gateKey := strconv.FormatInt(cu.User.ID, 10)
-	if allowed, retryAfter := s.passwordConfirmGate.reserve(gateKey, time.Now()); !allowed {
+	attemptAt := time.Now()
+	if allowed, retryAfter := s.passwordConfirmGate.reserve(gateKey, attemptAt); !allowed {
 		writeRetryAfter(w, retryAfter, "Too many wrong passwords. Try again later.")
 		return false
 	}
 	ok, err := auth.VerifyPassword(cu.User.PasswordHash, password)
 	if errors.Is(err, auth.ErrBusy) {
-		s.passwordConfirmGate.refund(gateKey)
+		s.passwordConfirmGate.refund(gateKey, attemptAt)
 		s.passwordHashError(w, r, err)
 		return false
 	}

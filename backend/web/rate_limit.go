@@ -30,7 +30,9 @@ type backoffGate struct {
 type backoffState struct {
 	failures     int
 	blockedUntil time.Time
-	lastSeen     time.Time
+	// blockedBy is when the attempt that started this wait was charged.
+	blockedBy time.Time
+	lastSeen  time.Time
 	// wrong counts the failures by the account they were made against, where
 	// the caller said (recordFailure).
 	wrong map[string]int
@@ -85,6 +87,7 @@ func (g *backoffGate) reserve(key string, now time.Time) (bool, time.Duration) {
 	st.failures++
 	if st.failures > g.burst {
 		st.blockedUntil = now.Add(g.backoffFor(st.failures - g.burst))
+		st.blockedBy = now
 	}
 	return true, 0
 }
@@ -92,8 +95,8 @@ func (g *backoffGate) reserve(key string, now time.Time) (bool, time.Duration) {
 // refund takes back a charge for an attempt that ended without a verdict, such
 // as one the database could not answer, together with the wait it started: the
 // caller was just told to try again.
-func (g *backoffGate) refund(key string) {
-	g.takeBack(key, "")
+func (g *backoffGate) refund(key string, at time.Time) {
+	g.takeBack(key, "", at)
 }
 
 // recordFailure notes which account a failed attempt was made against, so that
@@ -118,11 +121,14 @@ func (g *backoffGate) recordFailure(key, account string) {
 // gate whose key covers more than one. Forgetting the key instead would let
 // anybody with an account of their own guess at the others for free, by signing
 // in to it in between.
-func (g *backoffGate) recordSuccessFor(key, account string) {
-	g.takeBack(key, account)
+func (g *backoffGate) recordSuccessFor(key, account string, at time.Time) {
+	g.takeBack(key, account, at)
 }
 
-func (g *backoffGate) takeBack(key, account string) {
+// takeBack undoes the attempt charged at the given time. The wait goes only if
+// that attempt started it: checking a password can take seconds, and by then a
+// later attempt may have started one of its own.
+func (g *backoffGate) takeBack(key, account string, at time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	st := g.state[key]
@@ -131,7 +137,9 @@ func (g *backoffGate) takeBack(key, account string) {
 	}
 	st.failures -= 1 + st.wrong[account]
 	delete(st.wrong, account)
-	st.blockedUntil = time.Time{}
+	if st.blockedBy.Equal(at) {
+		st.blockedUntil = time.Time{}
+	}
 	if st.failures <= 0 {
 		delete(g.state, key)
 	}

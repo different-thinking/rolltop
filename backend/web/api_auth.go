@@ -315,7 +315,8 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	gateKey, account := s.loginGateKey(r), strings.ToLower(strings.TrimSpace(in.Email))
-	if allowed, retryAfter := s.loginGate.reserve(gateKey, time.Now()); !allowed {
+	attemptAt := time.Now()
+	if allowed, retryAfter := s.loginGate.reserve(gateKey, attemptAt); !allowed {
 		writeRetryAfter(w, retryAfter, "Too many sign-in attempts. Try again later.")
 		return
 	}
@@ -323,7 +324,7 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 	if err != nil && !store.IsNotFound(err) {
 		// A store failure is not a credential verdict; reporting it as
 		// "invalid password" sends users into password resets during outages.
-		s.loginGate.refund(gateKey)
+		s.loginGate.refund(gateKey, attemptAt)
 		s.serverError(w, r, err)
 		return
 	}
@@ -332,7 +333,7 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 		// its response time matches an existing one -- otherwise the gap between
 		// the two enumerates which addresses are registered.
 		if errors.Is(auth.VerifyDummyPassword(in.Password), auth.ErrBusy) {
-			s.loginGate.refund(gateKey)
+			s.loginGate.refund(gateKey, attemptAt)
 			s.passwordHashError(w, r, auth.ErrBusy)
 			return
 		}
@@ -342,7 +343,7 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	ok, err := auth.VerifyPassword(user.PasswordHash, in.Password)
 	if errors.Is(err, auth.ErrBusy) {
-		s.loginGate.refund(gateKey)
+		s.loginGate.refund(gateKey, attemptAt)
 		s.passwordHashError(w, r, err)
 		return
 	}
@@ -351,7 +352,7 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusUnauthorized, "Invalid email or password.")
 		return
 	}
-	s.loginGate.recordSuccessFor(gateKey, account)
+	s.loginGate.recordSuccessFor(gateKey, account, attemptAt)
 	secondFactor, err := s.loginUser(w, r, user.ID)
 	if err != nil {
 		s.serverError(w, r, err)
