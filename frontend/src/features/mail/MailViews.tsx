@@ -3,14 +3,17 @@
 
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, DragEvent, KeyboardEvent, MouseEvent, ReactNode, TouchEvent } from "react";
-import { ApiError, api, bulkMessageIDLimit } from "../../api";
+import { ApiError, api, bulkMessageIDLimit, inlineMoveMessageLimit } from "../../api";
 import type { AddToast, DatePrefs, LocationState } from "../../appTypes";
 import { waitForChromeEvent } from "../../chromeEvents";
 import type { AccountMailboxChoice, Bootstrap, Conversation, MailCategorySummary, Mailbox, SwipeAction, SwipePreferences, SyncRun } from "../../types";
 import { Icon } from "../../components/Icon";
 import { ListHeader } from "../../components/common";
 import { androidNativeAvailable } from "../../lib/androidNative";
+import { whenPageVisible } from "../../lib/deliver";
 import { messageFromError } from "../../lib/errors";
+import { reportFailure, reportFilingFailure as reportFilingFailureToast } from "../../lib/filingFailures";
+import { isNetworkError } from "../../lib/offline";
 import { filterFiledConversations, recordFiledMessages, releaseAnsweredFilings, releaseFiledMessages, subscribeFiledMessages } from "../../lib/filedMessages";
 import type { FiledMessage } from "../../lib/filedMessages";
 import { dateGroupLabel, displaySnoozeUntil, displayTime, localDayKey, messageCountLabel } from "../../lib/format";
@@ -1562,11 +1565,6 @@ type TrashMoveGroup = {
   items: { rowID: number; rowMailboxID: number; messageIDs: number[] }[];
 };
 
-// The backend queues a background run for bulk moves above 5 message IDs and
-// stops reporting per-message progress; smaller moves run one message at a
-// time so a partial failure restores only the rows that did not move.
-const inlineMoveMessageLimit = 5;
-
 // Keepalive request bodies share a 64 KiB browser quota; a 1000-ID move body
 // is roughly 10 KiB, so background commits dispatch at most this many chunks —
 // anything beyond the quota would be rejected by the browser anyway.
@@ -1605,6 +1603,9 @@ const queuedMoveWatchIntervalMS = 5000;
 // like the cause.
 const queuedMoveWatchFloorMS = 750;
 const queuedMoveWatchLimitMS = 10 * 60 * 1000;
+// What one round of the watch may use up of that. A status request on a bad
+// connection takes its time and counts; an hour the page was suspended does not.
+const queuedMoveWatchTurnMS = 60 * 1000;
 
 const messageSwipeMaxDistance = 112;
 const messageSwipeCommitDistance = 68;
@@ -1814,6 +1815,8 @@ function MessageList({
   }, [conversations]);
 
   useEffect(() => {
+    // StrictMode runs the cleanup once right after mounting.
+    unmounted.current = false;
     return () => {
       unmounted.current = true;
       moveOutTimers.current.forEach((timer) => window.clearTimeout(timer));
@@ -2275,12 +2278,21 @@ function MessageList({
     // On a background commit the unsnooze requests must reach the browser
     // before any await, or the unload cancels them; deleting a snoozed message
     // includes dismissing its reminder, so this does not wait for the moves.
+    // The keepalive request quota belongs to the browser, so the destinations
+    // this delete spans split it rather than each spending the whole budget.
+    const chunkBudgets = keepaliveChunkBudgets(entries.length);
     if (snoozedView && keepalive) {
       // One reminder per row, however many accounts the row is being filed
       // into: a conversation split across accounts is an item in each of their
       // groups, and the same row asked to unsnooze once per account would spend
       // the unload's request budget on repeats of a request it already made.
-      const snoozedRowIDs = uniquePositiveIDs(entries.flatMap((entry) => entry.items.map((item) => item.rowID)));
+      // And only for a row whose own message is really sent: the reminder is that
+      // message's, and one that stays - already in Trash, or past the budget -
+      // keeps it.
+      const snoozedRowIDs = uniquePositiveIDs(entries.flatMap((entry, index) => {
+        const sent = new Set(entry.messageIDs.slice(0, bulkMessageIDLimit * chunkBudgets[index]));
+        return entry.items.map((item) => item.rowID).filter((rowID) => sent.has(rowID));
+      }));
       void Promise.allSettled(snoozedRowIDs.map((rowID) => api.unsnoozeMessage(csrf, rowID, { keepalive: true })));
     }
     const movedMessageIDs: number[] = [];
@@ -2289,17 +2301,17 @@ function MessageList({
     const movedRowIDs: number[] = [];
     // Two different reasons a message is still here, and they end differently.
     // `skippedIDs` were never sent - a background commit's request budget ran
-    // out - so they are handed back: the reader's decision was never carried to
-    // the server for them. `failedIDs` were refused, and stay filed.
+    // out, or the connection went ahead of them - so they are handed back: the
+    // reader's decision was never carried to the server for them. `failedIDs`
+    // were refused, and stay filed.
     const skippedIDs: number[] = [];
     const failedIDs: number[] = [];
     const reselectRowIDs: number[] = [];
     let queuedMessages = 0;
     let firstError: unknown;
-    setTrashOps((count) => count + 1);
-    // The keepalive request quota belongs to the browser, so the destinations
-    // this delete spans split it rather than each spending the whole budget.
-    const chunkBudgets = keepaliveChunkBudgets(entries.length);
+    // A background commit does not hold the list: it lasts until the reader is
+    // back and its requests are through, and they come back to go on working.
+    if (!keepalive) setTrashOps((count) => count + 1);
     try {
       await Promise.all(entries.map(async (entry, index) => {
         const { movedIDs, queuedIDs, queuedGroups: groups, queuedCount, skippedIDs: notSent, error } = await executeMailboxMove(entry.target, entry.messageIDs, keepalive, chunkBudgets[index]);
@@ -2316,14 +2328,19 @@ function MessageList({
           // that message is one of the messages this move relocated.
           if (movedSet.has(item.rowID)) movedRowIDs.push(item.rowID);
           const refused = item.messageIDs.filter((id) => !movedSet.has(id) && !notSentSet.has(id));
-          if (refused.length > 0) failedIDs.push(...refused);
           // The row goes back into the selection when part of what it stands for
-          // was never asked about, so the reader can send it again.
-          if (item.messageIDs.some((id) => notSentSet.has(id))) reselectRowIDs.push(item.rowID);
+          // was never asked about, so the reader can send it again - all of what
+          // is left of it, or the row would be selected and still hidden.
+          if (item.messageIDs.some((id) => notSentSet.has(id))) {
+            reselectRowIDs.push(item.rowID);
+            skippedIDs.push(...refused);
+          } else {
+            failedIDs.push(...refused);
+          }
         }
       }));
     } finally {
-      setTrashOps((count) => Math.max(0, count - 1));
+      if (!keepalive) setTrashOps((count) => Math.max(0, count - 1));
     }
     if (snoozedView && !keepalive && movedRowIDs.length > 0) {
       void Promise.allSettled(uniquePositiveIDs(movedRowIDs).map((rowID) => api.unsnoozeMessage(csrf, rowID)));
@@ -2349,9 +2366,9 @@ function MessageList({
     // The rows are gone from this page; reload it so the following messages move
     // up instead of leaving the page short, or empty after a full-page delete.
     if (movedMessageIDs.length > 0) onListChanged?.();
-    if (!keepalive && queuedGroups.length > 0) {
-      void watchQueuedMove(queuedGroups, destLabel);
-    }
+    // Also after a background commit: leaving the app on a phone hides the page
+    // far more often than it ends it, and the watch waits for the reader.
+    if (queuedGroups.length > 0) void watchQueuedMove(queuedGroups, destLabel);
   }
 
   // executeMailboxMove pushes messageIDs into the target mailbox and reports
@@ -2398,8 +2415,9 @@ function MessageList({
       return { movedIDs, queuedIDs, queuedGroups, queuedCount, skippedIDs, error };
     }
     const movedIDs: number[] = [];
+    let skippedIDs: number[] = [];
     let error: unknown;
-    for (const messageID of messageIDs) {
+    for (const [index, messageID] of messageIDs.entries()) {
       try {
         await api.moveMessage(csrf, messageID, target.id);
         movedIDs.push(messageID);
@@ -2412,9 +2430,16 @@ function MessageList({
         // app that answers instead - reporting those as moved would file mail
         // away on a request that never touched it.
         if (error === undefined) error = err;
+        // The request was already sent again several times. The messages behind
+        // it would each wait that out in turn for the same answer, so they are
+        // handed back as mail nobody was asked about.
+        if (isNetworkError(err)) {
+          skippedIDs = messageIDs.slice(index + 1);
+          break;
+        }
       }
     }
-    return { movedIDs, queuedIDs: [], queuedGroups: [], queuedCount: 0, skippedIDs: [], error };
+    return { movedIDs, queuedIDs: [], queuedGroups: [], queuedCount: 0, skippedIDs, error };
   }
 
   /**
@@ -2446,18 +2471,7 @@ function MessageList({
    */
   function reportFilingFailure(message: string, ids: number[]) {
     const stuck = uniquePositiveIDs(ids);
-    if (stuck.length === 0) {
-      addToast(message, "error");
-      return;
-    }
-    addToast(`${message} It stays hidden here until you show it again.`, "error", {
-      label: "Show again",
-      onUndo: () => {
-        unfileMessages(stuck);
-        onListChanged?.();
-      },
-      onCommit: () => undefined
-    });
+    reportFilingFailureToast(addToast, message, stuck, () => unfileMessages(stuck), onListChanged);
   }
 
   function optimisticallyDismiss(ids: number[]) {
@@ -2551,23 +2565,29 @@ function MessageList({
       removePendingSwipeMoveIDs(ids);
       return;
     }
-    const deadline = Date.now() + queuedMoveWatchLimitMS;
-    while (Date.now() < deadline) {
+    // Spent by watching, not by the clock on the wall: a phone that suspended the
+    // page for an hour would otherwise use up the whole limit in one step, and
+    // the first status request after waking up - the one most likely to fail -
+    // would report a move that finished long ago as taking too long.
+    let watchedMS = 0;
+    while (watchedMS < queuedMoveWatchLimitMS) {
+      await whenPageVisible();
+      const turnStarted = Date.now();
       // A finished run announces itself on the event stream, so that is what
       // ends the wait; the interval is only the fallback for the announcement
       // that never arrives. Sleeping the interval regardless left rows hidden
       // for seconds after the move they were hidden for had already finished.
       await waitForChromeEvent(queuedMoveWatchIntervalMS, queuedMoveWatchFloorMS);
       if (unmounted.current) return;
-      let runs: SyncRun[];
+      let runs: SyncRun[] = [];
       try {
         runs = (await Promise.all(runIDs.map((runID) => api.syncRun(String(runID))))).map((data) => data.sync_run);
       } catch {
         // A failed status request says nothing about the move: try again.
-        continue;
       }
+      watchedMS += Math.min(Date.now() - turnStarted, queuedMoveWatchTurnMS);
       if (unmounted.current) return;
-      if (runs.some((run) => run.status === "running")) continue;
+      if (runs.length === 0 || runs.some((run) => run.status === "running")) continue;
       removePendingSwipeMoveIDs(ids);
       // Paired by request order rather than by the id a run reports back, so a
       // group is always read against the runs it was actually handed to.
@@ -2753,7 +2773,7 @@ function MessageList({
           onReadStatesChange([{ id: rowID, read }]);
         } catch (err) {
           onReadStatesChange([{ id: rowID, read: previous }]);
-          addToast(`${read ? "Mark read" : "Mark unread"} failed: ${messageFromError(err)}`, "error");
+          reportFailure(addToast, `${read ? "Mark read" : "Mark unread"} failed: ${messageFromError(err)}`);
         } finally {
           removePendingSwipeReadState(rowID);
         }
@@ -2793,7 +2813,7 @@ function MessageList({
             removePendingSwipeSnoozeIDs(ids);
             restoreDismissed(ids);
           }
-          addToast(`Snooze failed: ${messageFromError(err)}`, "error");
+          reportFailure(addToast, `Snooze failed: ${messageFromError(err)}`);
         }
       }
     );
@@ -2896,9 +2916,7 @@ function MessageList({
         const error = results.find((result) => result.error !== undefined)?.error;
         const queued = new Set(queuedIDs);
         removePendingSwipeMoveIDs(dismissedIDs.filter((id) => !queued.has(id)));
-        if (!keepalive && queuedGroups.length > 0) {
-          void watchQueuedMove(queuedGroups, destLabel);
-        }
+        if (queuedGroups.length > 0) void watchQueuedMove(queuedGroups, destLabel);
         // The reminder belongs to this row's own message, so a partial move that
         // relocated only sibling thread messages must leave it in place.
         if (unsnooze && !keepalive && movedIDs.includes(conversation.message.id)) void api.unsnoozeMessage(csrf, conversation.message.id).catch(() => undefined);
@@ -2910,18 +2928,22 @@ function MessageList({
         const settledIDs = movedIDs.filter((id) => !queued.has(id));
         const refusedIDs = messageIDs.filter((id) => !movedSet.has(id) && !notSentSet.has(id));
         if (settledIDs.length > 0) onMessagesMoved(settledIDs);
-        // Messages a background commit's request budget never reached were not
-        // asked about, so the row comes back for them - the reader's decision
-        // never left the browser. Messages the server refused stay filed; the
-        // toast below carries the way back onto the screen.
-        if (notSentIDs.length > 0) {
+        // Messages a background commit's request budget never reached, or that
+        // stood behind one the connection failed for, were not asked about, so
+        // the row comes back for them with everything that is left of it - the
+        // reader's decision never left the browser. Otherwise the messages the
+        // server refused stay filed; the toast below carries the way back onto
+        // the screen.
+        const rowReturns = notSentIDs.length > 0;
+        if (rowReturns) {
+          const settled = new Set(settledIDs);
           cancelSwipeDismiss(conversation.message.id);
-          unfileMessages(uniquePositiveIDs([conversation.message.id, ...notSentIDs]));
+          unfileMessages(uniquePositiveIDs([conversation.message.id, ...notSentIDs, ...refusedIDs]).filter((id) => !settled.has(id)));
         }
         if (movedIDs.length > 0) onListChanged?.();
         if (error === undefined) return;
         const partial = movedIDs.length > 0 ? `${movedIDs.length.toLocaleString()} moved, but the remaining action failed` : `${rowMoveLabel(action)} failed`;
-        reportFilingFailure(`${partial}: ${messageFromError(error)}.`, refusedIDs);
+        reportFilingFailure(`${partial}: ${messageFromError(error)}.`, rowReturns ? [] : refusedIDs);
       }
     );
     if (!registered) return false;

@@ -143,6 +143,7 @@ type Server struct {
 	microsoftAuth             *microsoftauth.Manager
 	microsoftCalendar         *m365calendar.Syncer
 	events                    *eventHub
+	repeated                  repeatedRequests
 	statusMu                  sync.Mutex
 	statusRefreshRunning      map[int64]bool
 	statusRefreshBlockedUntil map[int64]time.Time

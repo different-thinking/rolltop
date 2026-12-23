@@ -559,3 +559,34 @@ func TestRunMoveMessagesSettlesMessagesItNeverDispatches(t *testing.T) {
 		t.Fatal("a run that settled its messages without dispatching announced nothing")
 	}
 }
+
+// cancelAfterMoveFetcher moves one message per command and loses its context
+// right after the first one landed.
+type cancelAfterMoveFetcher struct {
+	*moveTestFetcher
+	cancel context.CancelFunc
+}
+
+func (f *cancelAfterMoveFetcher) MoveMessageWithReceipt(ctx context.Context, account store.MailAccount, source, destination string, uid uint32, validity uint32) (*MoveReceipt, error) {
+	receipt, err := f.moveTestFetcher.MoveMessageWithReceipt(ctx, account, source, destination, uid, validity)
+	f.cancel()
+	return receipt, err
+}
+
+// A walk that runs out of time stops between messages, where nothing has failed.
+// The caller answers a reader, so it has to hear that the rest never moved.
+func TestMoveMessagesReportsMessagesItNeverReached(t *testing.T) {
+	fixture := newMoveTestFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fixture.service.Fetcher = &cancelAfterMoveFetcher{moveTestFetcher: fixture.fetcher, cancel: cancel}
+	ids := []int64{fixture.message.ID, addMoveTestMessage(t, fixture, 43).ID, addMoveTestMessage(t, fixture, 44).ID}
+
+	moved, err := fixture.service.MoveMessages(ctx, fixture.userID, ids, fixture.destination.ID)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want the cancellation that left two messages behind", err)
+	}
+	if moved != 1 {
+		t.Fatalf("moved = %d, want 1", moved)
+	}
+}

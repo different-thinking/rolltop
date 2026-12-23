@@ -168,6 +168,10 @@ func (s *Server) apiScopeTrashMessages(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// From here on the filter is decided, and leaving the app takes nothing back.
+	ctx, cancel := s.moveRequestContext(r)
+	defer cancel()
+	r = r.WithContext(ctx)
 	plan, err := s.scopeTrashPlan(r.Context(), cu.User, scope)
 	if err != nil {
 		s.writeScopePlanError(w, r, err)
@@ -203,6 +207,10 @@ func (s *Server) apiScopeArchiveMessages(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
+	// From here on the filter is decided, and leaving the app takes nothing back.
+	ctx, cancel := s.moveRequestContext(r)
+	defer cancel()
+	r = r.WithContext(ctx)
 	if scope.Filter.Before.IsZero() {
 		writeAPIError(w, http.StatusBadRequest, "choose the date to archive before")
 		return
@@ -343,11 +351,11 @@ func (s *Server) respondMovePlan(w http.ResponseWriter, r *http.Request, userID 
 	if len(runs) == 0 {
 		switch {
 		case errors.Is(startErr, errForegroundBusy):
-			s.apiError(w, r, http.StatusServiceUnavailable, "could not schedule the "+action, startErr)
+			s.moveError(w, r, http.StatusServiceUnavailable, "could not schedule the "+action, startErr)
 		case store.IsNotFound(startErr):
 			http.NotFound(w, r)
 		default:
-			s.apiError(w, r, http.StatusBadGateway, "could not start the "+action, startErr)
+			s.moveError(w, r, http.StatusBadGateway, "could not start the "+action, startErr)
 		}
 		return
 	}

@@ -69,10 +69,11 @@ func (s *Service) MoveMessages(ctx context.Context, userID int64, messageIDs []i
 	}
 	executor := s.openMoveSessionExecutor(userID, dest.AccountID)
 	defer executor.close()
-	moved := 0
+	moved, settled := 0, 0
 	var failure error
 	walkErr := s.moveMessagesInBatches(ctx, userID, ids, destMailboxID, s.observeMessageMove, executor.dispatcher(),
 		func(result moveMessageResult) bool {
+			settled++
 			if result.Err != nil {
 				if failure == nil {
 					failure = result.Err
@@ -86,6 +87,12 @@ func (s *Service) MoveMessages(ctx context.Context, userID int64, messageIDs []i
 		})
 	if failure != nil {
 		return moved, failure
+	}
+	if walkErr == nil && settled < len(ids) {
+		// The walk stops without an error when its context ends, which is right
+		// for a run that records itself as interrupted. This caller answers a
+		// reader, and messages nobody got to are not messages that moved.
+		walkErr = ctx.Err()
 	}
 	return moved, walkErr
 }

@@ -27,6 +27,9 @@ export type ToastCommitReason = "dismiss" | "timeout" | "background";
 /** ToastUndo defers a mutation until its toast settles, giving the user a real cancellation window. */
 export type ToastUndo = {
   label?: string;
+  /** A notice has nothing to commit: its button is only an offer. Leaving the
+   * app does not use it up, and its time starts again when the reader returns. */
+  notice?: boolean;
   onUndo: () => void;
   onCommit: (reason: ToastCommitReason) => void;
 };
