@@ -29,9 +29,16 @@ func (s *Server) apiAdminUsers(w http.ResponseWriter, r *http.Request) {
 			s.serverError(w, r, err)
 			return
 		}
+		twoFactor, err := s.store.TwoFactorUserIDs(r.Context())
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
 		out := make([]apiUser, 0, len(users))
 		for _, user := range users {
-			out = append(out, safeUser(user))
+			row := safeUser(user)
+			row.TwoFactorEnabled = twoFactor[user.ID]
+			out = append(out, row)
 		}
 		writeJSON(w, map[string]any{"users": out, "password_reset_from_address": s.adminPasswordResetFromAddress(r.Context(), cu.User.Email)})
 	case http.MethodPost:
@@ -42,7 +49,9 @@ func (s *Server) apiAdminUsers(w http.ResponseWriter, r *http.Request) {
 			Email    string `json:"email"`
 			Name     string `json:"name"`
 			Password string `json:"password"`
-			IsAdmin  bool   `json:"is_admin"`
+			// CurrentPassword is the admin's own.
+			CurrentPassword string `json:"current_password"`
+			IsAdmin         bool   `json:"is_admin"`
 		}
 		if !decodeJSON(w, r, &in) {
 			return
@@ -51,9 +60,12 @@ func (s *Server) apiAdminUsers(w http.ResponseWriter, r *http.Request) {
 			writeAPIError(w, http.StatusBadRequest, "Password must be at least 12 characters.")
 			return
 		}
+		if !s.confirmPassword(w, r, cu, in.CurrentPassword) {
+			return
+		}
 		hash, err := auth.HashPassword(in.Password)
 		if err != nil {
-			s.serverError(w, r, err)
+			s.passwordHashError(w, r, err)
 			return
 		}
 		_, err = s.store.CreateUser(r.Context(), in.Email, in.Name, hash, in.IsAdmin)
@@ -61,7 +73,6 @@ func (s *Server) apiAdminUsers(w http.ResponseWriter, r *http.Request) {
 			writeAPIError(w, http.StatusBadRequest, "Could not create user.")
 			return
 		}
-		_ = cu
 		writeJSON(w, map[string]any{"ok": true})
 	default:
 		methodNotAllowed(w)
@@ -93,6 +104,8 @@ func (s *Server) apiAdminUserPath(w http.ResponseWriter, r *http.Request, rest s
 		}
 		var in struct {
 			Password string `json:"password"`
+			// CurrentPassword is the admin's own.
+			CurrentPassword string `json:"current_password"`
 		}
 		if !decodeJSON(w, r, &in) {
 			return
@@ -101,12 +114,51 @@ func (s *Server) apiAdminUserPath(w http.ResponseWriter, r *http.Request, rest s
 			writeAPIError(w, http.StatusBadRequest, "Password must be at least 12 characters.")
 			return
 		}
+		if !s.confirmPassword(w, r, cu, in.CurrentPassword) {
+			return
+		}
 		hash, err := auth.HashPassword(in.Password)
+		if err != nil {
+			s.passwordHashError(w, r, err)
+			return
+		}
+		err = s.store.UpdateUserPasswordHash(r.Context(), id, hash)
+		if store.IsNotFound(err) {
+			http.NotFound(w, r)
+			return
+		}
+		if err == nil {
+			err = s.revokePluginAccess(r.Context(), id)
+		}
 		if err != nil {
 			s.serverError(w, r, err)
 			return
 		}
-		if err := s.store.UpdateUserPasswordHash(r.Context(), id, hash); err != nil {
+		writeJSON(w, map[string]any{"ok": true})
+		return
+	}
+	if len(parts) == 3 && parts[1] == "two-factor" && parts[2] == "reset" {
+		if r.Method != http.MethodPost {
+			methodNotAllowed(w)
+			return
+		}
+		if !s.verifyCSRF(w, r) {
+			return
+		}
+		var in struct {
+			CurrentPassword string `json:"current_password"`
+		}
+		if !decodeJSON(w, r, &in) {
+			return
+		}
+		// For somebody who lost both their phone and their recovery codes. Not
+		// for the admin's own account: a session alone must not be able to take
+		// its second factor off, and the security page asks for the proof.
+		if id == cu.User.ID {
+			writeAPIError(w, http.StatusBadRequest, "Turn off your own two-factor sign-in in your security settings.")
+			return
+		}
+		if _, err := s.store.GetUserByID(r.Context(), id); err != nil {
 			if store.IsNotFound(err) {
 				http.NotFound(w, r)
 				return
@@ -114,7 +166,14 @@ func (s *Server) apiAdminUserPath(w http.ResponseWriter, r *http.Request, rest s
 			s.serverError(w, r, err)
 			return
 		}
-		_ = cu
+		if !s.confirmPassword(w, r, cu, in.CurrentPassword) {
+			return
+		}
+		if err := s.store.DisableTwoFactor(r.Context(), id); err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		log.Printf("admin user_id=%d reset two-factor sign-in of user_id=%d", cu.User.ID, id)
 		writeJSON(w, map[string]any{"ok": true})
 		return
 	}

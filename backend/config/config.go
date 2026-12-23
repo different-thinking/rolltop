@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -56,7 +57,10 @@ type Config struct {
 	// request's Host header, which a client controls; setting this closes that
 	// (an attacker-supplied Host in a reset request otherwise points the emailed
 	// link at their own domain). Trailing path is ignored.
-	PublicURL         string
+	PublicURL string
+	// TrustedProxies are the reverse proxies whose X-Forwarded-For header is
+	// believed when a rate limit asks where a request came from.
+	TrustedProxies    []netip.Prefix
 	SessionTTL        time.Duration
 	CookieSecure      bool
 	SyncInterval      time.Duration
@@ -228,6 +232,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	trustedProxies, err := parseTrustedProxies(os.Getenv("ROLLTOP_TRUSTED_PROXIES"))
+	if err != nil {
+		return Config{}, err
+	}
 	return Config{
 		Addr:                   env("ROLLTOP_ADDR", ":8080"),
 		DataDir:                dataDir,
@@ -245,6 +253,7 @@ func Load() (Config, error) {
 		BlobRetention:          blobRetention,
 		WebhookToken:           os.Getenv("ROLLTOP_WEBHOOK_TOKEN"),
 		PublicURL:              publicURL,
+		TrustedProxies:         trustedProxies,
 		LogLevel:               logLevel,
 		Google:                 google,
 		Microsoft:              microsoft,
@@ -458,6 +467,41 @@ func parsePublicURL(raw string) (string, error) {
 		return "", fmt.Errorf("ROLLTOP_PUBLIC_URL must include a host, got %q", raw)
 	}
 	return (&url.URL{Scheme: u.Scheme, Host: u.Host}).String(), nil
+}
+
+// privateProxyNetworks is what the word "private" stands for: the ranges a
+// reverse proxy in front of a container has its address in. It names no public
+// address, so it is safe wherever the port is not itself reachable by a client
+// on the same private network.
+var privateProxyNetworks = []string{"127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7"}
+
+// parseTrustedProxies reads a comma-separated list of addresses, networks and
+// the word "private".
+func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if strings.EqualFold(entry, "private") {
+			for _, network := range privateProxyNetworks {
+				out = append(out, netip.MustParsePrefix(network))
+			}
+			continue
+		}
+		if addr, err := netip.ParseAddr(entry); err == nil {
+			addr = addr.Unmap()
+			out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
+			continue
+		}
+		prefix, err := netip.ParsePrefix(entry)
+		if err != nil {
+			return nil, fmt.Errorf("ROLLTOP_TRUSTED_PROXIES: %q is not an address, a network or \"private\"", entry)
+		}
+		out = append(out, prefix.Masked())
+	}
+	return out, nil
 }
 
 // SearchRoot is the directory holding the per-user Bleve indexes, one

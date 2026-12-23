@@ -12,6 +12,7 @@ import { emptyAccountForm, accountToForm, suggestedSyncStart, AUTH_GOOGLE, AUTH_
 import { messageFromError } from "../../lib/errors";
 import { describeSearchRebuildBlocks, displayDateTime, displayTime, formatBytes } from "../../lib/format";
 import { folderParentNames, folderTree, isArchiveMailboxChoice, trashMailboxForAccount, type FolderNode } from "../../lib/folders";
+import { editorSafeHTML } from "../../lib/sanitizeHTML";
 import { effectiveMailboxSyncMode, mergeSyncRuns } from "../../lib/sync";
 import { swipeActionChoices, swipeSnoozeChoices } from "../../lib/swipeActions";
 import { systemThemeID } from "../../lib/theme";
@@ -21,6 +22,7 @@ import type { RuntimePlugin, RuntimePlugins } from "../../plugins/runtime";
 import { identitySecuritySettings } from "../../plugins/identitySecurity";
 import { AdminRemoteImageBlocklist } from "../../plugins/remoteImageBlocklist/AdminRemoteImageBlocklist";
 import { PluginTogglePanel } from "./admin/PluginTogglePanel";
+import { SecuritySettingsPanel } from "./SecuritySettings";
 import { RetentionSettingsPanel } from "./RetentionSettings";
 import { CalendarSettingsPanel } from "./CalendarSettings";
 import { SMTPTrafficPanel } from "./SMTPTraffic";
@@ -187,7 +189,7 @@ function RichSignatureEditor({ value, onChange }: { value: string; onChange: (va
   useEffect(() => {
     const editor = editorRef.current;
     if (!editor || document.activeElement === editor || editor.innerHTML === value) return;
-    editor.innerHTML = value || "";
+    editor.innerHTML = editorSafeHTML(value || "");
   }, [value]);
 
   function format(command: string, commandValue?: string) {
@@ -457,7 +459,7 @@ function cloneMailIdentity(identity: MailIdentity): MailIdentity {
 }
 
 type SettingsRoute = {
-  kind: "general" | "profile" | "display" | "storage" | "about" | "mail" | "imap" | "smtp" | "identities" | "google" | "microsoft" | "preferences" | "swipes" | "search" | "retention" | "calendars" | "plugins" | "unknown";
+  kind: "general" | "profile" | "security" | "display" | "storage" | "about" | "mail" | "imap" | "smtp" | "identities" | "google" | "microsoft" | "preferences" | "swipes" | "search" | "retention" | "calendars" | "plugins" | "unknown";
   id: number | null;
   isNew: boolean;
 };
@@ -470,6 +472,7 @@ function settingsRouteFromPath(path: string): SettingsRoute {
   path = path.length > 1 ? path.replace(/\/+$/, "") : path;
   if (path === "/settings/account" || path === "/settings/account/general") return { kind: "general", id: null, isNew: false };
   if (path === "/settings/account/general/profile") return { kind: "profile", id: null, isNew: false };
+  if (path === "/settings/account/general/security") return { kind: "security", id: null, isNew: false };
   if (path === "/settings/account/general/display") return { kind: "display", id: null, isNew: false };
   if (path === "/settings/account/general/storage") return { kind: "storage", id: null, isNew: false };
   if (path === "/settings/account/general/about") return { kind: "about", id: null, isNew: false };
@@ -784,6 +787,7 @@ export function SettingsView({
   const [googleConfigured, setGoogleConfigured] = useState(false);
   const [form, setForm] = useState(() => emptyAccountForm());
   const [smtpForm, setSMTPForm] = useState(() => emptySMTPForm());
+  const [profilePassword, setProfilePassword] = useState("");
   const [profileForm, setProfileForm] = useState(() => profileFormForUser(user, availableThemes));
   const [swipeDraft, setSwipeDraft] = useState(() => cloneSwipePreferences(swipePreferences));
   const [savingSwipePreferences, setSavingSwipePreferences] = useState(false);
@@ -1429,10 +1433,15 @@ export function SettingsView({
     setIdentityDraft((current) => current.id === identityID ? { ...current, autocrypt_enabled: true } : current);
   }
 
-  async function saveProfile(event: FormEvent) {
+  // The other pages save the same form, and a backup address typed on the
+  // profile page and left there is not theirs to save.
+  async function saveProfile(event: FormEvent, withBackupEmail = false) {
     event.preventDefault();
     try {
-      await api.saveProfile(csrf, profileForm);
+      await api.saveProfile(csrf, withBackupEmail
+        ? { ...profileForm, current_password: profilePassword }
+        : { ...profileForm, backup_email: undefined });
+      setProfilePassword("");
       addToast("Preferences saved.");
       await refreshChrome();
     } catch (err) {
@@ -2121,7 +2130,7 @@ export function SettingsView({
           <strong>{displayName}</strong>
           <small>{user.email}</small>
         </div>
-        <form className="profile-backup-email" onSubmit={saveProfile}>
+        <form className="profile-backup-email" onSubmit={(event) => void saveProfile(event, true)}>
           <div>
             <label>Backup email</label>
             <input
@@ -2130,6 +2139,11 @@ export function SettingsView({
               placeholder="Used only for password resets"
               onChange={(event) => setProfileForm((current) => ({ ...current, backup_email: event.target.value }))}
             />
+          </div>
+          <div>
+            <label>Current password</label>
+            <input type="password" autoComplete="current-password" value={profilePassword} onChange={(event) => setProfilePassword(event.target.value)} />
+            <small>Password-reset links go to the backup address, so changing it takes your password.</small>
           </div>
           <button className="secondary" type="submit">Save backup email</button>
         </form>
@@ -3077,6 +3091,8 @@ export function SettingsView({
     );
   } else if (route.kind === "profile") {
     page = <SettingsPage title="Profile" description="Account identity and recovery settings." backPath="/settings/account/general" navigate={navigate}>{noticeNode}{renderProfileSettings()}</SettingsPage>;
+  } else if (route.kind === "security") {
+    page = <SettingsPage title="Security" description="Two-factor sign-in and the places you are signed in." backPath="/settings/account/general" navigate={navigate}>{noticeNode}<SecuritySettingsPanel csrf={csrf} addToast={addToast} /></SettingsPage>;
   } else if (route.kind === "display") {
     page = <SettingsPage title="Display" description="Theme, locale, and date formatting." backPath="/settings/account/general" navigate={navigate}>{noticeNode}{renderDisplaySettings()}</SettingsPage>;
   } else if (route.kind === "storage") {
@@ -3180,6 +3196,7 @@ export function SettingsView({
         {noticeNode}
         <SettingsIndex ariaLabel="General settings">
           <SettingsIndexRow icon="group" title="Profile" description="Signed-in identity and password-recovery address." meta={displayName} path="/settings/account/general/profile" navigate={navigate} />
+          <SettingsIndexRow icon="shield" title="Security" description="Two-factor sign-in, recovery codes, and other sessions." meta="Sign-in" path="/settings/account/general/security" navigate={navigate} />
           <SettingsIndexRow icon="settings" title="Display" description="Theme, locale, and date formatting." meta={themeName} path="/settings/account/general/display" navigate={navigate} />
 		  <SettingsIndexRow icon="mail" title="Storage" description="Headers, Local Cache, and Full Text Search usage." meta={storageError ? "Unavailable" : storageLoading ? "Calculating" : formatBytes(storage.TotalBytes)} path="/settings/account/general/storage" navigate={navigate} />
           <SettingsIndexRow icon="file_text" title="About" description="Rolltop license and source terms." meta="AGPL v3+" path="/settings/account/general/about" navigate={navigate} />
@@ -3213,6 +3230,7 @@ export function AdminUsersView({
   const [form, setForm] = useState({ email: "", name: "", password: "", is_admin: false });
   const [passwordResetFromAddress, setPasswordResetFromAddress] = useState("");
   const [passwords, setPasswords] = useState<Record<number, string>>({});
+  const [ownPassword, setOwnPassword] = useState("");
 
   const load = useCallback(async () => {
     const userData = await api.users();
@@ -3227,7 +3245,7 @@ export function AdminUsersView({
   async function create(event: FormEvent) {
     event.preventDefault();
     try {
-      await api.createUser(csrf, form);
+      await api.createUser(csrf, { ...form, current_password: ownPassword });
       setForm({ email: "", name: "", password: "", is_admin: false });
       addToast("User created.");
       await load();
@@ -3254,9 +3272,20 @@ export function AdminUsersView({
       return;
     }
     try {
-      await api.setUserPassword(csrf, user.id, password);
+      await api.setUserPassword(csrf, user.id, password, ownPassword);
       setPasswords((current) => ({ ...current, [user.id]: "" }));
       addToast(`Password changed for ${user.email}.`);
+    } catch (err) {
+      addToast(messageFromError(err), "error");
+    }
+  }
+
+  async function resetTwoFactor(user: User) {
+    if (!window.confirm(`Turn off two-factor sign-in for ${user.email}? Until they set it up again, their password alone signs them in.`)) return;
+    try {
+      await api.resetUserTwoFactor(csrf, user.id, ownPassword);
+      addToast(`Two-factor sign-in is off for ${user.email}.`);
+      await load();
     } catch (err) {
       addToast(messageFromError(err), "error");
     }
@@ -3279,6 +3308,15 @@ export function AdminUsersView({
   return (
     <>
       <div className="content-head"><h1>Admin</h1></div>
+      <section className="panel">
+        <h2>Your password</h2>
+        <div className="admin-reset-settings">
+          <div>
+            <input type="password" aria-label="Your current password" autoComplete="current-password" value={ownPassword} onChange={(event) => setOwnPassword(event.target.value)} />
+            <small>Needed to create users, change passwords, and turn off somebody's two-factor sign-in.</small>
+          </div>
+        </div>
+      </section>
       <form className="panel" onSubmit={create}>
         <h2>Create user</h2>
         <div className="grid">
@@ -3335,6 +3373,7 @@ export function AdminUsersView({
                       onChange={(event) => setPasswords((current) => ({ ...current, [user.id]: event.target.value }))}
                     />
                     <button className="secondary" type="button" onClick={() => void changePassword(user)}>Change</button>
+                    {user.two_factor_enabled ? <button className="secondary" type="button" onClick={() => void resetTwoFactor(user)}>Turn off 2FA</button> : null}
                     <button className="danger" type="button" onClick={() => void deleteAccount(user)}>Delete</button>
                   </div>
                 </td>

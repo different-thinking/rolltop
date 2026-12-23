@@ -523,6 +523,10 @@ func run() (runErr error) {
 		Addr:              startupListenAddr(),
 		Handler:           gate,
 		ReadHeaderTimeout: 10 * time.Second,
+		// Bodies carry their own limits (web.limitRequestBody). A ReadTimeout or
+		// WriteTimeout here would cut event streams and long downloads.
+		IdleTimeout:    2 * time.Minute,
+		MaxHeaderBytes: 64 << 10,
 	}
 	listener, err := listenStartupHTTP(server.Addr)
 	if err != nil {
@@ -981,6 +985,7 @@ func startApp(ctx context.Context, cfg config.Config, startup *startupState) (*a
 		SessionTTL:        cfg.SessionTTL,
 		CookieSecure:      cfg.CookieSecure,
 		PublicURL:         cfg.PublicURL,
+		TrustedProxies:    cfg.TrustedProxies,
 		WebhookToken:      cfg.WebhookToken,
 		Google:            cfg.Google,
 		GoogleAuth:        googleAuth,

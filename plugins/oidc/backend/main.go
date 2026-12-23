@@ -185,7 +185,7 @@ func (p *oidcPlugin) callback(host plugins.APIHost, _ string, w http.ResponseWri
 	needEmail := claims.Email == ""
 	needVerification := emailVerified == nil && !cfg.AllowUnverifiedEmail
 	if (needEmail || needVerification) && discovery.UserinfoEndpoint != "" && token.AccessToken != "" {
-		uiEmail, uiName, uiVerified, uiErr := fetchUserinfo(r.Context(), discovery.UserinfoEndpoint, token.AccessToken)
+		uiEmail, uiName, uiVerified, uiErr := fetchUserinfo(r.Context(), discovery.UserinfoEndpoint, token.AccessToken, claims.Sub)
 		if uiErr != nil {
 			// A userinfo failure is not the same as an unverified or missing
 			// address; report the real (often transient, retriable) cause rather
@@ -225,13 +225,16 @@ func (p *oidcPlugin) callback(host plugins.APIHost, _ string, w http.ResponseWri
 		host.ServerError(w, errors.New("store is not available"))
 		return
 	}
-	user, err := st.GetUserByEmail(r.Context(), email)
-	if err != nil {
-		if !cfg.AutoCreate {
-			host.WriteAPIError(w, http.StatusUnauthorized, "No Rolltop user exists for this OIDC account.")
-			return
-		}
-		user, err = createOIDCUser(r.Context(), st, email, firstNonEmpty(claims.Name, email))
+	user, err := resolveOIDCUser(r.Context(), st, cfg, claims.Sub, email, claims.Name)
+	var refused refusedError
+	if errors.As(err, &refused) {
+		host.WriteAPIError(w, http.StatusForbidden, refused.Error())
+		return
+	}
+	if errors.Is(err, auth.ErrBusy) {
+		w.Header().Set("Retry-After", "5")
+		host.WriteAPIError(w, http.StatusServiceUnavailable, "The server is busy. Try to sign in again in a moment.")
+		return
 	}
 	if err != nil {
 		host.ServerError(w, err)
@@ -434,6 +437,9 @@ func validateIDToken(ctx context.Context, token, jwksURI, issuer, clientID, nonc
 	if nonce != "" && claims.Nonce != nonce {
 		return idTokenClaims{}, errors.New("OIDC id_token nonce is invalid")
 	}
+	if claims.Sub == "" {
+		return idTokenClaims{}, errors.New("OIDC id_token names no subject")
+	}
 	return claims, nil
 }
 
@@ -487,7 +493,11 @@ func fetchRS256Key(ctx context.Context, jwksURI, kid string) (*rsa.PublicKey, er
 	return nil, errors.New("OIDC signing key was not found")
 }
 
-func fetchUserinfo(ctx context.Context, endpoint, accessToken string) (string, string, *bool, error) {
+// fetchUserinfo reads the claims the ID token left out. The answer counts only
+// when it names the subject of that token: the two travel separately, and the
+// specification makes the comparison the reader's job (OpenID Connect Core,
+// section 5.3.2).
+func fetchUserinfo(ctx context.Context, endpoint, accessToken, subject string) (string, string, *bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return "", "", nil, err
@@ -502,6 +512,7 @@ func fetchUserinfo(ctx context.Context, endpoint, accessToken string) (string, s
 		return "", "", nil, fmt.Errorf("OIDC userinfo failed with status %d", res.StatusCode)
 	}
 	var out struct {
+		Sub           string `json:"sub"`
 		Email         string `json:"email"`
 		Name          string `json:"name"`
 		EmailVerified *bool  `json:"email_verified"`
@@ -509,10 +520,13 @@ func fetchUserinfo(ctx context.Context, endpoint, accessToken string) (string, s
 	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&out); err != nil {
 		return "", "", nil, err
 	}
+	if subject == "" || out.Sub != subject {
+		return "", "", nil, errors.New("OIDC userinfo belongs to a different account")
+	}
 	return out.Email, out.Name, out.EmailVerified, nil
 }
 
-func createOIDCUser(ctx context.Context, st *store.Store, email, name string) (store.User, error) {
+func createOIDCUser(ctx context.Context, st *store.Store, email, name string, admin bool) (store.User, error) {
 	password, err := randomToken()
 	if err != nil {
 		return store.User{}, err
@@ -521,13 +535,17 @@ func createOIDCUser(ctx context.Context, st *store.Store, email, name string) (s
 	if err != nil {
 		return store.User{}, err
 	}
-	users, err := st.ListUsers(ctx)
-	if err != nil {
-		return store.User{}, err
+	var user store.User
+	if admin {
+		// One step with the question whether there is a user yet, as on the
+		// setup page. Whoever comes second gets a user like everybody after.
+		user, err = st.CreateInitialAdminIfNone(ctx, email, name, hash)
 	}
-	user, err := st.CreateUser(ctx, email, name, hash, len(users) == 0)
+	if !admin || errors.Is(err, store.ErrSetupAlreadyComplete) {
+		user, err = st.CreateUser(ctx, email, name, hash, false)
+	}
 	if err != nil {
-		return store.User{}, err
+		return store.User{}, fmt.Errorf("%w: %w", errOIDCUserNotCreated, err)
 	}
 	// Identities are never derived from the Me contact, so a provisioned user
 	// needs the one for the address they sign in with asked for here. Without

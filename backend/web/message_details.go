@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"rolltop/backend/logging"
+	"rolltop/backend/remoteimages"
 	"rolltop/backend/store"
 )
 
@@ -128,8 +129,12 @@ func (s *Server) performOneClickUnsubscribe(ctx context.Context, target *url.URL
 	req.Header.Set("Accept", "text/plain, text/html, */*;q=0.8")
 	client := &http.Client{
 		Timeout: 12 * time.Second,
+		// Checking the name first and dialing it later is two lookups, and the
+		// second may answer differently; this dialer checks the address it dials.
 		Transport: &http.Transport{
-			Proxy: nil,
+			Proxy:             nil,
+			DialContext:       remoteimages.SafeDialContext,
+			DisableKeepAlives: true,
 		},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 3 {

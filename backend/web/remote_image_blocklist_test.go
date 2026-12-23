@@ -15,7 +15,7 @@ import (
 	"rolltop/backend/store/storetest"
 )
 
-func TestCachedRemoteImageURLsLeavesBlockedImagesAddressedBySender(t *testing.T) {
+func TestRemoteImageURLsLeavesBlockedImagesAddressedBySender(t *testing.T) {
 	ctx := context.Background()
 	db, err := storetest.Open(t)
 	if err != nil {
@@ -45,13 +45,12 @@ func TestCachedRemoteImageURLsLeavesBlockedImagesAddressedBySender(t *testing.T)
 	cache(hero)
 
 	body := `<img src="` + tracker + `"><img src="` + hero + `">`
-	msg := store.MessageRecord{UserID: user.ID, MessageIDHeader: "<blocklist@example.test>", FromAddr: "sender@example.test"}
 
 	// A rule added after both images were cached still has to reach the
 	// tracker: it names the URL the sender wrote, which is only in the body for
 	// as long as the image is not rewritten onto Rolltop's cache route.
 	rules := []string{`(?i)/open\.php`}
-	urls := server.cachedRemoteImageURLs(ctx, user.ID, msg, body, rules)
+	urls := server.remoteImageURLs(ctx, user.ID, body, rules)
 	if _, ok := urls[remoteimages.Hash(tracker)]; ok {
 		t.Fatalf("blocked image was rewritten onto the cache route: %v", urls)
 	}
@@ -68,7 +67,7 @@ func TestCachedRemoteImageURLsLeavesBlockedImagesAddressedBySender(t *testing.T)
 	}
 
 	// With no rules, both are served from the cache as before.
-	all := server.cachedRemoteImageURLs(ctx, user.ID, msg, body, nil)
+	all := server.remoteImageURLs(ctx, user.ID, body, nil)
 	if len(all) != 2 {
 		t.Fatalf("cached URLs without rules = %v, want both", all)
 	}

@@ -11,6 +11,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -32,6 +33,33 @@ var DefaultArgon2idParams = Argon2idParams{
 	KeyLength:   32,
 }
 
+// maxConcurrentHashes bounds how many passwords are worked on at once, and
+// hashWait how long one waits for its turn. Each takes 64 MB for its whole run,
+// so without a bound the number of people pressing "Sign in" - or of requests
+// somebody sends to that end - decides how much memory the process needs.
+const (
+	maxConcurrentHashes = 2
+	hashWait            = 10 * time.Second
+)
+
+// ErrBusy is returned when a password could not be looked at in time because
+// too many others were being worked on. It says nothing about the password.
+var ErrBusy = errors.New("too many passwords are being checked at once")
+
+var hashSlots = make(chan struct{}, maxConcurrentHashes)
+
+func deriveKey(password string, salt []byte, p Argon2idParams, wait time.Duration) ([]byte, error) {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case hashSlots <- struct{}{}:
+		defer func() { <-hashSlots }()
+	case <-timer.C:
+		return nil, ErrBusy
+	}
+	return argon2.IDKey([]byte(password), salt, p.Iterations, p.Memory, p.Parallelism, p.KeyLength), nil
+}
+
 // HashPassword derives a password hash using the default interactive parameters for local Rolltop users.
 func HashPassword(password string) (string, error) {
 	return HashPasswordWithParams(password, DefaultArgon2idParams)
@@ -46,7 +74,10 @@ func HashPasswordWithParams(password string, p Argon2idParams) (string, error) {
 	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
 		return "", err
 	}
-	hash := argon2.IDKey([]byte(password), salt, p.Iterations, p.Memory, p.Parallelism, p.KeyLength)
+	hash, err := deriveKey(password, salt, p, hashWait)
+	if err != nil {
+		return "", err
+	}
 	enc := base64.RawStdEncoding
 	return fmt.Sprintf("argon2id$v=19$m=%d,t=%d,p=%d$%s$%s",
 		p.Memory, p.Iterations, p.Parallelism, enc.EncodeToString(salt), enc.EncodeToString(hash)), nil
@@ -69,13 +100,14 @@ var dummyPasswordHash = func() string {
 }()
 
 // VerifyDummyPassword spends one password verification's worth of work and
-// discards the result. Callers use it on the "no such user" branch of a login
+// discards the result, returning only a failure to do that work. Callers use it on the "no such user" branch of a login
 // so the response time does not reveal whether an address is registered.
-func VerifyDummyPassword(password string) {
+func VerifyDummyPassword(password string) error {
 	if dummyPasswordHash == "" {
-		return
+		return nil
 	}
-	_, _ = VerifyPassword(dummyPasswordHash, password)
+	_, err := VerifyPassword(dummyPasswordHash, password)
+	return err
 }
 
 // VerifyPassword checks a candidate password against the stored hash format used by HashPassword.
@@ -84,7 +116,10 @@ func VerifyPassword(encoded, password string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	actual := argon2.IDKey([]byte(password), salt, p.Iterations, p.Memory, p.Parallelism, uint32(len(expected)))
+	actual, err := deriveKey(password, salt, p, hashWait)
+	if err != nil {
+		return false, err
+	}
 	if subtle.ConstantTimeCompare(actual, expected) == 1 {
 		return true, nil
 	}

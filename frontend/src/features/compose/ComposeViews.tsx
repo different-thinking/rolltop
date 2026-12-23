@@ -3,7 +3,6 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, DragEvent, FormEvent, KeyboardEvent as ReactKeyboardEvent } from "react";
-import DOMPurify from "dompurify";
 import { api } from "../../api";
 import type { LocationState, Toast } from "../../appTypes";
 import type { ContactAutocomplete, ComposeAttachmentUpload, ComposeExistingAttachment, ComposeForm, ComposeIdentity } from "../../types";
@@ -13,6 +12,7 @@ import { messageFromError } from "../../lib/errors";
 import { isSendChord } from "../../lib/keyboard";
 import { zipArchiveName, zipFile, zipSupported } from "../../lib/zip";
 import { composeTextFromHTML, convertTextNewlinesToBreaks, textToHTML } from "../../lib/html";
+import { editorSafeHTML } from "../../lib/sanitizeHTML";
 import { defaultMailURL, messageBackURL } from "../../lib/routes";
 import {
   clearComposeRecovery,
@@ -367,7 +367,7 @@ export function ComposeBox({
       ...initial,
       from_identity_id: initial.from_identity_id || primaryIdentity?.id || 0
     };
-    const initialHTML = initialEditorHTML(initial);
+    const initialHTML = editorSafeHTML(initialEditorHTML(initial));
     const baseline = localComposeContent(initialForm, recoverableEditorHTML(initialHTML));
     baselineRef.current = baseline;
     baselineAttachmentStateRef.current = composeAttachmentStateKey(initialForm, []);
@@ -1500,11 +1500,7 @@ function recoveryContent(recovery: LocalComposeRecovery): LocalComposeContent {
 }
 
 function recoverableEditorHTML(html: string): string {
-  const clean = DOMPurify.sanitize(html, {
-    USE_PROFILES: { html: true },
-    FORBID_TAGS: ["script", "style", "iframe", "object", "embed", "form", "meta", "base", "link"],
-    FORBID_ATTR: ["contenteditable"]
-  });
+  const clean = editorSafeHTML(html);
   const template = document.createElement("template");
   template.innerHTML = clean;
   template.content.querySelectorAll<HTMLElement>("[data-compose-attachment-id]").forEach((node) => {

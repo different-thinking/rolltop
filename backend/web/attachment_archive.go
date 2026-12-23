@@ -240,6 +240,10 @@ func attachmentArchiveExtension(contentType string) string {
 		return ".ics"
 	case "message/rfc822":
 		return ".eml"
+	case "application/octet-stream":
+		// This says that nobody knows the type. The table lists .bin, .com and
+		// .exe for it, and none of them is known to be right.
+		return ""
 	}
 	if exts, _ := mime.ExtensionsByType(mediaType); len(exts) > 0 {
 		return exts[0]

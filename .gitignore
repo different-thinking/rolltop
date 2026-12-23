@@ -1,7 +1,10 @@
 .beads
 .codex
 .agents
-.env.rolltop
+.env
+.env.*
+!.env.example
+!.env.*.example
 data/
 tmp/
 build-artifacts/

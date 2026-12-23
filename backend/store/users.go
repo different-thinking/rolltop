@@ -8,6 +8,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"time"
@@ -167,8 +168,19 @@ func normalizeUserPreferences(u *User) {
 
 func (s *Store) UpdateUserBackupEmail(ctx context.Context, userID int64, backupEmail string) (User, error) {
 	backupEmail = cleanEmail(backupEmail)
-	_, err := s.db.ExecContext(ctx, `UPDATE users SET backup_email = ?, updated_at = ? WHERE id = ?`, backupEmail, nowUnix(), userID)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
+		return User{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET backup_email = ?, updated_at = ? WHERE id = ?`, backupEmail, nowUnix(), userID); err != nil {
+		return User{}, err
+	}
+	// A link still open went to the address that was just replaced.
+	if err := spendPasswordResetTokens(ctx, tx, userID); err != nil {
+		return User{}, err
+	}
+	if err := tx.Commit(); err != nil {
 		return User{}, err
 	}
 	updated, err := s.GetUserByID(ctx, userID)
@@ -179,11 +191,12 @@ func (s *Store) UpdateUserBackupEmail(ctx context.Context, userID int64, backupE
 }
 
 // UpdateUserPasswordHash sets a new password hash and, in the same
-// transaction, revokes every session the user holds. Changing the password
-// while an old session cookie stays valid would let a compromised or shared
-// login survive the very reset meant to end it, so the two must commit together:
-// a failure to drop the sessions rolls the new password back rather than leaving
-// the account changed but still reachable through the old cookie.
+// transaction, revokes every session the user holds and whatever else the old
+// password led to (endUserAccess). Changing the password while an old session
+// cookie stays valid would let a compromised or shared login survive the very
+// reset meant to end it, so the two must commit together: a failure to drop the
+// sessions rolls the new password back rather than leaving the account changed
+// but still reachable through the old cookie.
 func (s *Store) UpdateUserPasswordHash(ctx context.Context, userID int64, passwordHash string) error {
 	if strings.TrimSpace(passwordHash) == "" {
 		return errors.New("password hash is required")
@@ -204,7 +217,10 @@ func (s *Store) UpdateUserPasswordHash(ctx context.Context, userID int64, passwo
 	if n == 0 {
 		return ErrNotFound
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID); err != nil {
+	if err := spendPasswordResetTokens(ctx, tx, userID); err != nil {
+		return err
+	}
+	if err := endUserAccess(ctx, tx, userID, "", ""); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -343,6 +359,25 @@ func (s *Store) CreateSession(ctx context.Context, userID int64, tokenHash strin
 		return Session{}, err
 	}
 	return Session{ID: id, UserID: userID, TokenHash: tokenHash, ExpiresAt: expiresAt.UTC(), CreatedAt: unixTime(ts), LastSeenAt: unixTime(ts)}, nil
+}
+
+// CreateSessionWithoutSecondFactor opens a session for a user who has no second
+// factor, and answers ErrTwoFactorChanged when they do. EnableTwoFactor locks
+// the same user row, so a sign-in that found none a moment ago is either ended
+// by it or refused here, and never outlives it.
+func (s *Store) CreateSessionWithoutSecondFactor(ctx context.Context, userID int64, tokenHash string, expiresAt time.Time) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		var id int64
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id = ? FOR SHARE`, userID).Scan(&id); err != nil {
+			return err
+		}
+		ts := nowUnix()
+		result, err := tx.ExecContext(ctx, `INSERT INTO sessions (user_id, token_hash, expires_at, created_at, last_seen_at)
+			SELECT CAST(? AS BIGINT), CAST(? AS TEXT), CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS BIGINT)
+			WHERE NOT EXISTS (SELECT 1 FROM user_totp WHERE user_id = ? AND enabled_at > 0)`,
+			userID, tokenHash, expiresAt.UTC().Unix(), ts, ts, userID)
+		return requireTwoFactorRow(result, err)
+	})
 }
 
 // sessionLastSeenInterval is how stale sessions.last_seen_at may become before

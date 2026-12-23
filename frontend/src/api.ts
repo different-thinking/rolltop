@@ -37,6 +37,7 @@ import type {
   SMTPTestResult,
   ScopeMoveResponse,
   SearchExplanation,
+  SecurityState,
   SearchIndexReport,
   SearchListResponse,
   SearchRebuildBlock,
@@ -844,7 +845,22 @@ export const api = {
   bootstrap: () => getJSON<Bootstrap>("/api/bootstrap"),
   setup: (csrf: string, body: { email: string; name: string; password: string }) =>
     postJSON<{ ok: boolean }>("/api/setup", csrf, body),
-  login: (csrf: string, body: { email: string; password: string }) => postJSON<{ ok: boolean }>("/api/login", csrf, body),
+  login: (csrf: string, body: { email: string; password: string }) => postJSON<{ ok: boolean; second_factor?: boolean }>("/api/login", csrf, body),
+  loginSecondFactor: (csrf: string, code: string) => postJSON<{ ok: boolean }>("/api/login/second-factor", csrf, { code }),
+  cancelLogin: (csrf: string) => deleteJSON<{ ok: boolean }>("/api/login/second-factor", csrf),
+  security: () => getJSON<SecurityState>("/api/profile/security"),
+  setupTwoFactor: (csrf: string, password: string) =>
+    postJSON<SecurityState>("/api/profile/security/two-factor/setup", csrf, { password }),
+  /** Both this and revokeOtherSessions sign every other device out;
+   * pushEndpoint names where this one gets its notifications. */
+  enableTwoFactor: (csrf: string, code: string, pushEndpoint: string) =>
+    postJSON<SecurityState>("/api/profile/security/two-factor/enable", csrf, { code, push_endpoint: pushEndpoint }),
+  disableTwoFactor: (csrf: string, password: string, code: string) =>
+    postJSON<SecurityState>("/api/profile/security/two-factor/disable", csrf, { password, code }),
+  replaceRecoveryCodes: (csrf: string, password: string, code: string) =>
+    postJSON<SecurityState>("/api/profile/security/two-factor/recovery-codes", csrf, { password, code }),
+  revokeOtherSessions: (csrf: string, pushEndpoint: string) =>
+    postJSON<SecurityState>("/api/profile/security/sessions/revoke-others", csrf, { push_endpoint: pushEndpoint }),
   logout: (csrf: string) => postJSON<{ ok: boolean }>("/api/logout", csrf),
   pushVAPIDPublicKey: () => getJSON<{ public_key: string }>("/api/push/vapid-public-key"),
   savePushSubscription: (csrf: string, subscription: unknown) =>
@@ -1132,7 +1148,10 @@ export const api = {
     }>("/api/storage/search-index/rebuild", csrf),
   plugins: () => getJSON<{ enabled: string[] }>("/api/plugins"),
   saveProfile: (csrf: string, profile: {
-    backup_email: string;
+    /** Left out, the address stays as it is. Changing it needs current_password
+     * beside it. */
+    backup_email?: string;
+    current_password?: string;
     date_locale: string;
     date_format: string;
     theme: string;
@@ -1200,10 +1219,12 @@ export const api = {
     postJSON<{ ok: boolean; queued: boolean; matched: number; skipped: number; queued_messages?: number; truncated: boolean; partial_error?: string }>(
       "/api/account/duplicates/trash", csrf),
   users: () => getJSON<{ users: User[]; password_reset_from_address?: string }>("/api/admin/users"),
-  createUser: (csrf: string, body: { email: string; name: string; password: string; is_admin: boolean }) =>
+  createUser: (csrf: string, body: { email: string; name: string; password: string; is_admin: boolean; current_password: string }) =>
     postJSON<{ ok: boolean }>("/api/admin/users", csrf, body),
-  setUserPassword: (csrf: string, id: number, password: string) =>
-    postJSON<{ ok: boolean }>(`/api/admin/users/${id}/password`, csrf, { password }),
+  setUserPassword: (csrf: string, id: number, password: string, currentPassword: string) =>
+    postJSON<{ ok: boolean }>(`/api/admin/users/${id}/password`, csrf, { password, current_password: currentPassword }),
+  resetUserTwoFactor: (csrf: string, id: number, currentPassword: string) =>
+    postJSON<{ ok: boolean }>(`/api/admin/users/${id}/two-factor/reset`, csrf, { current_password: currentPassword }),
   deleteUser: (csrf: string, id: number) =>
     deleteJSON<{ ok: boolean }>(`/api/admin/users/${id}`, csrf),
   database: () => getJSON<DatabaseOverview>("/api/admin/database"),

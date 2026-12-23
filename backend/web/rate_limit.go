@@ -8,8 +8,6 @@
 package web
 
 import (
-	"net"
-	"net/http"
 	"sync"
 	"time"
 )
@@ -17,8 +15,8 @@ import (
 // backoffGate throttles repeated attempts for a key (typically client IP plus
 // the submitted email). A configurable burst passes freely; past it, each
 // further failure pushes the next allowed time out by an exponentially growing
-// delay, capped at max. A success clears the key. Entries idle past decay are
-// swept so the map cannot grow without bound.
+// delay, capped at max. A success clears what it answers for. Entries idle past
+// decay start over, and are swept so the map cannot grow without bound.
 type backoffGate struct {
 	burst int
 	base  time.Duration
@@ -32,8 +30,16 @@ type backoffGate struct {
 type backoffState struct {
 	failures     int
 	blockedUntil time.Time
-	lastSeen     time.Time
+	// blockedBy is when the attempt that started this wait was charged.
+	blockedBy time.Time
+	lastSeen  time.Time
+	// wrong counts the failures by the account they were made against, where
+	// the caller said (recordFailure).
+	wrong map[string]int
 }
+
+// maxGateAccountBytes bounds the account name a caller can make the gate hold.
+const maxGateAccountBytes = 320
 
 const (
 	// backoffGateSweep triggers the decay-based cleanup once the map holds more
@@ -57,44 +63,90 @@ func newBackoffGate(burst int, base, max, decay time.Duration) *backoffGate {
 	}
 }
 
-// allow reports whether an attempt for key may proceed now. When it may not, it
-// returns the time the caller should wait before retrying. It records nothing:
-// the handler decides afterwards whether the attempt failed (recordFailure) or
-// succeeded (recordSuccess), so a burst of legitimate logins never accumulates.
-func (g *backoffGate) allow(key string, now time.Time) (bool, time.Duration) {
+// reserve charges one attempt against key and reports whether it may proceed;
+// when it may not, it returns the time to wait and charges nothing.
+//
+// Asking and charging are one step on purpose. Checking a password takes a
+// noticeable fraction of a second, and a gate that is asked before it and
+// charged after it lets everything sent in that fraction through on the same
+// answer. The handler takes the charge back when the attempt was good
+// (recordSuccess) or was never judged (refund).
+func (g *backoffGate) reserve(key string, now time.Time) (bool, time.Duration) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.sweepLocked(now)
-	st, ok := g.state[key]
-	if !ok {
-		return true, 0
+	st := g.state[key]
+	if st == nil || now.Sub(st.lastSeen) >= g.decay && !now.Before(st.blockedUntil) {
+		st = &backoffState{}
+		g.state[key] = st
 	}
 	st.lastSeen = now
 	if now.Before(st.blockedUntil) {
 		return false, st.blockedUntil.Sub(now)
 	}
+	st.failures++
+	if st.failures > g.burst {
+		st.blockedUntil = now.Add(g.backoffFor(st.failures - g.burst))
+		st.blockedBy = now
+	}
 	return true, 0
 }
 
-// recordFailure charges one failed attempt against key and, once the burst is
-// spent, arms the next backoff window.
-func (g *backoffGate) recordFailure(key string, now time.Time) {
+// refund takes back a charge for an attempt that ended without a verdict, such
+// as one the database could not answer, together with the wait it started: the
+// caller was just told to try again.
+func (g *backoffGate) refund(key string, at time.Time) {
+	g.takeBack(key, "", at)
+}
+
+// recordFailure notes which account a failed attempt was made against, so that
+// recordSuccessFor can tell a caller's own typos from guesses at somebody else.
+func (g *backoffGate) recordFailure(key, account string) {
+	if account == "" || len(account) > maxGateAccountBytes {
+		return
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	st := g.state[key]
 	if st == nil {
-		st = &backoffState{}
-		g.state[key] = st
+		return
 	}
-	st.failures++
-	st.lastSeen = now
-	if st.failures > g.burst {
-		st.blockedUntil = now.Add(g.backoffFor(st.failures - g.burst))
+	if st.wrong == nil {
+		st.wrong = map[string]int{}
+	}
+	st.wrong[account]++
+}
+
+// recordSuccessFor forgives a key the failures made against one account, for a
+// gate whose key covers more than one. Forgetting the key instead would let
+// anybody with an account of their own guess at the others for free, by signing
+// in to it in between.
+func (g *backoffGate) recordSuccessFor(key, account string, at time.Time) {
+	g.takeBack(key, account, at)
+}
+
+// takeBack undoes the attempt charged at the given time. The wait goes only if
+// that attempt started it: checking a password can take seconds, and by then a
+// later attempt may have started one of its own.
+func (g *backoffGate) takeBack(key, account string, at time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	st := g.state[key]
+	if st == nil {
+		return
+	}
+	st.failures -= 1 + st.wrong[account]
+	delete(st.wrong, account)
+	if st.blockedBy.Equal(at) {
+		st.blockedUntil = time.Time{}
+	}
+	if st.failures <= 0 {
+		delete(g.state, key)
 	}
 }
 
 // recordSuccess forgets a key, so a user who eventually authenticates is not
-// held back by earlier typos.
+// held back by earlier typos. It is for a gate whose key is one account.
 func (g *backoffGate) recordSuccess(key string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -145,17 +197,4 @@ func (g *backoffGate) sweepLocked(now time.Time) {
 		delete(g.state, key)
 		toEvict--
 	}
-}
-
-// clientIP returns the network address of the direct peer. It deliberately
-// ignores X-Forwarded-For: that header is set by the client and trusting it
-// would let an attacker rotate it to sidestep the gate. Behind a reverse proxy
-// this collapses to the proxy address, which is a deliberate trade-off -- see
-// loginGateKey for why login throttles per IP rather than per account.
-func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
 }

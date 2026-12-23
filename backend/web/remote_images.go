@@ -4,7 +4,11 @@ package web
 
 import (
 	"context"
+	"errors"
+	"io/fs"
+	"log"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -13,14 +17,19 @@ import (
 	"rolltop/backend/store"
 )
 
-// cachedRemoteImageURLs maps the remote images of a body onto the local cache,
-// for the ones already in it. A blocked image is deliberately left out of that
-// map: the block rules are written against the URL the sender wrote, and
-// removeBlockedRemoteImages recognises the tag to drop by exactly that URL, so
-// an image rewritten to /remote-images/<hash> would survive every rule - among
-// them a rule added after the image was cached, which would then never match
-// again for as long as the cache entry lives.
-func (s *Server) cachedRemoteImageURLs(ctx context.Context, userID int64, msg store.MessageRecord, bodyHTML string, blockRules []string) map[string]string {
+// remoteImageURLs maps the remote images of a body onto Rolltop's own image
+// route. Nothing is fetched here: rendering a message is not looking at it, and
+// a thread is rendered for the offline copy and the prefetched neighbour too.
+// The route fetches a picture when the browser asks for it, which also keeps
+// the reader's own address and browser out of the sender's log.
+//
+// A blocked image is deliberately left out of the map: the block rules are
+// written against the URL the sender wrote, and removeBlockedRemoteImages
+// recognises the tag to drop by exactly that URL, so an image rewritten to
+// /remote-images/<hash> would survive every rule - among them a rule added
+// after the image was cached, which would then never match again for as long as
+// the cache entry lives.
+func (s *Server) remoteImageURLs(ctx context.Context, userID int64, bodyHTML string, blockRules []string) map[string]string {
 	if s == nil || s.store == nil || s.blobs == nil || strings.TrimSpace(bodyHTML) == "" {
 		return nil
 	}
@@ -30,32 +39,22 @@ func (s *Server) cachedRemoteImageURLs(ctx context.Context, userID int64, msg st
 	}
 	blockers := compileRemoteImageBlockPatterns(blockRules)
 	out := map[string]string{}
-	var missing []remoteimages.Candidate
 	for _, candidate := range candidates {
 		if remoteImageURLBlocked(blockers, candidate.URL) {
 			continue
 		}
 		hash := remoteimages.Hash(candidate.URL)
-		cache, err := s.store.GetRemoteImageCacheByHash(ctx, userID, hash)
-		if err == nil && cache.Status == store.RemoteImageStatusOK && strings.TrimSpace(cache.BlobPath) != "" {
-			out[hash] = remoteimages.CachedURL(hash)
-			continue
+		if _, err := s.store.GetRemoteImageCacheByHash(ctx, userID, hash); err != nil {
+			if store.IsNotFound(err) {
+				err = s.store.RememberRemoteImage(ctx, userID, hash, candidate.URL)
+			}
+			// The picture is then missing until the mail is opened again. Left
+			// at the sender's address, the browser would ask the sender for it.
+			if err != nil {
+				log.Printf("remote image not remembered user=%d err=%v", userID, err)
+			}
 		}
-		if err != nil || !store.RemoteImageCacheFresh(cache, time.Now().Unix()) {
-			missing = append(missing, candidate)
-		}
-	}
-	if len(missing) > 0 {
-		// Warming is handed the candidates this loop kept rather than the body,
-		// so a blocked image is not fetched on the way to being dropped.
-		s.remoteImageCache().WarmCandidatesAsync(plugins.RemoteImageFetchRequest{
-			UserID:    userID,
-			MessageID: msg.MessageIDHeader,
-			Sender:    msg.FromAddr,
-		}, missing)
-	}
-	if len(out) == 0 {
-		return nil
+		out[hash] = remoteimages.CachedURL(hash)
 	}
 	return out
 }
@@ -107,22 +106,65 @@ func (s *Server) handleRemoteImage(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	if cache.Status != store.RemoteImageStatusOK || strings.TrimSpace(cache.BlobPath) == "" {
+	var file *os.File
+	if cache.Status == store.RemoteImageStatusOK {
+		file, err = s.blobs.OpenUserBlob(cu.User.ID, cache.BlobPath)
+		if errors.Is(err, fs.ErrNotExist) {
+			// The row outlived its file, as it does when the database is
+			// restored without the data volume. Nothing else would ever fetch
+			// the picture again.
+			if err := s.store.ForgetRemoteImageFile(r.Context(), cu.User.ID, hash); err != nil {
+				s.serverError(w, r, err)
+				return
+			}
+			cache.Status = store.RemoteImageStatusPending
+		}
+	}
+	if cache.Status != store.RemoteImageStatusOK && !store.RemoteImageCacheFresh(cache, time.Now().Unix()) {
+		cache, err = s.remoteImageCache().Load(r.Context(), plugins.RemoteImageFetchRequest{UserID: cu.User.ID, URL: cache.URL})
+		if err != nil {
+			if r.Context().Err() == nil {
+				s.serverError(w, r, err)
+			}
+			return
+		}
+	}
+	// A picture the server could not get - too large, or a host that answers
+	// browsers only - is left to the browser. Only for a picture: followed as a
+	// link, this would send a reader from Rolltop's address to wherever a mail
+	// pointed.
+	if cache.Status == store.RemoteImageStatusError && asksForImage(r) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		http.Redirect(w, r, cache.URL, http.StatusFound)
+		return
+	}
+	if cache.Status != store.RemoteImageStatusOK {
 		http.NotFound(w, r)
 		return
 	}
-	file, err := s.blobs.OpenUserBlob(cu.User.ID, cache.BlobPath)
+	if file == nil {
+		file, err = s.blobs.OpenUserBlob(cu.User.ID, cache.BlobPath)
+	}
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	defer file.Close()
-	contentType := strings.TrimSpace(cache.ContentType)
-	if contentType == "" {
-		contentType = "image/*"
-	}
-	w.Header().Set("Content-Type", contentType)
+	setMailResourceHeaders(w, cache.ContentType)
 	w.Header().Set("Cache-Control", "private, max-age=86400")
 	w.Header().Set("Vary", "Cookie")
 	http.ServeContent(w, r, hash, cache.FetchedAt, file)
+}
+
+// asksForImage reports whether the browser wants this address for a picture. It
+// says so in Sec-Fetch-Dest, except over plain http and in browsers that do not
+// know the header; there the Accept line of a picture tells it from that of a
+// page.
+func asksForImage(r *http.Request) bool {
+	if dest := r.Header.Get("Sec-Fetch-Dest"); dest != "" {
+		return dest == "image"
+	}
+	accept := strings.ToLower(r.Header.Get("Accept"))
+	return strings.HasPrefix(accept, "image/") && !strings.Contains(accept, "text/html")
 }

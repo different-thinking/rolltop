@@ -873,6 +873,29 @@ var postgresMigrations = []postgresMigration{
 			`ALTER TABLE web_push_subscriptions ADD COLUMN notify_calendar bigint NOT NULL DEFAULT 1`,
 		},
 	},
+	{
+		// A user's authenticator app and the single-use codes for the day it is
+		// lost. No row means no second factor, and enabled_at = 0 a setup no code
+		// has confirmed yet. The secret is encrypted under the master key and the
+		// codes are kept as keyed hashes. last_used_step is what makes one code
+		// good for one sign-in.
+		Version: "0024-two-factor",
+		Statements: []string{
+			`CREATE TABLE user_totp (
+				user_id bigint PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+				secret_encrypted text COLLATE "C" NOT NULL,
+				enabled_at bigint NOT NULL DEFAULT 0,
+				last_used_step bigint NOT NULL DEFAULT 0,
+				created_at bigint NOT NULL
+			)`,
+			`CREATE TABLE user_recovery_codes (
+				user_id bigint NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+				code_hash text COLLATE "C" NOT NULL,
+				created_at bigint NOT NULL,
+				PRIMARY KEY (user_id, code_hash)
+			)`,
+		},
+	},
 }
 
 func postgresMigrationChecksum(m postgresMigration) string {

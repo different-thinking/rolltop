@@ -398,46 +398,9 @@ func forwardedBodyHTML(msg store.MessageRecord) string {
 }
 
 var (
-	htmlCommentRE       = regexp.MustCompile(`(?is)<!--.*?-->`)
-	blockedHTMLBlockRE  = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</\s*script\s*>|<style\b[^>]*>.*?</\s*style\s*>|<head\b[^>]*>.*?</\s*head\s*>|<iframe\b[^>]*>.*?</\s*iframe\s*>|<object\b[^>]*>.*?</\s*object\s*>|<embed\b[^>]*>.*?</\s*embed\s*>|<svg\b[^>]*>.*?</\s*svg\s*>|<math\b[^>]*>.*?</\s*math\s*>`)
-	blockedHTMLSingleRE = regexp.MustCompile(`(?is)</?(script|style|head|html|body|meta|link|base|iframe|object|embed|svg|math)\b[^>]*>`)
-	eventAttrRE         = regexp.MustCompile(`(?is)\s+on[a-z0-9_-]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)`)
-	srcAttrRE           = regexp.MustCompile(`(?is)\s+src\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)`)
-	srcsetAttrRE        = regexp.MustCompile(`(?is)\s+srcset\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)`)
-	backgroundAttrRE    = regexp.MustCompile(`(?is)\s+background\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)`)
-	hrefAttrRE          = regexp.MustCompile(`(?is)\s+href\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)`)
-	tagRE               = regexp.MustCompile(`(?is)<[^>]+>`)
+	htmlCommentRE = regexp.MustCompile(`(?is)<!--.*?-->`)
+	tagRE         = regexp.MustCompile(`(?is)<[^>]+>`)
 )
-
-// sanitizeComposeHTML strips active content from HTML being embedded into
-// forwarded mail while preserving ordinary formatting, links, and image src
-// attributes so rich forwarded messages do not collapse into garbled text.
-func sanitizeComposeHTML(value string) string {
-	value = strings.ReplaceAll(value, "\x00", "")
-	value = htmlCommentRE.ReplaceAllString(value, "")
-	value = blockedHTMLBlockRE.ReplaceAllString(value, "")
-	value = blockedHTMLSingleRE.ReplaceAllString(value, "")
-	value = eventAttrRE.ReplaceAllString(value, "")
-	value = srcsetAttrRE.ReplaceAllString(value, "")
-	value = backgroundAttrRE.ReplaceAllString(value, "")
-	value = srcAttrRE.ReplaceAllStringFunc(value, func(attr string) string {
-		lower := strings.ToLower(strings.TrimSpace(attr))
-		if strings.Contains(lower, `"javascript:`) || strings.Contains(lower, `'javascript:`) || strings.Contains(lower, `=javascript:`) ||
-			strings.Contains(lower, `"data:text`) || strings.Contains(lower, `'data:text`) || strings.Contains(lower, `=data:text`) {
-			return ""
-		}
-		return attr
-	})
-	value = hrefAttrRE.ReplaceAllStringFunc(value, func(attr string) string {
-		lower := strings.ToLower(strings.TrimSpace(attr))
-		if strings.Contains(lower, `"javascript:`) || strings.Contains(lower, `'javascript:`) || strings.Contains(lower, `=javascript:`) ||
-			strings.Contains(lower, `"data:`) || strings.Contains(lower, `'data:`) || strings.Contains(lower, `=data:`) {
-			return ` href="#"`
-		}
-		return attr
-	})
-	return strings.TrimSpace(value)
-}
 
 func visibleTextFromHTML(value string) string {
 	value = sanitizeComposeHTML(value)

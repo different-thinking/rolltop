@@ -921,8 +921,13 @@ func TestSetupCreatesFirstAdmin(t *testing.T) {
 	if got := get.Header().Get("Cache-Control"); got != "private, no-store" {
 		t.Fatalf("GET /api/bootstrap cache-control = %q", got)
 	}
-	if got := get.Header().Get("X-rolltop-Version"); got == "" {
-		t.Fatal("missing X-rolltop-Version header")
+	for name := range get.Header() {
+		if strings.HasPrefix(name, "X-Rolltop-") {
+			t.Fatalf("a visitor without a session is told %s", name)
+		}
+	}
+	if strings.Contains(get.Body.String(), `"build_`) || strings.Contains(get.Body.String(), `"server_`) {
+		t.Fatalf("a visitor without a session is told the build: %s", get.Body.String())
 	}
 	if got := get.Header().Get("Link"); !strings.Contains(got, "https://rolltop.app") {
 		t.Fatalf("Link header = %q, want rolltop.app", got)

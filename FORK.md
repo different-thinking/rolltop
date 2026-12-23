@@ -429,13 +429,13 @@ das ist ein anderer Ansatz auf dasselbe Problem, aber nicht dieselbe Grenze.
 Die vollständige Anleitung steht in [`README.md`](README.md); zwei Dinge sind
 beim Fork zu beachten:
 
-1. **`compose.yml` zeigt auf das Image des Originals**
-   (`ghcr.io/grahamsz/rolltop:latest`).
-   Das enthält diesen Code nicht — und da das Original auf SQLite läuft, passt es
-   auch nicht zu der PostgreSQL-Konfiguration daneben. Entweder das Image aus
-   diesem Repository bauen (`docker build -t rolltop:local .`) und den Eintrag
-   darauf zeigen lassen, oder `ghcr.io/different-thinking/rolltop` verwenden,
-   sobald hier ein `v*`-Tag veröffentlicht wurde. Bisher gibt es keinen.
+1. **`compose.yml` baut das Image aus diesem Repository** und nennt es
+   `rolltop:local` (`docker compose up -d --build`). Das Image des Originals
+   (`ghcr.io/grahamsz/rolltop:latest`) enthält diesen Code nicht, und da das
+   Original auf SQLite läuft, passt es auch nicht zu der
+   PostgreSQL-Konfiguration daneben. Ein veröffentlichtes Image dieses Forks
+   (`ghcr.io/different-thinking/rolltop`) gibt es erst, sobald hier ein `v*`-Tag
+   veröffentlicht wurde. Bisher gibt es keinen.
 2. **`ROLLTOP_DATABASE_URL` ist Pflicht.** Ohne sie beendet sich der Container
    sofort, was `--restart unless-stopped` in eine Crash-Schleife verwandelt.
 
