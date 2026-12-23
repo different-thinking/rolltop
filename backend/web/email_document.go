@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"rolltop/backend/cssref"
 	"rolltop/backend/htmltag"
 	"rolltop/backend/remoteimages"
 	"rolltop/backend/store"
@@ -350,8 +351,6 @@ func normalizeProtocolRelativeRemoteRefs(value string) string {
 
 var (
 	styleBlockRE     = regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style>`)
-	cssImportRuleRE  = regexp.MustCompile(`(?is)@import\s+(?:url\(\s*("[^"]*"|'[^']*'|[^'")\s]*)\s*\)|("[^"]*"|'[^']*'))[^;]*;?`)
-	cssURLTokenRE    = regexp.MustCompile(`(?is)url\(\s*("([^"]*)"|'([^']*)'|([^'")\s]+))\s*\)`)
 	remoteRefSchemes = []string{"http://", "https://", "//"}
 	// Attributes the browser fetches on its own, whatever the element is.
 	remoteFetchAttrs = map[string]bool{"src": true, "srcset": true, "lowsrc": true, "dynsrc": true, "poster": true, "background": true}
@@ -428,7 +427,7 @@ func resolveRefsAgainstDeclaredBase(bodyHTML string) string {
 		return bodyHTML
 	}
 	bodyHTML = styleBlockRE.ReplaceAllStringFunc(bodyHTML, func(css string) string {
-		return resolveCSSRefs(css, base, rawText)
+		return resolveCSSRefs(css, base)
 	})
 	return htmltag.Replace(bodyHTML, func(tag string) string {
 		if htmltag.Name(tag) == "base" && strings.TrimSpace(htmltag.Attr(tag, "href")) != "" {
@@ -468,14 +467,7 @@ func resolveTagRefs(tag string, base *url.URL) string {
 		lower := strings.ToLower(attrName)
 		switch {
 		case lower == "style":
-			// An attribute value reaches the CSS parser already decoded by the
-			// HTML one, so the URLs inside it are read - and written back -
-			// the way every other attribute is.
-			resolved := resolveCSSRefs(value, base, htmlEscapedText)
-			if resolved == value {
-				return "", false
-			}
-			return "style=" + htmltag.Quote(resolved, quote), true
+			return rewriteStyleAttr(value, quote, func(css string) string { return resolveCSSRefs(css, base) })
 		case lower == "srcset":
 			resolved, changed := resolvedSrcset(value, base)
 			if !changed {
@@ -493,22 +485,9 @@ func resolveTagRefs(tag string, base *url.URL) string {
 	})
 }
 
-func resolveCSSRefs(css string, base *url.URL, encoding refEncoding) string {
-	css = cssImportRuleRE.ReplaceAllStringFunc(css, func(rule string) string {
-		raw := strings.Trim(attrValueFromMatch(cssImportRuleRE.FindStringSubmatch(rule), 1), `"'`)
-		resolved, changed := resolvedRef(raw, base, encoding)
-		if !changed {
-			return rule
-		}
-		return strings.Replace(rule, raw, resolved, 1)
-	})
-	return cssURLTokenRE.ReplaceAllStringFunc(css, func(token string) string {
-		raw := attrValueFromMatch(cssURLTokenRE.FindStringSubmatch(token), 2)
-		resolved, changed := resolvedRef(raw, base, encoding)
-		if !changed {
-			return token
-		}
-		return "url(" + resolved + ")"
+func resolveCSSRefs(css string, base *url.URL) string {
+	return cssref.Rewrite(css, func(address string) (string, bool) {
+		return resolvedRef(address, base, rawText)
 	})
 }
 
@@ -583,11 +562,7 @@ func neutralizeTagRefs(tag string, filter refFilter) string {
 		lower := strings.ToLower(attrName)
 		switch {
 		case lower == "style":
-			neutralized := neutralizeFilteredCSS(value, filter)
-			if neutralized == value {
-				return "", false
-			}
-			return "style=" + htmltag.Quote(neutralized, quote), true
+			return rewriteStyleAttr(value, quote, func(css string) string { return neutralizeFilteredCSS(css, filter) })
 		case lower == "srcset":
 			kept, removed := withoutFilteredSrcsetCandidates(value, filter)
 			if !removed {
@@ -608,22 +583,20 @@ func neutralizeTagRefs(tag string, filter refFilter) string {
 	})
 }
 
+// rewriteStyleAttr hands a style attribute to rewrite as the CSS parser gets it,
+// which is with its entities read.
+func rewriteStyleAttr(value, quote string, rewrite func(css string) string) (string, bool) {
+	css := html.UnescapeString(value)
+	rewritten := rewrite(css)
+	if rewritten == css {
+		return "", false
+	}
+	return "style=" + htmltag.Quote(html.EscapeString(rewritten), quote), true
+}
+
 func neutralizeFilteredCSS(css string, filter refFilter) string {
-	css = cssImportRuleRE.ReplaceAllStringFunc(css, func(rule string) string {
-		if filter.blocks(attrValueFromMatch(cssImportRuleRE.FindStringSubmatch(rule), 1)) {
-			return ""
-		}
-		return rule
-	})
-	return cssURLTokenRE.ReplaceAllStringFunc(css, func(token string) string {
-		if !filter.blocks(attrValueFromMatch(cssURLTokenRE.FindStringSubmatch(token), 2)) {
-			return token
-		}
-		// "none" is the one replacement that stays inert in every context a
-		// url() token can appear in: it is a valid background or list image and
-		// it makes an @font-face src declaration invalid, so the rule is
-		// dropped instead of fetched.
-		return "none"
+	return cssref.Rewrite(css, func(address string) (string, bool) {
+		return "", filter.blocks(address)
 	})
 }
 

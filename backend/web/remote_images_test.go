@@ -135,7 +135,8 @@ func TestEveryAllowedPictureStaysOffTheSendersServer(t *testing.T) {
 		"commented": commented.String() + `<img src="https://img.example.test/seen.png">`,
 		"base":      `<base href="https://img.example.test/a/"><img src="hero.png"><p style="background:url(bg.png)">x</p>`,
 	} {
-		doc := emailDocumentWithInlineAttachments(f.server.routeRemoteImages(ctx, user.ID, body, nil), "", true, nil, nil)
+		routed, ok := f.server.routeRemoteImages(ctx, user.ID, body, nil)
+		doc := emailDocumentWithInlineAttachments(routed, "", ok, nil, nil)
 		if strings.Contains(doc, "img.example.test") {
 			t.Errorf("%s: a picture is left at the sender's address", name)
 		}
@@ -143,8 +144,32 @@ func TestEveryAllowedPictureStaysOffTheSendersServer(t *testing.T) {
 			t.Errorf("%s: no picture leads to the image route", name)
 		}
 	}
-	seen := f.server.routeRemoteImages(ctx, user.ID, commented.String()+`<img src="https://img.example.test/seen.png">`, nil)
+	seen, _ := f.server.routeRemoteImages(ctx, user.ID, commented.String()+`<img src="https://img.example.test/seen.png">`, nil)
 	if !strings.Contains(seen, remoteimages.CachedURL(remoteimages.Hash("https://img.example.test/seen.png"))) {
 		t.Error("pictures in comments took the place of a visible one")
+	}
+}
+
+// A rule holds however the sender spells the reference, and a body that cannot be
+// read for certain is shown without its pictures.
+func TestABlockedPictureIsTakenOutHoweverItIsWritten(t *testing.T) {
+	f := newTwoFactorFixture(t)
+	f.server.blobs = blob.New(t.TempDir())
+	user := f.user("me@example.test", false)
+	rules := []string{`img\.example\.test`}
+	for _, body := range []string{
+		`<img src="https://img.example.test/p.png">`,
+		`<p style="background:\75rl(https://img.example.test/p.png)">x</p>`,
+		`<style>p{background:image-set("https://img.example.test/p.png" 1x)}</style>`,
+		`<svg><rect mask="url(https://img.example.test/p.png)"/></svg>`,
+	} {
+		routed, ok := f.server.routeRemoteImages(t.Context(), user.ID, body, rules)
+		if !ok || strings.Contains(routed, "img.example.test") || strings.Contains(routed, remoteimages.CachedURLPrefix) {
+			t.Errorf("%s\n=> %v %s", body, ok, routed)
+		}
+	}
+	deep := strings.Repeat("<b>", 1000) + `<img src="https://img.example.test/p.png">`
+	if _, ok := f.server.routeRemoteImages(t.Context(), user.ID, deep, nil); ok {
+		t.Error("a body too deep to read is shown with its pictures")
 	}
 }

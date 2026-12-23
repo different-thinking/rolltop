@@ -405,17 +405,17 @@ func (s *Server) apiThreadMessagesTimed(ctx context.Context, userID int64, views
 			stop = timing.measure(&timing.bodyDoc)
 		}
 		if view.HasHiddenQuoted {
-			fullHTML := view.Message.BodyHTML
-			if view.ImagesAllowed {
-				fullHTML = s.routeRemoteImages(ctx, userID, fullHTML, view.ImageBlockRules)
+			fullHTML, allowed := view.Message.BodyHTML, view.ImagesAllowed
+			if allowed {
+				fullHTML, allowed = s.routeRemoteImages(ctx, userID, fullHTML, view.ImageBlockRules)
 			}
-			fullDoc = emailDocumentWithInlineAttachments(fullHTML, view.Message.BodyText, view.ImagesAllowed, view.ImageBlockRules, view.InlineAttachments)
+			fullDoc = emailDocumentWithInlineAttachments(fullHTML, view.Message.BodyText, allowed, view.ImageBlockRules, view.InlineAttachments)
 		}
-		bodyHTML := view.DisplayBodyHTML
-		if view.ImagesAllowed {
-			bodyHTML = s.routeRemoteImages(ctx, userID, bodyHTML, view.ImageBlockRules)
+		bodyHTML, allowed := view.DisplayBodyHTML, view.ImagesAllowed
+		if allowed {
+			bodyHTML, allowed = s.routeRemoteImages(ctx, userID, bodyHTML, view.ImageBlockRules)
 		}
-		bodyDoc := emailDocumentWithInlineAttachments(bodyHTML, view.DisplayBodyText, view.ImagesAllowed, view.ImageBlockRules, view.InlineAttachments)
+		bodyDoc := emailDocumentWithInlineAttachments(bodyHTML, view.DisplayBodyText, allowed, view.ImageBlockRules, view.InlineAttachments)
 		stop()
 		apiMsg := apiMessageFromRecord(view.Message, view.Snippet)
 		apiMsg.Annotations = messageAnnotations[view.Message.ID]

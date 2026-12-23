@@ -13,12 +13,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"time"
 
 	"rolltop/backend/blob"
-	"rolltop/backend/htmltag"
 	"rolltop/backend/mailparse"
 	"rolltop/backend/netguard"
 	"rolltop/backend/plugins"
@@ -47,74 +45,8 @@ type Cache struct {
 	Allow func(context.Context, plugins.RemoteImageFetchRequest) (plugins.RemoteImageFetchDecision, error)
 }
 
-var (
-	cssURLRE = regexp.MustCompile(`(?is)url\(\s*("([^"]*)"|'([^']*)'|([^'")\s]+))\s*\)`)
-	// loadSlots bounds the images held in memory at once, for all users.
-	loadSlots = make(chan struct{}, 8)
-)
-
-// imageAttrSource names the attributes a browser loads a picture from, and what
-// a candidate found there is called; "" for every other attribute.
-func imageAttrSource(element, attr string) string {
-	switch attr = strings.ToLower(attr); attr {
-	case "srcset", "background", "poster":
-		return attr
-	case "src":
-		if element == "img" || element == "input" {
-			return "img-src"
-		}
-	case "href", "xlink:href":
-		if element == "image" {
-			return "img-src"
-		}
-	}
-	return ""
-}
-
-// Extract finds the remote pictures a body asks for, in its tags and in CSS
-// url(...) references.
-func Extract(bodyHTML string) []Candidate {
-	seen := map[string]bool{}
-	var out []Candidate
-	add := func(raw, source string) {
-		if len(out) >= MaxImagesPerMessage {
-			return
-		}
-		address := Address(raw)
-		if address == "" || seen[address] {
-			return
-		}
-		seen[address] = true
-		out = append(out, Candidate{URL: address, Source: source})
-	}
-	htmltag.Each(bodyHTML, func(tag string) {
-		if len(out) >= MaxImagesPerMessage {
-			return
-		}
-		element := htmltag.Name(tag)
-		htmltag.EachAttr(tag, func(name, value string) {
-			switch source := imageAttrSource(element, name); source {
-			case "":
-			case "srcset":
-				for _, candidate := range htmltag.Srcset(value) {
-					add(candidate.URL, source)
-				}
-			default:
-				add(value, source)
-			}
-		})
-	})
-	for len(out) < MaxImagesPerMessage {
-		at := cssURLRE.FindStringIndex(bodyHTML)
-		if at == nil {
-			break
-		}
-		match := cssURLRE.FindStringSubmatch(bodyHTML[at[0]:at[1]])
-		add(firstNonEmpty(match[2], match[3], match[4]), "css-url")
-		bodyHTML = bodyHTML[at[1]:]
-	}
-	return out
-}
+// loadSlots bounds the images held in memory at once, for all users.
+var loadSlots = make(chan struct{}, 8)
 
 func Hash(rawURL string) string {
 	sum := sha256.Sum256([]byte(normalizeURL(rawURL)))
@@ -309,8 +241,11 @@ func validRemoteImageURL(raw string) bool {
 
 // Address is the remote address a reference in a mail names, in the one spelling
 // it is remembered, looked up and blocked under; "" when it names none.
-func Address(raw string) string {
-	raw = strings.TrimSpace(html.UnescapeString(raw))
+func Address(raw string) string { return remoteAddress(html.UnescapeString(raw)) }
+
+// remoteAddress is Address for a reference whose entities are already read.
+func remoteAddress(raw string) string {
+	raw = strings.TrimSpace(raw)
 	raw = browserSpelling(strings.Trim(raw, `"'`))
 	if !validRemoteImageURL(raw) {
 		return ""
@@ -345,9 +280,10 @@ func browserSpelling(raw string) string {
 }
 
 func normalizeURL(raw string) string {
-	u, err := url.Parse(strings.TrimSpace(html.UnescapeString(raw)))
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
 	if err != nil {
-		return strings.TrimSpace(raw)
+		return raw
 	}
 	u.Fragment = ""
 	u.Scheme = strings.ToLower(u.Scheme)
@@ -362,58 +298,6 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
-}
-
-// ReplaceCached points every picture the cache answers for at its route.
-func ReplaceCached(bodyHTML string, cache map[string]string) string {
-	if len(cache) == 0 {
-		return bodyHTML
-	}
-	return Replace(bodyHTML, func(address string) string { return cache[Hash(address)] })
-}
-
-// Replace puts what lookup answers in place of the address of every remote
-// picture; "" leaves it as it is. It reads the body exactly as Extract does: a
-// reference one of them sees and the other does not would be loaded from the
-// sender.
-func Replace(bodyHTML string, lookup func(address string) string) string {
-	rewrite := func(raw string) (string, bool) {
-		address := Address(raw)
-		if address == "" {
-			return raw, false
-		}
-		replacement := lookup(address)
-		return replacement, replacement != ""
-	}
-	bodyHTML = htmltag.Replace(bodyHTML, func(tag string) string {
-		element := htmltag.Name(tag)
-		return htmltag.RewriteAttrs(tag, func(name, value, quote string) (string, bool) {
-			switch imageAttrSource(element, name) {
-			case "":
-				return "", false
-			case "srcset":
-				candidates := htmltag.Srcset(value)
-				changed := false
-				for i := range candidates {
-					if replacement, ok := rewrite(candidates[i].URL); ok {
-						candidates[i].URL, changed = replacement, true
-					}
-				}
-				return name + "=" + htmltag.Quote(htmltag.JoinSrcset(candidates), quote), changed
-			default:
-				replacement, ok := rewrite(value)
-				return name + "=" + htmltag.Quote(replacement, quote), ok
-			}
-		})
-	})
-	return cssURLRE.ReplaceAllStringFunc(bodyHTML, func(value string) string {
-		m := cssURLRE.FindStringSubmatch(value)
-		replacement, ok := rewrite(firstNonEmpty(m[2], m[3], m[4]))
-		if !ok {
-			return value
-		}
-		return "url(" + replacement + ")"
-	})
 }
 
 // CachedURLPrefix is the route a cached remote image is served from. It is a
