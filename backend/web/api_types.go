@@ -19,6 +19,8 @@ type apiUser struct {
 	SearchContactBoost     string `json:"search_contact_boost"`
 	SearchAttachmentWeight string `json:"search_attachment_weight"`
 	SearchCompactSplitting bool   `json:"search_compact_splitting"`
+	// TwoFactorEnabled is filled for the admin's user list only.
+	TwoFactorEnabled bool `json:"two_factor_enabled,omitempty"`
 }
 
 // apiAccountMailboxChoice is one account's pick for a folder role the app

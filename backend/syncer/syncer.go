@@ -917,7 +917,6 @@ func (s *Service) syncAccountTurn(ctx context.Context, userID int64, account sto
 					return store.MessageRecord{}, false, err
 				}
 			}
-			s.warmRemoteImagesForStoredMessage(msg, mailbox, parsed.HTML)
 			return msg, completionBatch.Empty(), nil
 		}
 		prewarmedUIDs := map[uint32]bool{}
@@ -1494,7 +1493,6 @@ func (s *Service) repairRequestedIncompleteMailbox(ctx context.Context, userID i
 				return err
 			}
 		}
-		s.warmRemoteImagesForStoredMessage(msg, mailbox, parsed.HTML)
 		notifyNewMail := shouldNotifyNewMail(mailbox, plan.LastUID, item)
 		if !notifyNewMail && shouldCancelSnoozeForNewMessage(mailbox, plan.LastUID, item) {
 			if _, err := s.Store.CancelSnoozeForNewMessage(ctx, userID, msg); err != nil {

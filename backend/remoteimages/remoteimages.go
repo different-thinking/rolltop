@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"rolltop/backend/blob"
+	"rolltop/backend/mailparse"
 	"rolltop/backend/plugins"
 	"rolltop/backend/store"
 )
@@ -43,10 +44,11 @@ type Cache struct {
 }
 
 var (
-	imgTagRE        = regexp.MustCompile(`(?is)<img\b[^>]*>`)
-	imageAttrRE     = regexp.MustCompile(`(?is)\b(src|srcset)\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))`)
-	cssURLRE        = regexp.MustCompile(`(?is)url\(\s*("([^"]*)"|'([^']*)'|([^'")\s]+))\s*\)`)
-	remoteWarmSlots = make(chan struct{}, 4)
+	imgTagRE    = regexp.MustCompile(`(?is)<img\b[^>]*>`)
+	imageAttrRE = regexp.MustCompile(`(?is)\b(src|srcset)\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))`)
+	cssURLRE    = regexp.MustCompile(`(?is)url\(\s*("([^"]*)"|'([^']*)'|([^'")\s]+))\s*\)`)
+	// loadSlots bounds the images held in memory at once, for all users.
+	loadSlots = make(chan struct{}, 8)
 )
 
 // Extract finds remote image URLs in img src/srcset and CSS url(...) references.
@@ -100,104 +102,75 @@ func Hash(rawURL string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (c Cache) WarmMessageAsync(req plugins.RemoteImageFetchRequest, bodyHTML string) {
-	c.WarmCandidatesAsync(req, Extract(bodyHTML))
-}
-
-// WarmCandidatesAsync fetches exactly the images the caller decided are worth
-// fetching. A caller that has already read the body knows more about it than a
-// second extraction would - which images are cached, and which ones a block
-// rule means to drop rather than store.
-func (c Cache) WarmCandidatesAsync(req plugins.RemoteImageFetchRequest, candidates []Candidate) {
-	if len(candidates) == 0 || c.Store == nil || c.Blobs == nil {
-		return
-	}
-	select {
-	case remoteWarmSlots <- struct{}{}:
-	default:
-		return
-	}
-	go func() {
-		defer func() { <-remoteWarmSlots }()
-		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(len(candidates))*FetchTimeout+FetchTimeout)
-		defer cancel()
-		_ = c.WarmMessage(ctx, req, candidates)
-	}()
-}
-
-func (c Cache) WarmMessage(ctx context.Context, req plugins.RemoteImageFetchRequest, candidates []Candidate) error {
+// Load fetches the one image req names and stores it for the user, unless the
+// cache already holds an answer that is still good. It is only ever called
+// because somebody is looking at the picture: a fetch made when the mail
+// arrives, or when a thread is merely rendered ahead of time, tells the sender
+// that the address exists and is read, about mail nobody opened.
+func (c Cache) Load(ctx context.Context, req plugins.RemoteImageFetchRequest) (store.RemoteImageCache, error) {
 	if c.Store == nil || c.Blobs == nil {
-		return nil
+		return store.RemoteImageCache{}, errors.New("remote image cache is not available")
+	}
+	req.URL = normalizeURL(req.URL)
+	hash := Hash(req.URL)
+	select {
+	case loadSlots <- struct{}{}:
+		defer func() { <-loadSlots }()
+	case <-ctx.Done():
+		return store.RemoteImageCache{}, ctx.Err()
 	}
 	now := time.Now().UTC()
-	for i, candidate := range candidates {
-		if i >= MaxImagesPerMessage {
-			break
-		}
-		candidate.URL = normalizeURL(candidate.URL)
-		if !validRemoteImageURL(candidate.URL) {
-			continue
-		}
-		hash := Hash(candidate.URL)
-		if existing, err := c.Store.GetRemoteImageCacheByHash(ctx, req.UserID, hash); err == nil && store.RemoteImageCacheFresh(existing, now.Unix()) {
-			continue
-		}
-		req.URL = candidate.URL
-		req.Source = candidate.Source
-		if c.Allow != nil {
-			decision, err := c.Allow(ctx, req)
-			if err != nil {
-				return err
-			}
-			if !decision.Allow {
-				_, _ = c.Store.UpsertRemoteImageCache(ctx, store.RemoteImageCache{
-					UserID:    req.UserID,
-					URLHash:   hash,
-					URL:       candidate.URL,
-					Status:    store.RemoteImageStatusBlocked,
-					Error:     firstNonEmpty(decision.Reason, "blocked"),
-					ExpiresAt: now.Add(BlockedTTL),
-				})
-				continue
-			}
-		}
-		data, contentType, err := fetch(ctx, candidate.URL)
-		if err != nil {
-			_, _ = c.Store.UpsertRemoteImageCache(ctx, store.RemoteImageCache{
-				UserID:    req.UserID,
-				URLHash:   hash,
-				URL:       candidate.URL,
-				Status:    store.RemoteImageStatusError,
-				Error:     err.Error(),
-				ExpiresAt: now.Add(ErrorTTL),
-			})
-			continue
-		}
-		saved, err := c.Blobs.SaveRemoteImage(req.UserID, hash, data)
-		if err != nil {
-			return err
-		}
-		blobRec, err := c.Store.CreateBlob(ctx, store.BlobRecord{UserID: req.UserID, Kind: "remote-image", Path: saved.Path, SHA256: saved.SHA256, Size: saved.Size})
-		if err != nil {
-			return err
-		}
-		_, _ = c.Store.UpsertRemoteImageCache(ctx, store.RemoteImageCache{
-			UserID:      req.UserID,
-			URLHash:     hash,
-			URL:         candidate.URL,
-			BlobID:      blobRec.ID,
-			BlobPath:    saved.Path,
-			ContentType: contentType,
-			Size:        saved.Size,
-			Status:      store.RemoteImageStatusOK,
-			FetchedAt:   now,
-			ExpiresAt:   now.Add(SuccessTTL),
-		})
+	// Asked again behind the slot: a second view of the same mail may have
+	// fetched it while this one waited.
+	if existing, err := c.Store.GetRemoteImageCacheByHash(ctx, req.UserID, hash); err == nil && store.RemoteImageCacheFresh(existing, now.Unix()) {
+		return existing, nil
 	}
-	return nil
+	row := store.RemoteImageCache{UserID: req.UserID, URLHash: hash, URL: req.URL}
+	if c.Allow != nil {
+		decision, err := c.Allow(ctx, req)
+		if err != nil {
+			return store.RemoteImageCache{}, err
+		}
+		if !decision.Allow {
+			row.Status = store.RemoteImageStatusBlocked
+			row.Error = firstNonEmpty(decision.Reason, "blocked")
+			row.ExpiresAt = now.Add(BlockedTTL)
+			return c.Store.UpsertRemoteImageCache(ctx, row)
+		}
+	}
+	data, contentType, err := fetch(ctx, req.URL)
+	if err != nil {
+		// A reader who closed the message says nothing about the image.
+		if ctx.Err() != nil {
+			return store.RemoteImageCache{}, ctx.Err()
+		}
+		row.Status = store.RemoteImageStatusError
+		row.Error = mailparse.SanitizeText(err.Error())
+		row.ExpiresAt = now.Add(ErrorTTL)
+		return c.Store.UpsertRemoteImageCache(ctx, row)
+	}
+	saved, err := c.Blobs.SaveRemoteImage(req.UserID, hash, data)
+	if err != nil {
+		return store.RemoteImageCache{}, err
+	}
+	blobRec, err := c.Store.CreateBlob(ctx, store.BlobRecord{UserID: req.UserID, Kind: "remote-image", Path: saved.Path, SHA256: saved.SHA256, Size: saved.Size})
+	if err != nil {
+		return store.RemoteImageCache{}, err
+	}
+	row.BlobID = blobRec.ID
+	row.BlobPath = saved.Path
+	row.ContentType = contentType
+	row.Size = saved.Size
+	row.Status = store.RemoteImageStatusOK
+	row.FetchedAt = now
+	row.ExpiresAt = now.Add(SuccessTTL)
+	return c.Store.UpsertRemoteImageCache(ctx, row)
 }
 
 func fetch(ctx context.Context, rawURL string) ([]byte, string, error) {
+	if !validRemoteImageURL(rawURL) {
+		return nil, "", errors.New("remote image address is not http or https")
+	}
 	ctx, cancel := context.WithTimeout(ctx, FetchTimeout)
 	defer cancel()
 	client := &http.Client{
@@ -237,17 +210,27 @@ func fetch(ctx context.Context, rawURL string) ([]byte, string, error) {
 	if int64(len(data)) > MaxImageBytes {
 		return nil, "", errors.New("remote image is too large")
 	}
-	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
-	if mediaType, _, err := mime.ParseMediaType(contentType); err == nil {
-		contentType = mediaType
-	}
+	contentType := imageContentType(resp.Header.Get("Content-Type"), data)
 	if contentType == "" {
-		contentType = http.DetectContentType(data)
-	}
-	if !strings.HasPrefix(strings.ToLower(contentType), "image/") {
 		return nil, "", errors.New("remote resource is not an image")
 	}
 	return data, contentType, nil
+}
+
+// imageContentType returns the one image type a response is stored under, or ""
+// when it is not a picture. The server names it freely and Rolltop repeats it
+// later under its own origin, so a header that is not a single well-formed
+// media type is not repeated; the bytes answer for it instead.
+func imageContentType(header string, data []byte) string {
+	mediaType, _, err := mime.ParseMediaType(strings.TrimSpace(header))
+	if err != nil && !errors.Is(err, mime.ErrInvalidMediaParameter) {
+		mediaType = http.DetectContentType(data)
+	}
+	mediaType = strings.ToLower(mediaType)
+	if !strings.HasPrefix(mediaType, "image/") {
+		return ""
+	}
+	return mediaType
 }
 
 // SafeDialContext is the dialer behind every fetch this package makes, for a

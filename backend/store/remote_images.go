@@ -14,6 +14,9 @@ import (
 var ErrRemoteImageBlobGone = errors.New("remote image blob was removed before caching")
 
 const (
+	// RemoteImageStatusPending is an image a rendered message refers to and
+	// nobody has looked at yet: the address is known, nothing was fetched.
+	RemoteImageStatusPending = "pending"
 	RemoteImageStatusOK      = "ok"
 	RemoteImageStatusError   = "error"
 	RemoteImageStatusBlocked = "blocked"
@@ -31,6 +34,17 @@ func (s *Store) GetRemoteImageCacheByHash(ctx context.Context, userID int64, url
 	item.CreatedAt = unixTime(created)
 	item.UpdatedAt = unixTime(updated)
 	return item, err
+}
+
+// RememberRemoteImage records the address behind a hash without fetching it, so
+// the image route can fetch it once the picture is really shown. A row that
+// exists already keeps everything it says.
+func (s *Store) RememberRemoteImage(ctx context.Context, userID int64, urlHash, url string) error {
+	ts := nowUnix()
+	_, err := s.mustDataDB(ctx, userID).ExecContext(ctx, `INSERT INTO remote_image_cache (user_id, url_hash, url, status, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, url_hash) DO NOTHING`,
+		userID, urlHash, url, RemoteImageStatusPending, ts, ts)
+	return err
 }
 
 // UpsertRemoteImageCache records the latest fetch/block/failure state for a URL.
@@ -92,7 +106,7 @@ func (s *Store) UpsertRemoteImageCache(ctx context.Context, item RemoteImageCach
 
 // RemoteImageCacheFresh reports whether a cache row should suppress a fetch now.
 func RemoteImageCacheFresh(item RemoteImageCache, nowUnix int64) bool {
-	if item.Status == "" {
+	if item.Status == "" || item.Status == RemoteImageStatusPending {
 		return false
 	}
 	if item.ExpiresAt.IsZero() {

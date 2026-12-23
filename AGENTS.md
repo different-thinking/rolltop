@@ -514,6 +514,46 @@ site and in review.
   ask with a 503, never the 404 that means the plugin is off.
 - Do not accept `user_id` from normal browser routes.
 - Admin routes may manage local users, but must not expose other users' mail.
+- **`Server.loginUser` is the only thing that opens a session, and it is what
+  asks for the second factor** (`backend/web/two_factor.go`). Password sign-in,
+  the end of a password reset and a plugin's `LoginUserID` all go through it;
+  `issueSession` has no other caller but the code check behind it. A new way to
+  sign in calls `loginUser` and reads its answer, because "signed in" and "the
+  code is still missing" are two outcomes. The waiting sign-in is a signed
+  cookie bound to the password hash, not a row and not a session, so nothing
+  that checks for a session can mistake it for one. A code counts once
+  (`ClaimTwoFactorStep`), and a store that cannot be read is an error, never a
+  user without a second factor.
+- **A session alone may not change who can get into an account.** The recovery
+  address, two-factor settings, creating users, setting another user's password
+  and switching off their second factor all go through `confirmPassword`; the
+  only stand-in for the password is a sign-in younger than `freshSignIn`, for
+  readers whose provider is their login. An administrator cannot switch off
+  their own second factor through the admin route.
+- **Every password or code check charges its limit before it does the work**
+  (`backoffGate.reserve`, given back by `refund` or `recordSuccess`). Checking
+  first and counting afterwards let any number of parallel guesses through on
+  one attempt. Argon2 runs in a fixed number of slots (`auth.ErrBusy` answers
+  503) because 64 MB per guess is otherwise the caller's to multiply, and the
+  client's address comes from `Server.clientIP` alone, which believes
+  `X-Forwarded-For` only from `ROLLTOP_TRUSTED_PROXIES`.
+- **What came in by mail is never a document of this origin.** Attachments,
+  blobs and remote images are served through `setMailResourceHeaders`, which
+  keeps a short list of types a browser may show and sends everything else as
+  `application/octet-stream` under a sandboxing policy; the sender's own
+  `Content-Type` never reaches the response. Markup that enters the app's own
+  page rather than the sandboxed mail frame - quoted mail in the composer, a
+  signature - passes `sanitizeComposeHTML` on the server and `editorSafeHTML` in
+  the browser. Both are allowlists read with a parser; do not add a pattern that
+  removes one more bad thing.
+- **A remote image is fetched when somebody looks at it, not before**
+  (`remoteImageURLs`, `handleRemoteImage`). Rendering a thread only writes the
+  address down; the browser asking for `/remote-images/<hash>` is what makes the
+  server fetch it. Fetching on arrival told every sender that the address is
+  live, about mail nobody had opened, and rendering is not opening either: the
+  offline copy and the prefetched neighbour render too. The route redirects to
+  the sender's address only for a request the browser marks as an image, or it
+  would be an open redirect under Rolltop's name.
 - Do not log app passwords, IMAP passwords, OAuth access or refresh tokens,
   authorization codes, session tokens, or raw message bodies.
 - **The SMTP conversation is recorded and shown to the user whose mail it is**
@@ -569,7 +609,8 @@ site and in review.
   primary inbox, which a rule may be watching, so it carries
   `plugins.UserNoticeHeader` and the relay never sends one on: it names the
   subjects, senders and errors of what failed.
-- Keep IMAP credentials and OAuth tokens encrypted with `ROLLTOP_MASTER_KEY`.
+- Keep IMAP credentials, OAuth tokens and two-factor secrets encrypted with
+  `ROLLTOP_MASTER_KEY`.
 - **The compose editor renders line breaks that are not in the markup, so the
   outgoing HTML has to be given them** (`convertTextNewlinesToBreaks`, called
   from `prepareComposeHTML` for both the send and the draft). `.compose-editor`

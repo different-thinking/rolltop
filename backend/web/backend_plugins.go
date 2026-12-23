@@ -117,7 +117,10 @@ var _ plugins.MailboxGenerationRecoveryHost = (*Server)(nil)
 var _ plugins.ForegroundOperationHost = (*Server)(nil)
 
 func (s *Server) LoginUserID(w http.ResponseWriter, r *http.Request, userID int64) error {
-	return s.loginUser(w, r, userID)
+	// Where a second factor is owed the plugin redirects into the app as usual,
+	// and the sign-in page asks for it there.
+	_, err := s.loginUser(w, r, userID)
+	return err
 }
 
 func (s *Server) VerifyCSRF(w http.ResponseWriter, r *http.Request) bool {

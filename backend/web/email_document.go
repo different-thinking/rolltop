@@ -70,6 +70,7 @@ func emailDocumentWithInlineAttachments(bodyHTML, bodyText string, allowRemoteIm
 	bodyHTML = removeScriptElements(bodyHTML)
 	bodyHTML = removeMetaElements(bodyHTML)
 	bodyHTML = removeInlineScripting(bodyHTML)
+	bodyHTML = neutralizeInlineLinks(bodyHTML)
 	bodyHTML = replaceInlineCIDRefs(bodyHTML, attachments)
 	bodyHTML = resolveRefsAgainstDeclaredBase(bodyHTML)
 	if allowRemoteImages {
@@ -79,6 +80,7 @@ func emailDocumentWithInlineAttachments(bodyHTML, bodyText string, allowRemoteIm
 		bodyHTML = neutralizeRemoteRefs(bodyHTML)
 	}
 	bodyHTML = neutralizeUnresolvableRefs(bodyHTML)
+	bodyHTML = neutralizeAppLinks(bodyHTML)
 	imgSrc := "'self' data: cid:"
 	styleSrc := "'unsafe-inline'"
 	fontSrc := "data:"
@@ -179,6 +181,45 @@ func removeInlineScripting(bodyHTML string) string {
 				return "", true
 			}
 			return "", false
+		})
+	})
+}
+
+// A link in a message leads out of Rolltop or it leads nowhere. The frame's base
+// is the reader's own URL, so a link written without a host would open a page or
+// a file of the app in a new tab - never what the sender's own site meant by it,
+// and a way for a message to send the reader to content of its choosing under
+// the app's address. The two passes run at different points because a cid: link
+// is turned into an app route on the way: it has to be recognised before that,
+// and a relative link only after the message's own <base> has been applied.
+func neutralizeInlineLinks(bodyHTML string) string {
+	return neutralizeLinks(bodyHTML, func(value string) bool { return urlScheme(value) == "cid" })
+}
+
+func neutralizeAppLinks(bodyHTML string) string {
+	return neutralizeLinks(bodyHTML, func(value string) bool {
+		trimmed := strings.TrimSpace(value)
+		return urlScheme(value) == "" && trimmed != "" && !strings.HasPrefix(trimmed, "#") && !strings.HasPrefix(trimmed, "//")
+	})
+}
+
+func neutralizeLinks(bodyHTML string, blocks func(value string) bool) string {
+	return htmlTagRE.ReplaceAllStringFunc(bodyHTML, func(tag string) string {
+		switch strings.ToLower(tagName(tag)) {
+		case "a", "area":
+		default:
+			return tag
+		}
+		return rewriteTagAttrs(tag, func(attrName, rawValue string) (string, bool) {
+			lower := strings.ToLower(attrName)
+			if lower != "href" && lower != "xlink:href" {
+				return "", false
+			}
+			value, _ := splitAttrValue(rawValue)
+			if !blocks(html.UnescapeString(value)) {
+				return "", false
+			}
+			return `data-rolltop-unresolved-href="` + escapeBlockedRef(value) + `"`, true
 		})
 	})
 }

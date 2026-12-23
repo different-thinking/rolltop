@@ -31,6 +31,18 @@ func (s *Store) CreatePasswordResetToken(ctx context.Context, userID int64, toke
 	return err
 }
 
+// PasswordResetTokenValid reports whether a token could still be spent. It is a
+// question, not a claim: UsePasswordResetToken decides.
+func (s *Store) PasswordResetTokenValid(ctx context.Context, tokenHash string) (bool, error) {
+	var valid bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM password_reset_tokens WHERE token_hash = ? AND used_at = 0 AND expires_at > ?)`, tokenHash, nowUnix()).Scan(&valid)
+	return valid, err
+}
+
+// UsePasswordResetToken spends a token on a new password and ends every session
+// of its user. The update that marks the token used is what claims it, so two
+// requests with one token cannot both set a password, and a user's other open
+// tokens are spent with it: they were asked for before this password existed.
 func (s *Store) UsePasswordResetToken(ctx context.Context, tokenHash, passwordHash string) (User, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -41,15 +53,15 @@ func (s *Store) UsePasswordResetToken(ctx context.Context, tokenHash, passwordHa
 		return User{}, err
 	}
 	var userID int64
-	err = tx.QueryRowContext(ctx, `SELECT user_id FROM password_reset_tokens WHERE token_hash = ? AND used_at = 0 AND expires_at > ?`, tokenHash, nowUnix()).Scan(&userID)
+	ts := nowUnix()
+	err = tx.QueryRowContext(ctx, `UPDATE password_reset_tokens SET used_at = ? WHERE token_hash = ? AND used_at = 0 AND expires_at > ? RETURNING user_id`, ts, tokenHash, ts).Scan(&userID)
 	if err != nil {
 		return rollback()
 	}
-	ts := nowUnix()
 	if _, err = tx.ExecContext(ctx, `UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?`, passwordHash, ts, userID); err != nil {
 		return rollback()
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE password_reset_tokens SET used_at = ? WHERE token_hash = ?`, ts, tokenHash); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE password_reset_tokens SET used_at = ? WHERE user_id = ? AND used_at = 0`, ts, userID); err != nil {
 		return rollback()
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID); err != nil {

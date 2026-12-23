@@ -40,11 +40,11 @@ geerbt haben. Ein Teil der Sicherheitshärtung ist außerdem in beiden Zweigen
 unabhängig und weitgehend gleichlautend entstanden — das sind keine
 Alleinstellungsmerkmale, auch wenn der Diff sie so aussehen lässt.
 
-**Beim Betrieb dieses Forks zu beachten:** `compose.yml` zeigt auf das Image des
-Originals (`ghcr.io/grahamsz/rolltop:latest`). Das enthält diesen Code nicht und
-läuft auf SQLite, passt also nicht zur PostgreSQL-Konfiguration daneben. Bis hier
-ein `v*`-Tag veröffentlicht ist, das Image aus diesem Repository selbst bauen:
-`docker build -t rolltop:local .`
+**Beim Betrieb dieses Forks zu beachten:** Das Image des Originals
+(`ghcr.io/grahamsz/rolltop:latest`) enthält diesen Code nicht und läuft auf
+SQLite. `compose.yml` baut das Image deshalb aus diesem Repository
+(`docker compose up -d --build`) und öffnet Port 8080 nur auf dem eigenen
+Rechner; davor gehört ein Reverse-Proxy mit TLS.
 
 Ausführlich, Bereich für Bereich, in **[FORK.md](FORK.md)**. Alles weitere unten
 ist die Dokumentation des Projekts selbst und gilt unverändert für diesen Fork.
@@ -108,6 +108,7 @@ export ROLLTOP_INBOX_POLL_INTERVAL="1m"
 export ROLLTOP_BLOB_RETENTION="336h"
 export ROLLTOP_COOKIE_SECURE="false"
 export ROLLTOP_PUBLIC_URL=""
+export ROLLTOP_TRUSTED_PROXIES=""
 export ROLLTOP_WEBHOOK_TOKEN=""
 export ROLLTOP_LOG_LEVEL="info"
 export ROLLTOP_MEMORY_LIMIT="80%"
@@ -128,6 +129,37 @@ Login and password-reset requests are rate-limited per client IP and target
 address with exponential backoff, so repeated password guessing and reset
 mail-bombing are throttled without ever locking an address out for good. A
 throttled request answers `429` with a `Retry-After` header.
+
+`ROLLTOP_TRUSTED_PROXIES` names the reverse proxies whose `X-Forwarded-For` is
+believed, as a comma-separated list of addresses, networks, or the word
+`private` for every loopback and private address. **Set it whenever Rolltop runs
+behind a proxy.** Without it every visitor shares the proxy's address, so one
+person guessing passwords uses up the attempts of everybody. `private` is right
+when only the proxy can reach the container; do not use it when other machines
+on a private network can connect to Rolltop directly, because they could then
+name any address they like. Rolltop logs a hint once when it looks as if the
+setting is missing.
+
+### Two-factor sign-in
+
+Every user can switch it on under Settings -> Account -> Security with any
+authenticator app. After that a sign-in takes the password and a six-digit code,
+whichever way it starts: password, password reset, or OIDC. Switching it on ends
+all other sessions and shows ten recovery codes once; each of them replaces the
+app a single time.
+
+Somebody who lost both the app and the codes needs an administrator, who can
+switch it off for them under Admin -> Users. An administrator cannot do that for
+their own account. If the only administrator is locked out, delete their row in
+the database:
+
+```sql
+DELETE FROM user_totp WHERE user_id = (SELECT id FROM users WHERE email = 'me@example.com');
+```
+
+Changing the recovery address, creating users, and setting another user's
+password also ask for the current password. A user who signs in through OIDC and
+never set one can confirm by signing in again right before.
 
 Set `ROLLTOP_PUBLIC_URL` to the external origin the app is reached at (scheme and
 host, e.g. `https://mail.example.com`). It is the trusted base for links the app
@@ -419,12 +451,10 @@ timing-sensitive tests fail on scheduling rather than on behaviour.
 ## Docker
 
 Rolltop needs a PostgreSQL database beside it, so the deployment is two
-containers. `compose.yml` in this repository runs both; take it and the two
-environment files below, and nothing else is needed:
+containers. `compose.yml` in this repository runs both and builds the image from
+the checkout, so run this in a clone of the repository:
 
 ```sh
-curl -O https://raw.githubusercontent.com/grahamsz/rolltop/main/compose.yml
-
 # POSTGRES_PASSWORD is read by Compose itself, which only ever looks in your
 # shell environment and in a file named exactly `.env`. The alphabet is
 # restricted on purpose: this password is substituted into the database
@@ -440,8 +470,12 @@ test -f .env.rolltop || (
   printf 'ROLLTOP_MASTER_KEY=%s\nROLLTOP_COOKIE_SECURE=false\n' "$(openssl rand -base64 32)" > .env.rolltop
 )
 
-docker compose up -d
+docker compose up -d --build
 ```
+
+Port 8080 is published on `127.0.0.1` only, because Rolltop itself speaks plain
+HTTP. Put a reverse proxy with TLS in front of it to reach it from elsewhere, and
+then set `ROLLTOP_PUBLIC_URL` and `ROLLTOP_TRUSTED_PROXIES` in `.env.rolltop`.
 
 Keep both files with the same care as the Docker volumes. Changing or losing
 `ROLLTOP_MASTER_KEY` makes stored IMAP passwords undecryptable; losing
@@ -453,11 +487,12 @@ database is — `ROLLTOP_DATABASE_URL` is required and the container exits at
 once without it, which `--restart unless-stopped` turns into a crash loop:
 
 ```sh
-docker run -d --name rolltop --restart unless-stopped -p 8080:8080 \
+docker build -t rolltop:local .
+docker run -d --name rolltop --restart unless-stopped -p 127.0.0.1:8080:8080 \
   --env-file .env.rolltop \
   -e ROLLTOP_DATABASE_URL='postgres://rolltop:PASSWORD@db.example:5432/rolltop?sslmode=require' \
   -v rolltop-data:/data \
-  ghcr.io/grahamsz/rolltop:latest
+  rolltop:local
 ```
 
 In the URL form above a password containing `@`, `/`, `?`, or `#` must be
@@ -848,7 +883,7 @@ docker run --rm \
   --env-file .env.rolltop \
   -e ROLLTOP_DATABASE_URL="$ROLLTOP_DATABASE_URL" \
   -v rolltop-data:/data \
-  ghcr.io/grahamsz/rolltop:latest \
+  rolltop:local \
   reset-search --user-id 1 --confirm-offline
 ```
 

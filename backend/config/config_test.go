@@ -442,3 +442,19 @@ func TestLoadRejectsAnUnusableMicrosoftConfiguration(t *testing.T) {
 		})
 	}
 }
+
+func TestParseTrustedProxies(t *testing.T) {
+	prefixes, err := parseTrustedProxies(" 203.0.113.4, 10.1.2.3/8 ,private,")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(prefixes) != 2+len(privateProxyNetworks) || prefixes[0].String() != "203.0.113.4/32" || prefixes[1].String() != "10.0.0.0/8" {
+		t.Fatalf("prefixes = %v", prefixes)
+	}
+	if none, err := parseTrustedProxies(""); err != nil || len(none) != 0 {
+		t.Fatalf("empty = %v, %v", none, err)
+	}
+	if _, err := parseTrustedProxies("proxy.example.test"); err == nil {
+		t.Fatal("a host name was accepted")
+	}
+}

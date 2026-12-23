@@ -4,6 +4,7 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -20,6 +21,8 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
 		s.apiSetup(w, r)
 	case path == "login":
 		s.apiLogin(w, r)
+	case path == "login/second-factor":
+		s.apiLoginSecondFactor(w, r)
 	case path == "password-reset/request":
 		s.apiPasswordResetRequest(w, r)
 	case path == "password-reset/complete":
@@ -28,6 +31,8 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
 		s.apiLogout(w, r)
 	case path == "profile":
 		s.apiProfile(w, r)
+	case path == "profile/security" || strings.HasPrefix(path, "profile/security/"):
+		s.apiProfileSecurity(w, r, strings.TrimPrefix(strings.TrimPrefix(path, "profile/security"), "/"))
 	case path == "profile/swipes":
 		s.apiSwipePreferences(w, r)
 	case path == "profile/retention":
@@ -207,7 +212,13 @@ func (s *Server) requireAPIAdmin(w http.ResponseWriter, r *http.Request) (curren
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dest any) bool {
 	defer r.Body.Close()
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
 	if err := json.NewDecoder(r.Body).Decode(dest); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeAPIError(w, http.StatusRequestEntityTooLarge, "The request is too large.")
+			return false
+		}
 		writeAPIError(w, http.StatusBadRequest, "invalid JSON")
 		return false
 	}

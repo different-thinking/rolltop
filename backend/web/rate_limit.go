@@ -8,8 +8,6 @@
 package web
 
 import (
-	"net"
-	"net/http"
 	"sync"
 	"time"
 )
@@ -57,39 +55,49 @@ func newBackoffGate(burst int, base, max, decay time.Duration) *backoffGate {
 	}
 }
 
-// allow reports whether an attempt for key may proceed now. When it may not, it
-// returns the time the caller should wait before retrying. It records nothing:
-// the handler decides afterwards whether the attempt failed (recordFailure) or
-// succeeded (recordSuccess), so a burst of legitimate logins never accumulates.
-func (g *backoffGate) allow(key string, now time.Time) (bool, time.Duration) {
+// reserve charges one attempt against key and reports whether it may proceed;
+// when it may not, it returns the time to wait and charges nothing.
+//
+// Asking and charging are one step on purpose. Checking a password takes a
+// noticeable fraction of a second, and a gate that is asked before it and
+// charged after it lets everything sent in that fraction through on the same
+// answer. The handler takes the charge back when the attempt was good
+// (recordSuccess) or was never judged (refund).
+func (g *backoffGate) reserve(key string, now time.Time) (bool, time.Duration) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.sweepLocked(now)
-	st, ok := g.state[key]
-	if !ok {
-		return true, 0
-	}
-	st.lastSeen = now
-	if now.Before(st.blockedUntil) {
-		return false, st.blockedUntil.Sub(now)
-	}
-	return true, 0
-}
-
-// recordFailure charges one failed attempt against key and, once the burst is
-// spent, arms the next backoff window.
-func (g *backoffGate) recordFailure(key string, now time.Time) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
 	st := g.state[key]
 	if st == nil {
 		st = &backoffState{}
 		g.state[key] = st
 	}
-	st.failures++
 	st.lastSeen = now
+	if now.Before(st.blockedUntil) {
+		return false, st.blockedUntil.Sub(now)
+	}
+	st.failures++
 	if st.failures > g.burst {
 		st.blockedUntil = now.Add(g.backoffFor(st.failures - g.burst))
+	}
+	return true, 0
+}
+
+// refund takes back a charge for an attempt that ended without a verdict, such
+// as one the database could not answer.
+func (g *backoffGate) refund(key string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	st := g.state[key]
+	if st == nil {
+		return
+	}
+	st.failures--
+	if st.failures <= g.burst {
+		st.blockedUntil = time.Time{}
+	}
+	if st.failures <= 0 {
+		delete(g.state, key)
 	}
 }
 
@@ -145,17 +153,4 @@ func (g *backoffGate) sweepLocked(now time.Time) {
 		delete(g.state, key)
 		toEvict--
 	}
-}
-
-// clientIP returns the network address of the direct peer. It deliberately
-// ignores X-Forwarded-For: that header is set by the client and trusting it
-// would let an attacker rotate it to sidestep the gate. Behind a reverse proxy
-// this collapses to the proxy address, which is a deliberate trade-off -- see
-// loginGateKey for why login throttles per IP rather than per account.
-func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
 }

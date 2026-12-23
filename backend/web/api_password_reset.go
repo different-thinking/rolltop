@@ -36,13 +36,12 @@ func (s *Server) apiPasswordResetRequest(w http.ResponseWriter, r *http.Request)
 	// always answers "ok" regardless of whether the account exists, so there is
 	// no failure signal to key on -- every accepted request advances the backoff,
 	// which bounds both brute-force probing and mail-bombing one victim.
-	gateKey := clientIP(r) + "\x00" + strings.ToLower(strings.TrimSpace(in.Email))
+	gateKey := s.clientIP(r) + "\x00" + strings.ToLower(strings.TrimSpace(in.Email))
 	now := time.Now()
-	if allowed, retryAfter := s.passwordResetGate.allow(gateKey, now); !allowed {
+	if allowed, retryAfter := s.passwordResetGate.reserve(gateKey, now); !allowed {
 		writeRetryAfter(w, retryAfter, "Too many password reset requests. Try again later.")
 		return
 	}
-	s.passwordResetGate.recordFailure(gateKey, now)
 	user, err := s.store.GetUserByEmail(r.Context(), in.Email)
 	if err == nil && strings.TrimSpace(user.BackupEmail) != "" {
 		if token, tokenErr := auth.NewOpaqueToken(); tokenErr == nil {
@@ -85,21 +84,39 @@ func (s *Server) apiPasswordResetComplete(w http.ResponseWriter, r *http.Request
 		writeAPIError(w, http.StatusBadRequest, "Password must be at least 12 characters.")
 		return
 	}
-	hash, err := auth.HashPassword(in.Password)
+	// The token is looked up before the password is hashed: hashing is the
+	// expensive half, and anybody can send a token that does not exist. The
+	// store checks it again when it spends it.
+	tokenHash := mmcrypto.TokenHash(strings.TrimSpace(in.Token))
+	valid, err := s.store.PasswordResetTokenValid(r.Context(), tokenHash)
 	if err != nil {
 		s.serverError(w, r, err)
 		return
 	}
-	user, err := s.store.UsePasswordResetToken(r.Context(), mmcrypto.TokenHash(strings.TrimSpace(in.Token)), hash)
+	if !valid {
+		writeAPIError(w, http.StatusBadRequest, "Password reset link is invalid or expired.")
+		return
+	}
+	hash, err := auth.HashPassword(in.Password)
+	if err != nil {
+		s.passwordHashError(w, r, err)
+		return
+	}
+	user, err := s.store.UsePasswordResetToken(r.Context(), tokenHash, hash)
+	if err != nil && !store.IsNotFound(err) {
+		s.serverError(w, r, err)
+		return
+	}
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "Password reset link is invalid or expired.")
 		return
 	}
-	if err := s.loginUser(w, r, user.ID); err != nil {
+	secondFactor, err := s.loginUser(w, r, user.ID)
+	if err != nil {
 		s.serverError(w, r, err)
 		return
 	}
-	writeJSON(w, map[string]any{"ok": true})
+	writeJSON(w, map[string]any{"ok": true, "second_factor": secondFactor})
 }
 
 func (s *Server) passwordResetLink(r *http.Request, token string) string {

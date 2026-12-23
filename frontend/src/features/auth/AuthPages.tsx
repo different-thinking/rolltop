@@ -3,7 +3,7 @@
 
 import { useState } from "react";
 import type { FormEvent } from "react";
-import { api } from "../../api";
+import { api, ApiError } from "../../api";
 import type { AuthProvider, Bootstrap } from "../../types";
 import { messageFromError } from "../../lib/errors";
 import { defaultMailURL } from "../../lib/routes";
@@ -74,15 +74,22 @@ export function SetupPage({
   );
 }
 
-/** LoginPage signs an existing user in and then asks App to refresh bootstrap state. */
+/**
+ * LoginPage signs an existing user in and then asks App to refresh bootstrap
+ * state. A sign-in that still owes its second factor is read off that state too
+ * and not off the answer to the password: one that came through a provider or a
+ * password reset arrives on this page without having passed the form.
+ */
 export function LoginPage({
   csrf,
   authProviders,
+  secondFactorPending,
   onReady,
   navigate
 }: {
   csrf: string;
   authProviders: AuthProvider[];
+  secondFactorPending: boolean;
   onReady: () => Promise<Bootstrap | null>;
   navigate: (url: string) => void;
 }) {
@@ -96,14 +103,19 @@ export function LoginPage({
     setBusy(true);
     setError("");
     try {
-      await api.login(csrf, { email, password });
+      const { second_factor: secondFactor } = await api.login(csrf, { email, password });
+      setPassword("");
       await onReady();
-      navigate(defaultMailURL);
+      if (!secondFactor) navigate(defaultMailURL);
     } catch (err) {
       setError(messageFromError(err));
     } finally {
       setBusy(false);
     }
+  }
+
+  if (secondFactorPending) {
+    return <SecondFactorForm csrf={csrf} onReady={onReady} navigate={navigate} />;
   }
 
   return (
@@ -114,11 +126,11 @@ export function LoginPage({
         {error ? <div className="error">{error}</div> : null}
         <div>
           <label>Email</label>
-          <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required />
+          <input type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} required />
         </div>
         <div>
           <label>Password</label>
-          <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} required />
+          <input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required />
         </div>
         <div className="actions">
           <button disabled={busy}>{busy ? "Signing in..." : "Sign in"}</button>
@@ -133,6 +145,67 @@ export function LoginPage({
             ))}
           </div>
         ) : null}
+      </form>
+    </main>
+  );
+}
+
+function SecondFactorForm({ csrf, onReady, navigate }: {
+  csrf: string;
+  onReady: () => Promise<Bootstrap | null>;
+  navigate: (url: string) => void;
+}) {
+  const [code, setCode] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await api.loginSecondFactor(csrf, code.trim());
+      await onReady();
+      navigate(defaultMailURL);
+    } catch (err) {
+      setError(messageFromError(err));
+      setCode("");
+      // The time for this step ran out: the refreshed state shows the password
+      // form again.
+      if (err instanceof ApiError && err.payload.code === "login_expired") await onReady();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function cancel() {
+    setBusy(true);
+    setError("");
+    try {
+      await api.cancelLogin(csrf);
+      await onReady();
+    } catch (err) {
+      setError(messageFromError(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="auth-page">
+      <div className="auth-brand"><LogoMark />rolltop</div>
+      <form className="panel" onSubmit={submit}>
+        <h1>Enter your code</h1>
+        {error ? <div className="error" role="alert">{error}</div> : null}
+        <div>
+          <label htmlFor="second-factor-code">Code from your authenticator app</label>
+          <input id="second-factor-code" autoComplete="one-time-code" autoCapitalize="none" spellCheck={false} autoFocus value={code} onChange={(event) => setCode(event.target.value)} required />
+          <small className="muted">Lost your phone? Enter one of your recovery codes instead.</small>
+        </div>
+        <div className="actions">
+          <button disabled={busy}>{busy ? "Checking..." : "Sign in"}</button>
+          <button className="secondary" type="button" disabled={busy} onClick={() => void cancel()}>Back to sign in</button>
+        </div>
       </form>
     </main>
   );

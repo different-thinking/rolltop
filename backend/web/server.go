@@ -14,6 +14,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/netip"
 	"path"
 	"strconv"
 	"strings"
@@ -22,7 +23,6 @@ import (
 
 	"rolltop/backend/auth"
 	"rolltop/backend/blob"
-	"rolltop/backend/buildinfo"
 	"rolltop/backend/config"
 	mmcrypto "rolltop/backend/crypto"
 	"rolltop/backend/googleauth"
@@ -78,8 +78,10 @@ type Options struct {
 	CookieSecure     bool
 	// PublicURL is the external origin (scheme+host) used to build links in
 	// outgoing mail; empty falls back to the request Host header.
-	PublicURL    string
-	WebhookToken string
+	PublicURL string
+	// TrustedProxies are the reverse proxies whose X-Forwarded-For is believed.
+	TrustedProxies []netip.Prefix
+	WebhookToken   string
 	// Google carries the validated OAuth client settings from config.Load.
 	Google config.GoogleConfig
 	// GoogleAuth overrides the manager built from Google. Tests set it to point
@@ -120,6 +122,10 @@ type Server struct {
 	smtpTestUntil             map[int64]time.Time
 	loginGate                 *backoffGate
 	passwordResetGate         *backoffGate
+	secondFactorGate          *backoffGate
+	passwordConfirmGate       *backoffGate
+	trustedProxies            []netip.Prefix
+	proxyHint                 sync.Once
 	masterKey                 []byte
 	dataDir                   string
 	databaseTarget            string
@@ -205,6 +211,8 @@ type currentUser struct {
 	User         store.User
 	SessionHash  string
 	SessionToken string
+	// SignedInAt is when this session began.
+	SignedInAt time.Time
 }
 
 type mailSender interface {
@@ -458,6 +466,7 @@ func New(opts Options) (*Server, error) {
 		sessionTTL:            opts.SessionTTL,
 		cookieSecure:          opts.CookieSecure,
 		publicURL:             strings.TrimSpace(opts.PublicURL),
+		trustedProxies:        opts.TrustedProxies,
 		webhookToken:          strings.TrimSpace(opts.WebhookToken),
 		googleAuth:            opts.GoogleAuth,
 		googleContacts:        opts.GoogleContacts,
@@ -497,6 +506,10 @@ func New(opts Options) (*Server, error) {
 		// throttles sooner and per (IP, address) to bound mail-bombing one victim.
 		loginGate:         newBackoffGate(10, time.Second, 15*time.Minute, time.Hour),
 		passwordResetGate: newBackoffGate(3, 30*time.Second, time.Hour, 2*time.Hour),
+		// Both are keyed by user: whoever gets this far has a password or a
+		// session already.
+		secondFactorGate:    newBackoffGate(5, 5*time.Second, 15*time.Minute, time.Hour),
+		passwordConfirmGate: newBackoffGate(5, 5*time.Second, 15*time.Minute, time.Hour),
 	}
 	// A calendar sync that landed is what moves the next reminder: an event
 	// entered at Google five minutes from now has to wake the reminder loop
@@ -598,12 +611,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc(remoteimages.CachedURLPrefix, s.handleRemoteImage)
 	mux.HandleFunc("/brand-icons/", s.handleBrandIcon)
 	mux.HandleFunc("/plugins/", s.handlePluginRoute)
-	return s.securityHeaders(s.withCurrentUser(mux))
+	return s.securityHeaders(s.withCurrentUser(s.limitRequestBody(mux)))
 }
 
 func (s *Server) securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		info := buildinfo.Current()
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")
 		// frame-ancestors 'none' (with the legacy X-Frame-Options below for old
@@ -625,14 +637,6 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}
 		w.Header().Set("Link", `<https://rolltop.app>; rel="home"`)
-		w.Header().Set("X-rolltop-Version", info.Version)
-		w.Header().Set("X-rolltop-Release", info.Label)
-		if info.BuildDate != "" {
-			w.Header().Set("X-rolltop-Build-Date", info.BuildDate)
-		}
-		if info.Commit != "" {
-			w.Header().Set("X-rolltop-Commit", info.Commit)
-		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -647,7 +651,7 @@ func (s *Server) withCurrentUser(next http.Handler) http.Handler {
 			sess, user, err := s.store.GetSessionUser(r.Context(), hash)
 			switch {
 			case err == nil:
-				cu := currentUser{User: user, SessionHash: sess.TokenHash, SessionToken: cookie.Value}
+				cu := currentUser{User: user, SessionHash: sess.TokenHash, SessionToken: cookie.Value, SignedInAt: sess.CreatedAt}
 				r = r.WithContext(context.WithValue(r.Context(), userContextKey, cu))
 			case store.IsNotFound(err):
 				// Missing or expired session row: genuinely signed out.
@@ -828,7 +832,7 @@ func (s *Server) handleAttachment(w http.ResponseWriter, r *http.Request) {
 		file, err := s.blobs.OpenUserBlob(cu.User.ID, att.BlobPath)
 		if err == nil {
 			defer file.Close()
-			w.Header().Set("Content-Type", att.ContentType)
+			setMailResourceHeaders(w, att.ContentType)
 			w.Header().Set("Content-Disposition", attachmentContentDisposition(inline, att.Filename, att.ContentType))
 			_, _ = io.Copy(w, file)
 			return
@@ -870,7 +874,7 @@ func (s *Server) handleAttachment(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(contentType) == "" {
 		contentType = att.ContentType
 	}
-	w.Header().Set("Content-Type", contentType)
+	setMailResourceHeaders(w, contentType)
 	w.Header().Set("Content-Disposition", attachmentContentDisposition(inline, att.Filename, contentType))
 	_, _ = w.Write(file.Data)
 }
@@ -887,7 +891,7 @@ func attachmentUnavailable(w http.ResponseWriter, userID, attachmentID int64, re
 
 func attachmentContentDisposition(inline bool, filename, contentType string) string {
 	disposition := "attachment"
-	if inline && strings.HasPrefix(strings.ToLower(strings.TrimSpace(contentType)), "image/") {
+	if inline && strings.HasPrefix(mailResourceContentType(contentType), "image/") {
 		disposition = "inline"
 	}
 	name := path.Base(strings.TrimSpace(filename))
@@ -945,16 +949,16 @@ func (s *Server) handleBlob(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Content-Type", "message/rfc822")
+		setMailResourceHeaders(w, "message/rfc822")
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", path.Base(blobRec.Path)))
 		_, _ = w.Write(raw)
 		return
 	}
 	defer file.Close()
 	if blobRec.Kind == "message" {
-		w.Header().Set("Content-Type", "message/rfc822")
+		setMailResourceHeaders(w, "message/rfc822")
 	} else {
-		w.Header().Set("Content-Type", "application/octet-stream")
+		setMailResourceHeaders(w, "application/octet-stream")
 	}
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", path.Base(blobRec.Path)))
 	_, _ = io.Copy(w, file)
@@ -1302,7 +1306,9 @@ func (s *Server) cookieSecureFor(r *http.Request) bool {
 	return s.cookieSecure || requestIsHTTPS(r)
 }
 
-func (s *Server) loginUser(w http.ResponseWriter, r *http.Request, userID int64) error {
+// issueSession opens a session. Only loginUser and the second step of a sign-in
+// may call it; see loginUser.
+func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, userID int64) error {
 	token, err := auth.NewOpaqueToken()
 	if err != nil {
 		return err
@@ -1425,9 +1431,11 @@ func (s *Server) verifyCSRF(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	expected := s.csrfForBase(base)
-	got := r.FormValue("csrf_token")
+	// The header is read first because reading the form field parses the whole
+	// body, before the route behind this check has said how much it accepts.
+	got := r.Header.Get("X-CSRF-Token")
 	if got == "" {
-		got = r.Header.Get("X-CSRF-Token")
+		got = r.FormValue("csrf_token")
 	}
 	if subtle.ConstantTimeCompare([]byte(got), []byte(expected)) != 1 {
 		http.Error(w, "bad csrf token", http.StatusForbidden)

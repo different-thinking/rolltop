@@ -2282,3 +2282,51 @@
     max-width: 420px;
   }
 }
+
+.security-settings {
+  .actions {
+    margin-top: 14px;
+  }
+}
+
+.security-form {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+  max-width: 420px;
+}
+
+.security-setup {
+  align-items: flex-start;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 14px;
+
+  > div {
+    flex: 1 1 240px;
+    min-width: 0;
+  }
+}
+
+.security-qr {
+  border-radius: 6px;
+  flex: 0 0 auto;
+  height: 200px;
+  width: 200px;
+}
+
+.security-key {
+  overflow-wrap: anywhere;
+}
+
+.security-recovery {
+  margin-top: 14px;
+
+  ul {
+    columns: 2;
+    list-style: none;
+    margin: 10px 0 0;
+    padding: 0;
+  }
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"rolltop/backend/auth"
@@ -54,21 +55,23 @@ func (s *Server) bootstrapPayload(w http.ResponseWriter, r *http.Request) (map[s
 	}
 	info := buildinfo.Current()
 	resp := map[string]any{
-		"users_exist":           usersExist,
-		"csrf":                  s.csrfToken(w, r),
-		"server_started_at":     timeString(s.startedAt),
-		"server_uptime_seconds": int(time.Since(s.startedAt).Seconds()),
-		"build_version":         info.Version,
-		"build_date":            info.BuildDate,
-		"build_label":           info.Label,
-		"build_commit":          info.Commit,
-		"public_site_url":       info.PublicSiteURL,
-		"available_themes":      s.availableThemes(r.Context()),
-		"frontend_plugins":      s.frontendPlugins(r.Context()),
-		"auth_providers":        s.authProviders(r.Context()),
-		"database_unavailable":  false,
+		"users_exist":          usersExist,
+		"csrf":                 s.csrfToken(w, r),
+		"public_site_url":      info.PublicSiteURL,
+		"available_themes":     s.availableThemes(r.Context()),
+		"frontend_plugins":     s.frontendPlugins(r.Context()),
+		"auth_providers":       s.authProviders(r.Context()),
+		"database_unavailable": false,
 	}
 	if authenticated {
+		// Which build is running, and since when, is for the people using it:
+		// it tells anybody else which published fixes are not in yet.
+		resp["server_started_at"] = timeString(s.startedAt)
+		resp["server_uptime_seconds"] = int(time.Since(s.startedAt).Seconds())
+		resp["build_version"] = info.Version
+		resp["build_date"] = info.BuildDate
+		resp["build_label"] = info.Label
+		resp["build_commit"] = info.Commit
 		resp["user"] = safeUser(cu.User)
 		err := s.addTenantBootstrap(r, cu.User.ID, resp)
 		switch {
@@ -83,6 +86,12 @@ func (s *Server) bootstrapPayload(w http.ResponseWriter, r *http.Request) (map[s
 			return nil, err
 		}
 	} else {
+		// A sign-in waiting for its second factor. It is read from the browser's
+		// cookie rather than from the answer to the password, because a plugin's
+		// sign-in arrives here by a redirect. A failed lookup only means the
+		// password is asked for again.
+		_, pendingErr := s.pendingLogin(r)
+		resp["second_factor_pending"] = pendingErr == nil
 		resp["user"] = nil
 		resp["mailboxes"] = []apiMailbox{}
 		resp["active_sync_runs"] = []apiSyncRun{}
@@ -248,7 +257,7 @@ func (s *Server) apiSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	hash, err := auth.HashPassword(in.Password)
 	if err != nil {
-		s.serverError(w, r, err)
+		s.passwordHashError(w, r, err)
 		return
 	}
 	user, err := s.store.CreateInitialAdminIfNone(r.Context(), in.Email, in.Name, hash)
@@ -273,11 +282,12 @@ func (s *Server) apiSetup(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	if err := s.loginUser(w, r, user.ID); err != nil {
+	secondFactor, err := s.loginUser(w, r, user.ID)
+	if err != nil {
 		s.serverError(w, r, err)
 		return
 	}
-	writeJSON(w, map[string]any{"ok": true})
+	writeJSON(w, map[string]any{"ok": true, "second_factor": secondFactor})
 }
 
 func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
@@ -304,8 +314,8 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	gateKey := loginGateKey(r)
-	if allowed, retryAfter := s.loginGate.allow(gateKey, time.Now()); !allowed {
+	gateKey := s.loginGateKey(r)
+	if allowed, retryAfter := s.loginGate.reserve(gateKey, time.Now()); !allowed {
 		writeRetryAfter(w, retryAfter, "Too many sign-in attempts. Try again later.")
 		return
 	}
@@ -313,6 +323,7 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 	if err != nil && !store.IsNotFound(err) {
 		// A store failure is not a credential verdict; reporting it as
 		// "invalid password" sends users into password resets during outages.
+		s.loginGate.refund(gateKey)
 		s.serverError(w, r, err)
 		return
 	}
@@ -320,23 +331,31 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 		// Spend a password verification's worth of work on a missing account so
 		// its response time matches an existing one -- otherwise the gap between
 		// the two enumerates which addresses are registered.
-		auth.VerifyDummyPassword(in.Password)
-		s.loginGate.recordFailure(gateKey, time.Now())
+		if errors.Is(auth.VerifyDummyPassword(in.Password), auth.ErrBusy) {
+			s.loginGate.refund(gateKey)
+			s.passwordHashError(w, r, auth.ErrBusy)
+			return
+		}
 		writeAPIError(w, http.StatusUnauthorized, "Invalid email or password.")
 		return
 	}
 	ok, err := auth.VerifyPassword(user.PasswordHash, in.Password)
+	if errors.Is(err, auth.ErrBusy) {
+		s.loginGate.refund(gateKey)
+		s.passwordHashError(w, r, err)
+		return
+	}
 	if err != nil || !ok {
-		s.loginGate.recordFailure(gateKey, time.Now())
 		writeAPIError(w, http.StatusUnauthorized, "Invalid email or password.")
 		return
 	}
 	s.loginGate.recordSuccess(gateKey)
-	if err := s.loginUser(w, r, user.ID); err != nil {
+	secondFactor, err := s.loginUser(w, r, user.ID)
+	if err != nil {
 		s.serverError(w, r, err)
 		return
 	}
-	writeJSON(w, map[string]any{"ok": true})
+	writeJSON(w, map[string]any{"ok": true, "second_factor": secondFactor})
 }
 
 // loginGateKey scopes the login rate limit to the client address only,
@@ -346,10 +365,22 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 // shares the proxy IP, the email would be the only distinguishing part, so the
 // lockout would be trivially targeted. Per-IP throttling still slows password
 // guessing (a guesser works from some address) without turning a known email
-// into a denial-of-service lever. A trusted-proxy client-IP source would let
-// per-account keying return safely; until then, per-IP is the safer default.
-func loginGateKey(r *http.Request) string {
-	return clientIP(r)
+// into a denial-of-service lever. ROLLTOP_TRUSTED_PROXIES is what makes that
+// address the visitor's behind a proxy (see clientIP).
+func (s *Server) loginGateKey(r *http.Request) string {
+	return s.clientIP(r)
+}
+
+// passwordHashError answers for a password that could not be hashed or checked.
+// Too many at once is the server protecting its memory and passes in seconds,
+// so it is neither an internal error nor a verdict on the password.
+func (s *Server) passwordHashError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, auth.ErrBusy) {
+		w.Header().Set("Retry-After", "5")
+		writeAPIError(w, http.StatusServiceUnavailable, "The server is busy. Try again in a moment.")
+		return
+	}
+	s.serverError(w, r, err)
 }
 
 func (s *Server) apiLogout(w http.ResponseWriter, r *http.Request) {
@@ -363,7 +394,7 @@ func (s *Server) apiLogout(w http.ResponseWriter, r *http.Request) {
 	if cookie, err := r.Cookie(sessionCookie); err == nil {
 		_ = s.store.DeleteSession(r.Context(), mmcrypto.TokenHash(cookie.Value))
 	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: s.cookieSecureFor(r)})
+	s.clearCookie(w, r, sessionCookie)
 	writeJSON(w, map[string]any{"ok": true})
 }
 
@@ -380,6 +411,7 @@ func (s *Server) apiProfile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		in := struct {
+			CurrentPassword        string `json:"current_password"`
 			BackupEmail            string `json:"backup_email"`
 			DateLocale             string `json:"date_locale"`
 			DateFormat             string `json:"date_format"`
@@ -407,6 +439,12 @@ func (s *Server) apiProfile(w http.ResponseWriter, r *http.Request) {
 			SearchCompactSplitting: cu.User.SearchCompactSplitting,
 		}
 		if !decodeJSON(w, r, &in) {
+			return
+		}
+		// The backup address receives password-reset links, so whoever sets it
+		// can take the account over.
+		in.BackupEmail = strings.ToLower(strings.TrimSpace(in.BackupEmail))
+		if in.BackupEmail != cu.User.BackupEmail && !s.confirmPassword(w, r, cu, in.CurrentPassword) {
 			return
 		}
 		user, err := s.store.UpdateUserPreferences(r.Context(), cu.User.ID, in.DateLocale, in.DateFormat, in.Theme, in.SearchPreset, in.SearchRecencyBias, in.SearchFuzzy, in.SearchSenderHistory, in.SearchContactBoost, in.SearchAttachmentWeight, in.SearchSenderBoost, in.SearchCompactSplitting)

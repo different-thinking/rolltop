@@ -19,6 +19,19 @@ export type User = {
   search_contact_boost: "none" | "light" | "normal" | "strong" | string;
   search_attachment_weight: "off" | "light" | "normal" | "strong" | string;
   search_compact_splitting: boolean;
+  /** Filled in the admin's user list only. */
+  two_factor_enabled?: boolean;
+};
+
+/** SecurityState is what the security settings show. The last three fields are
+ * each handed out once, by the request that created them. */
+export type SecurityState = {
+  two_factor_enabled: boolean;
+  recovery_codes_left: number;
+  other_sessions: number;
+  secret?: string;
+  otpauth_url?: string;
+  recovery_codes?: string[];
 };
 
 export type SwipeAction = "trash" | "archive" | "snooze" | "mark_read" | "mark_unread";
@@ -768,6 +781,8 @@ export type Bootstrap = {
   users_exist: boolean;
   csrf: string;
   user: User | null;
+  /** The password was right and the second factor is still owed. */
+  second_factor_pending?: boolean;
   mailboxes: Mailbox[];
   latest_sync_run?: SyncRun | null;
   active_sync_runs?: SyncRun[];
