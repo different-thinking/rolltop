@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -649,6 +650,36 @@ func (e loginEndpoint) same(other loginEndpoint) bool {
 		strings.TrimSpace(e.username) == strings.TrimSpace(other.username) && e.useTLS == other.useTLS
 }
 
+// lookupMailHost resolves a mail server's name. Tests replace it.
+var lookupMailHost = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+	return net.DefaultResolver.LookupIPAddr(ctx, host)
+}
+
+// mailHostIsLocal says whether an account without TLS may be saved. A server on
+// the local network often has a name that looks public, so a name LocalHost does
+// not know is resolved. The connection asks again, about the address it reached.
+func mailHostIsLocal(ctx context.Context, host string) bool {
+	if netguard.LocalHost(host) {
+		return true
+	}
+	host = strings.TrimSpace(host)
+	if host == "" || net.ParseIP(strings.Trim(host, "[]")) != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	addresses, err := lookupMailHost(ctx, host)
+	if err != nil || len(addresses) == 0 {
+		return false
+	}
+	for _, address := range addresses {
+		if !netguard.LocalAddress(address.IP) {
+			return false
+		}
+	}
+	return true
+}
+
 // saveMailAccountFromInput normalizes account form data, preserves encrypted
 // passwords when the user leaves password fields blank, and returns friendly
 // validation text when the current master key cannot decrypt a saved password.
@@ -723,7 +754,7 @@ func (s *Server) saveMailAccountFromInput(ctx context.Context, userID int64, in 
 			// reuse the empty password an OAuth row stores.
 			return store.MailAccount{}, "Enter an IMAP password to switch this account off Google sign-in.", store.ErrNotFound
 		}
-		if !in.UseTLS && !netguard.LocalHost(in.Host) {
+		if !in.UseTLS && !mailHostIsLocal(ctx, in.Host) {
 			return store.MailAccount{}, "Turn on TLS for this server (usually port 993). A password is only sent unencrypted to a server on your own network.", store.ErrNotFound
 		}
 		imapLogin := loginEndpoint{in.Host, in.Port, in.Username, in.UseTLS}
@@ -744,7 +775,11 @@ func (s *Server) saveMailAccountFromInput(ctx context.Context, userID int64, in 
 		} else {
 			return store.MailAccount{}, "IMAP password is required for a new account.", store.ErrNotFound
 		}
-		if in.SMTPPassword == "" && !in.SMTPSameAsIMAP && existingErr == nil {
+		if in.SMTPSameAsIMAP {
+			// The mailbox's own password goes out, whatever else was submitted.
+			in.SMTPHost, in.SMTPUsername, in.SMTPUseTLS, in.SMTPPassword = in.Host, in.Username, in.UseTLS, ""
+		}
+		if in.SMTPPassword == "" && existingErr == nil {
 			smtpLogin := loginEndpoint{
 				firstNonEmpty(strings.TrimSpace(in.SMTPHost), in.Host), in.SMTPPort,
 				firstNonEmpty(strings.TrimSpace(in.SMTPUsername), in.Username), in.SMTPUseTLS,
@@ -767,13 +802,7 @@ func (s *Server) saveMailAccountFromInput(ctx context.Context, userID int64, in 
 			}
 		}
 		if in.SMTPSameAsIMAP {
-			in.SMTPHost = in.Host
-			in.SMTPUsername = in.Username
-			in.SMTPUseTLS = in.UseTLS
 			encryptedSMTP = encrypted
-			if in.SMTPPort <= 0 {
-				in.SMTPPort = 587
-			}
 		}
 	}
 	account := store.MailAccount{

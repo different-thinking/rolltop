@@ -15,6 +15,8 @@ import (
 type generationRecoveryBatchFetcher struct {
 	*statusSelectRaceFetcher
 	batches [][]uint32
+	// withheldUpTo is the highest UID no message is handed over for.
+	withheldUpTo uint32
 }
 
 func (f *generationRecoveryBatchFetcher) FetchUIDsWithUIDValidity(
@@ -30,11 +32,43 @@ func (f *generationRecoveryBatchFetcher) FetchUIDsWithUIDValidity(
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if uid <= f.withheldUpTo {
+			continue
+		}
 		if err := handle(FetchedMessage{Mailbox: mailbox, UID: uid, UIDValidity: expectedUIDValidity}); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// A batch without a single message this server takes must not hold the recovery
+// at the checkpoint in front of it.
+func TestGenerationRecoveryPassesABatchThatHandsNothingOver(t *testing.T) {
+	fetcher := &generationRecoveryBatchFetcher{withheldUpTo: 600, statusSelectRaceFetcher: &statusSelectRaceFetcher{
+		moveTestFetcher:  fixturelessMoveFetcher(),
+		selectedValidity: 41,
+	}}
+	service := &Service{Fetcher: fetcher}
+	uids := make([]uint32, 1200)
+	for i := range uids {
+		uids[i] = uint32(i + 1)
+	}
+	var handled []uint32
+	run := func(snapshot []uint32) (bool, error) {
+		handled = nil
+		return service.fetchMailboxGenerationSnapshotBatch(context.Background(), store.MailAccount{},
+			store.Mailbox{Name: "INBOX"}, 0, 41, MailboxUIDSnapshot{UIDs: snapshot, UIDValidity: 41, UIDNext: 1201},
+			func(item FetchedMessage) error { handled = append(handled, item.UID); return nil },
+			func(bool) error { return nil })
+	}
+	complete, err := run(uids)
+	if err != nil || complete || len(handled) != 400 || handled[0] != 601 {
+		t.Fatalf("complete=%t handled=%d err=%v, want the turn to reach UID 601", complete, len(handled), err)
+	}
+	if complete, err := run(uids[:600]); err != nil || !complete || len(handled) != 0 {
+		t.Fatalf("a folder of nothing but withheld mail: complete=%t handled=%d err=%v", complete, len(handled), err)
+	}
 }
 
 func TestLargeGenerationSnapshotRequiresThreeRecoveryTurns(t *testing.T) {

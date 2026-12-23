@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -48,6 +49,9 @@ func TestSavedMailPasswordIsNotCarriedToAnotherServer(t *testing.T) {
 		"smtp username": func(in *accountSettingsInput) { in.SMTPUsername = "somebody" },
 		"smtp no tls":   func(in *accountSettingsInput) { in.SMTPUseTLS = false },
 		"same as imap":  func(in *accountSettingsInput) { in.Host, in.SMTPSameAsIMAP = "imap.elsewhere.test", true },
+		"same as imap, new port": func(in *accountSettingsInput) {
+			in.SMTPPort, in.SMTPSameAsIMAP, in.SMTPPassword = 2525, true, "ignored"
+		},
 	}
 	for name, change := range refused {
 		in := base
@@ -79,6 +83,19 @@ func TestSavedMailPasswordIsNotCarriedToAnotherServer(t *testing.T) {
 	if got, err := mmcrypto.DecryptString(server.masterKey, moved.EncryptedSMTPPassword); err != nil || got != "new secret" {
 		t.Fatalf("the old outgoing password went along to the new server: %q, %v", got, err)
 	}
+
+	in.SMTPSameAsIMAP = true
+	if _, message, err := server.saveMailAccountFromInput(ctx, user.ID, in); err != nil {
+		t.Fatalf("same as imap with its password: %s %v", message, err)
+	}
+	in.Password, in.Label = "", "Renamed again"
+	same, message, err := server.saveMailAccountFromInput(ctx, user.ID, in)
+	if err != nil {
+		t.Fatalf("an unchanged shared login asked for the password: %s %v", message, err)
+	}
+	if same.SMTPHost != "imap.new.test" || same.EncryptedSMTPPassword != same.EncryptedPassword {
+		t.Fatalf("the shared login was not kept: %+v", same)
+	}
 }
 
 func TestIMAPPasswordNeedsTLSOutsideTheLocalNetwork(t *testing.T) {
@@ -93,7 +110,19 @@ func TestIMAPPasswordNeedsTLSOutsideTheLocalNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := &Server{store: db, masterKey: bytes.Repeat([]byte{7}, 32), events: newEventHub()}
+	original := lookupMailHost
+	defer func() { lookupMailHost = original }()
+	lookupMailHost = func(_ context.Context, host string) ([]net.IPAddr, error) {
+		switch host {
+		case "mail.home.example.test":
+			return []net.IPAddr{{IP: net.ParseIP("192.168.1.5")}}, nil
+		case "mixed.example.test":
+			return []net.IPAddr{{IP: net.ParseIP("192.168.1.5")}, {IP: net.ParseIP("203.0.113.9")}}, nil
+		}
+		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+	}
 	for host, allowed := range map[string]bool{
+		"mail.home.example.test": true, "mixed.example.test": false,
 		"imap.example.test": false, "203.0.113.9": false, "127.0.0.1": true, "192.168.1.5": true, "dovecot": true,
 	} {
 		_, message, err := server.saveMailAccountFromInput(ctx, user.ID, accountSettingsInput{

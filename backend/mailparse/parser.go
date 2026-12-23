@@ -67,6 +67,8 @@ type Attachment struct {
 type extractedText struct {
 	once sync.Once
 	text string
+	// cut records that a limit ended the reading, so text is not all of it.
+	cut bool
 	// budget is shared by the attachments of one message.
 	budget *extractionBudget
 }
@@ -81,13 +83,33 @@ type extractedText struct {
 // second reader.
 func (a Attachment) SearchableText() string {
 	if a.extracted == nil {
-		return a.searchableText()
+		text, _ := a.searchableText()
+		return text
 	}
-	a.extracted.once.Do(func() { a.extracted.text = a.extracted.budget.spend(a.searchableText) })
+	a.extracted.once.Do(func() {
+		a.extracted.cut = true // what stands when the budget does not run the reader
+		a.extracted.text = a.extracted.budget.spend(func() string {
+			text, cut := a.searchableText()
+			a.extracted.cut = cut
+			return text
+		})
+	})
 	return a.extracted.text
 }
 
-func (a Attachment) searchableText() string {
+// textCut reports whether SearchableText left part of the document unread
+// because a limit was reached.
+func (a Attachment) textCut() bool {
+	if a.extracted == nil {
+		return false
+	}
+	a.SearchableText()
+	return a.extracted.cut
+}
+
+// searchableText extracts the text, and says whether a limit ended the reading
+// before the document did.
+func (a Attachment) searchableText() (string, bool) {
 	mediaType, _, err := mime.ParseMediaType(a.ContentType)
 	if err != nil {
 		mediaType = strings.ToLower(strings.TrimSpace(a.ContentType))
@@ -95,33 +117,35 @@ func (a Attachment) searchableText() string {
 	mediaType = strings.ToLower(mediaType)
 	ext := strings.ToLower(filepath.Ext(a.Filename))
 	if mediaType == "text/html" || ext == ".html" || ext == ".htm" {
-		return normalizeText(stripHTML(string(limitBytes(a.Data, maxAttachmentSearchBytes))))
+		return normalizeText(stripHTML(string(limitBytes(a.Data, maxAttachmentSearchBytes)))), false
 	}
 	if isSearchablePDFType(mediaType, ext) {
 		text, err := pdfTextExtractor(a.Data)
 		if err != nil {
-			return ""
+			return "", errors.Is(err, context.DeadlineExceeded)
 		}
-		return normalizeText(string(limitBytes([]byte(text), maxPDFSearchTextBytes)))
+		return normalizeText(string(limitBytes([]byte(text), maxPDFSearchTextBytes))), false
 	}
 	if isSearchableDOCXType(mediaType, ext) {
 		text, err := extractDOCXText(a.Data)
-		if err != nil {
-			return ""
+		cut := errors.Is(err, errExtractionBudget)
+		if err != nil && !cut {
+			return "", false
 		}
-		return normalizeText(string(limitBytes([]byte(text), maxOfficeSearchTextBytes)))
+		return normalizeText(string(limitBytes([]byte(text), maxOfficeSearchTextBytes))), cut
 	}
 	if isSearchableODSType(mediaType, ext) {
 		text, err := extractODSText(a.Data)
-		if err != nil {
-			return ""
+		cut := errors.Is(err, errExtractionBudget)
+		if err != nil && !cut {
+			return "", false
 		}
-		return normalizeText(string(limitBytes([]byte(text), maxOfficeSearchTextBytes)))
+		return normalizeText(string(limitBytes([]byte(text), maxOfficeSearchTextBytes))), cut
 	}
 	if isSearchableTextType(mediaType, ext) {
-		return normalizeText(string(limitBytes(a.Data, maxAttachmentSearchBytes)))
+		return normalizeText(string(limitBytes(a.Data, maxAttachmentSearchBytes))), false
 	}
-	return ""
+	return "", false
 }
 
 // ParsedMessage is the normalized output from parsing a raw RFC822 message.
@@ -273,6 +297,7 @@ func (p ParsedMessage) InvoiceDocuments() []InvoiceDocument {
 			Filename:    file.Filename,
 			ContentType: file.ContentType,
 			Text:        file.SearchableText(),
+			TextCut:     file.textCut(),
 			Raw:         file.Data,
 		})
 	}
@@ -892,7 +917,7 @@ func extractOfficeZipText(data []byte, includePart func(string) bool, textElemen
 		closeErr := rc.Close()
 		if errors.Is(err, errExtractionBudget) {
 			// What was read is indexed; the rest of the document is not.
-			break
+			return out.String(), err
 		}
 		if err != nil {
 			return "", err

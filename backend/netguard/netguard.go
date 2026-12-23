@@ -99,10 +99,22 @@ func MailDialControl(_, address string, _ syscall.RawConn) error {
 	return nil
 }
 
-// LocalHost reports whether a configured host name stays off the internet: this
-// machine, a private address, or a name only a local network resolves. It
-// decides whether a password may travel to it unencrypted, so a name it does
-// not know counts as public.
+// sharedAddresses is the range overlay networks such as Tailscale hand out. It
+// is not routed on the internet.
+var sharedAddresses = parseCIDRs("100.64.0.0/10")[0]
+
+// LocalAddress reports whether an address stays off the internet: this machine
+// or a private network. It is narrower than Private, which also covers ranges
+// that carry a public address inside them.
+func LocalAddress(ip net.IP) bool {
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || sharedAddresses.Contains(ip)
+}
+
+// LocalHost reports whether a configured host looks like one that stays off the
+// internet: a local address, or a name only a local network resolves. It answers
+// for a name without asking anybody, so it is good for advice while an account
+// is saved; whether a password travels unencrypted is decided by LocalAddress
+// for the address that was connected to.
 func LocalHost(host string) bool {
 	host = strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
 	host, _, _ = strings.Cut(host, "%")
@@ -110,7 +122,7 @@ func LocalHost(host string) bool {
 		return false
 	}
 	if ip := net.ParseIP(host); ip != nil {
-		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
+		return LocalAddress(ip)
 	}
 	if !strings.Contains(host, ".") {
 		// Some resolvers read a bare number as an IPv4 address.

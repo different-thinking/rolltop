@@ -1723,7 +1723,7 @@ func (f *Fetcher) connectAndAuthenticate(account store.MailAccount, authenticate
 		if err != nil {
 			return nil, fmt.Errorf("connect plain IMAP to server %s: %w", addr, err)
 		}
-		if !plainLoginAllowed(account.Host, plainConn.RemoteAddr()) {
+		if !plainLoginAllowed(plainConn.RemoteAddr()) {
 			_ = plainConn.Close()
 			return nil, fmt.Errorf("%w: %s", errCleartextLogin, addr)
 		}
@@ -1765,14 +1765,12 @@ func (f *Fetcher) connectAndAuthenticate(account store.MailAccount, authenticate
 var errCleartextLogin = errors.New("turn on TLS for this mailbox (usually port 993): a password is only sent unencrypted to a server on your own network")
 
 // plainLoginAllowed holds an account to the rule its settings are saved under,
-// because one saved before the rule existed never met it. A server that turns
-// out to be on the local network passes whatever its name is.
-func plainLoginAllowed(host string, remote net.Addr) bool {
-	if netguard.LocalHost(host) {
-		return true
-	}
+// because one saved before the rule existed never met it. The address that was
+// connected to decides and not the name: a name that sounds local can resolve
+// to a public server, and a public one to a server on the local network.
+func plainLoginAllowed(remote net.Addr) bool {
 	tcp, ok := remote.(*net.TCPAddr)
-	return ok && netguard.LocalHost(tcp.IP.String())
+	return ok && netguard.LocalAddress(tcp.IP)
 }
 
 // transportEncrypted reports whether conn carries a completed TLS handshake.

@@ -87,7 +87,7 @@ func TestMailDialControlFollowsTheInstallation(t *testing.T) {
 
 func TestLocalHost(t *testing.T) {
 	for host, want := range map[string]bool{
-		"localhost": true, "127.0.0.1": true, "[::1]": true, "192.168.1.2": true, "dovecot": true, "mail.lan": true, "nas.local": true,
+		"localhost": true, "127.0.0.1": true, "[::1]": true, "192.168.1.2": true, "dovecot": true, "mail.lan": true, "100.100.1.2": true, "::ffff:10.0.0.1": true, "64:ff9b::808:808": false, "nas.local": true,
 		"fe80::1%eth0": true, "mail1": true,
 		"2606:2800:220:1::1%eth0": false, "[2606:2800:220:1::1%1]": false, "1:2": false, "134744072": false, "0x08080808": false, "%eth0": false,
 		"": false, "imap.gmail.com": false, "8.8.8.8": false, "local.example.com": false,

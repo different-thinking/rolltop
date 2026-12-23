@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"io"
 	"os"
 	"path/filepath"
@@ -120,8 +121,8 @@ func TestOfficeDocumentIsBoundedAcrossItsParts(t *testing.T) {
 
 	data := officeZip(t, 12) // about 130 MB unpacked
 	text, err := extractDOCXText(data)
-	if err != nil {
-		t.Fatal(err)
+	if err != errExtractionBudget {
+		t.Fatalf("reading stopped at the limit reports %v", err)
 	}
 	if text != "needle" {
 		t.Fatalf("text = %q, want what was read before the limit", text)
@@ -189,6 +190,35 @@ func TestTicketAndInvoicePDFsAreChargedToTheMessage(t *testing.T) {
 	scan.addDocument("rechnung.pdf", "application/pdf", nil, strings.NewReader("%PDF"))
 	if calls != 0 || !scan.droppedFile {
 		t.Fatalf("calls = %d, dropped = %t: an unread document must leave the scan incomplete", calls, scan.droppedFile)
+	}
+}
+
+// A document read in part may hold the line that settles the bill in the other
+// part, so it must not raise a reminder on either path.
+func TestInvoiceReadInPartIsNotRecordedAsOpen(t *testing.T) {
+	raw := func(document []byte) string {
+		return "From: noreply@example.test\r\nAuto-Submitted: auto-generated\r\nSubject: Rechnung 4711\r\nDate: Mon, 02 Mar 2026 10:00:00 +0100\r\n" +
+			"MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n" +
+			"--b\r\nContent-Type: text/plain\r\n\r\nRechnungsnummer: RE-4711\r\nGesamtbetrag: 119,00 EUR\r\nZahlbar bis 16.03.2026\r\n" +
+			"--b\r\nContent-Type: application/octet-stream; name=rechnung.docx\r\nContent-Transfer-Encoding: base64\r\n\r\n" +
+			base64.StdEncoding.EncodeToString(document) + "\r\n--b--\r\n"
+	}
+	for name, test := range map[string]struct {
+		parts int
+		whole bool
+	}{"read to the end": {1, true}, "stopped at the limit": {12, false}} {
+		message := raw(officeZip(t, test.parts))
+		_, complete, err := InvoiceNoticeReaderScan(strings.NewReader(message))
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := Parse([]byte(message))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if complete != test.whole || (parsed.Invoice != nil) != test.whole {
+			t.Errorf("%s: scan complete = %t, invoice at fetch = %v", name, complete, parsed.Invoice)
+		}
 	}
 }
 

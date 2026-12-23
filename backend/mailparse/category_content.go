@@ -499,13 +499,14 @@ func (s *categoryScan) addDocument(filename, mediaType string, header textproto.
 	}
 	file := Attachment{Filename: filename, ContentType: mediaType, Data: data, extracted: &extractedText{budget: s.extraction}}
 	text := file.SearchableText()
-	if text == "" && s.extraction.spent() {
+	if file.textCut() {
 		s.droppedFile = true
 	}
 	s.docs = append(s.docs, InvoiceDocument{
 		Filename:    filename,
 		ContentType: mediaType,
 		Text:        text,
+		TextCut:     file.textCut(),
 		Raw:         data,
 	})
 }

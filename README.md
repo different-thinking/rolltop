@@ -147,8 +147,8 @@ loopback, private and other special-purpose addresses are then refused, so an
 account's server settings cannot be used to look around the network Rolltop runs
 in. Leave it off when a mail server runs beside Rolltop.
 
-An IMAP account with a password needs TLS unless its server is local (this
-machine, a private address, or a name only the local network resolves), and
+An IMAP account with a password needs TLS unless its server is local (its name
+resolves to this machine or to an address on a private network), and
 changing an account's server, port, username or encryption asks for the password
 again. A mailbox saved without TLS before this rule stops syncing until TLS is
 switched on in its settings; the sync error says so.

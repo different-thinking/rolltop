@@ -572,9 +572,11 @@ site and in review.
   (`loginEndpoint.same`). Changing host, port, user name or TLS of a mailbox or
   an outgoing server asks for the password again, or whoever holds a session
   could have it sent to a server of their own. A password never travels without
-  TLS to a server outside the local network (`netguard.LocalHost`). Saving an
-  account asks for that and so does every IMAP connection
-  (`plainLoginAllowed`), because an account can be older than the rule.
+  TLS to a server outside the local network. Every IMAP connection decides that
+  by the address it reached (`plainLoginAllowed`, `netguard.LocalAddress`),
+  never by the server's name: a name that sounds local can resolve to a public
+  server. Saving an account asks the same (`mailHostIsLocal`) so the reader
+  hears about it in the form.
 - **What a mail server announces is not what Rolltop allocates.** go-imap takes
   a literal's size from the server, so every connection is made by
   `newBoundedClient`, which sets the limit through the client's unexported

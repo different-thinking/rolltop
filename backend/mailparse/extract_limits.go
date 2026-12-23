@@ -125,12 +125,6 @@ func newExtractionBudget() *extractionBudget {
 	return &extractionBudget{left: maxMessageExtractionTime}
 }
 
-func (b *extractionBudget) spent() bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.left <= 0
-}
-
 // spend runs one reader and charges what it took. Once the allowance is gone
 // the remaining attachments are not read: the message is stored and shown as
 // ever, and only their text is missing from search.

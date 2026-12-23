@@ -87,21 +87,16 @@ func TestRefusedLiteralIsNotReadAsAnswers(t *testing.T) {
 }
 
 func TestPasswordNeedsTLSOutsideTheLocalNetwork(t *testing.T) {
-	for name, test := range map[string]struct {
-		host, address string
-		want          bool
-	}{
-		"public server":        {"imap.example.com", "192.0.2.10:143", false},
-		"local name":           {"mail.lan", "192.0.2.10:143", true},
-		"name of a LAN server": {"mail.example.com", "192.168.1.5:143", true},
-		"this machine":         {"127.0.0.1", "127.0.0.1:143", true},
+	for address, want := range map[string]bool{
+		"192.0.2.10:143": false, "[2606:2800:220:1::1]:143": false, "[64:ff9b::808:808]:143": false,
+		"192.168.1.5:143": true, "127.0.0.1:143": true, "[fe80::1%1]:143": true, "100.100.1.2:143": true,
 	} {
-		address, err := net.ResolveTCPAddr("tcp", test.address)
+		remote, err := net.ResolveTCPAddr("tcp", address)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := plainLoginAllowed(test.host, address); got != test.want {
-			t.Errorf("%s: allowed = %t, want %t", name, got, test.want)
+		if got := plainLoginAllowed(remote); got != want {
+			t.Errorf("%s: allowed = %t, want %t", address, got, want)
 		}
 	}
 }
