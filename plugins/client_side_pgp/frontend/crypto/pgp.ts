@@ -565,7 +565,7 @@ export async function decryptedHTMLDoc(content: string, attachments: DecryptedMI
   const decoded = decodedMIMEEntityForDisplay(content);
   const display = decoded.html || decoded.text || content;
   const isHTML = Boolean(decoded.html) || looksLikeHTML(display);
-  const html = isHTML ? showCIDImages(await sanitizeHTML(display), cidURLMap(attachments)) : `<div class="plaintext">${plainTextToHTML(display)}</div>`;
+  const html = isHTML ? await sanitizeHTML(display, cidURLMap(attachments)) : `<div class="plaintext">${plainTextToHTML(display)}</div>`;
   // Marks a body Rolltop rendered from plain text, which is the only case the
   // dark theme paints over; see frontend/src/lib/emailDocumentTheme.ts.
   const documentClass = isHTML ? "" : ` class="${plainTextDocumentClass}"`;
@@ -879,18 +879,14 @@ function cidURLMap(attachments: DecryptedMIMEAttachment[]): Map<string, string> 
 }
 
 // showCIDImages points the message's own pictures at their attachments. It runs
-// on sanitized markup and touches img alone, so a link in the message can never
-// lead to one of its attachments.
-function showCIDImages(html: string, cidURLs: Map<string, string>): string {
-  if (cidURLs.size === 0) return html;
-  const template = document.createElement("template");
-  template.innerHTML = html;
-  template.content.querySelectorAll("img[src]").forEach((image) => {
+// on the sanitized tree and touches img alone, so a link in the message can
+// never lead to one of its attachments.
+function showCIDImages(tree: DocumentFragment, cidURLs: Map<string, string>): void {
+  tree.querySelectorAll("img[src]").forEach((image) => {
     const match = /^\s*cid:(.+)$/i.exec(image.getAttribute("src") || "");
     const url = match && cidURLs.get(normalizeContentID(decodeURIComponentSafe(match[1])));
     if (url) image.setAttribute("src", url);
   });
-  return template.innerHTML;
 }
 
 function decodeURIComponentSafe(value: string): string {
@@ -1396,7 +1392,7 @@ function pgpErrorMessage(err: unknown): string {
   return err instanceof Error && err.message ? err.message : "The PGP signature could not be verified.";
 }
 
-async function sanitizeHTML(html: string): Promise<string> {
+async function sanitizeHTML(html: string, cidURLs: Map<string, string>): Promise<string> {
   const mod = await import("dompurify");
   const DOMPurify = mod.default;
   // meta/base/link are forbidden explicitly: a <meta http-equiv="refresh"> in a
@@ -1405,11 +1401,19 @@ async function sanitizeHTML(html: string): Promise<string> {
   // blocking; <base> could rewrite where relative links resolve. DOMPurify drops
   // these by default, but naming them keeps the guarantee if that default ever
   // changes.
-  return DOMPurify.sanitize(html, {
+  const tree = DOMPurify.sanitize(html, {
+    RETURN_DOM_FRAGMENT: true,
     FORBID_TAGS: ["script", "style", "form", "iframe", "object", "embed", "meta", "base", "link"],
     FORBID_ATTR: ["onerror", "onload", "onclick", "onmouseover", "style"],
     ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|cid):|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i
   });
+  if (!tree) return "";
+  // Written out once and never parsed here again: a second round can turn clean
+  // markup into something the sanitizer did not see.
+  showCIDImages(tree, cidURLs);
+  const holder = document.createElement("div");
+  holder.append(tree);
+  return holder.innerHTML;
 }
 
 function looksLikeHTML(value: string): boolean {

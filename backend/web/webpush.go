@@ -29,6 +29,7 @@ import (
 
 	"golang.org/x/crypto/hkdf"
 
+	"rolltop/backend/netguard"
 	"rolltop/backend/store"
 )
 
@@ -155,24 +156,6 @@ type webPushNetworkDialer interface {
 	DialContext(context.Context, string, string) (net.Conn, error)
 }
 
-var nonPublicWebPushDialPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("198.51.100.0/24"),
-	netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("64:ff9b::/96"),
-	netip.MustParsePrefix("64:ff9b:1::/48"),
-	netip.MustParsePrefix("100::/64"),
-	netip.MustParsePrefix("2001::/32"),
-	netip.MustParsePrefix("2001:db8::/32"),
-	netip.MustParsePrefix("2002::/16"),
-	netip.MustParsePrefix("fec0::/10"),
-}
-
 func (d *publicWebPushDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
@@ -193,7 +176,7 @@ func (d *publicWebPushDialer) DialContext(ctx context.Context, network, address 
 	var lastErr error
 	for _, addr := range addresses {
 		addr = addr.Unmap()
-		if !isPublicWebPushAddress(addr) {
+		if netguard.Private(net.IP(addr.AsSlice())) {
 			continue
 		}
 		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(addr.String(), port))
@@ -206,18 +189,6 @@ func (d *publicWebPushDialer) DialContext(ctx context.Context, network, address 
 		return nil, fmt.Errorf("connect to web push endpoint: %w", lastErr)
 	}
 	return nil, errors.New("web push endpoint did not resolve to a public address")
-}
-
-func isPublicWebPushAddress(addr netip.Addr) bool {
-	if !addr.IsValid() || !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsUnspecified() {
-		return false
-	}
-	for _, prefix := range nonPublicWebPushDialPrefixes {
-		if prefix.Contains(addr) {
-			return false
-		}
-	}
-	return true
 }
 
 func deriveWebPushVAPIDKey(masterKey []byte) (*ecdsa.PrivateKey, error) {

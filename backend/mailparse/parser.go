@@ -382,7 +382,7 @@ func parsePart(header textproto.MIMEHeader, body io.Reader, parsed *ParsedMessag
 	contentID := strings.Trim(header.Get("Content-ID"), "<>")
 	if filename != "" || strings.EqualFold(disposition, "attachment") || isCIDReferencedPart(contentID, mediaType) {
 		if parsed.extraction == nil {
-			parsed.extraction = &extractionBudget{left: maxMessageExtractionTime}
+			parsed.extraction = newExtractionBudget()
 		}
 		parsed.Files = append(parsed.Files, Attachment{
 			Filename:    decodedHeader(filename),

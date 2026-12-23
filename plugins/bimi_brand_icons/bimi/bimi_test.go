@@ -5,7 +5,10 @@ package bimi
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"net"
+	"net/url"
 	"testing"
 	"time"
 
@@ -84,5 +87,22 @@ func TestGetIconMetaReturnsScopedMetadata(t *testing.T) {
 	}
 	if _, err := GetIconMeta(ctx, db, user.ID+1, "example.com"); err != sql.ErrNoRows {
 		t.Fatalf("other user err = %v, want %v", err, sql.ErrNoRows)
+	}
+}
+
+func TestFailuresThatSayNothingAboutTheDomainExpireSoon(t *testing.T) {
+	for name, test := range map[string]struct {
+		err  error
+		want time.Duration
+	}{
+		"no such record":   {&net.DNSError{IsNotFound: true}, negativeTTL},
+		"no BIMI record":   {errors.New("BIMI record not found"), negativeTTL},
+		"DNS server down":  {&net.DNSError{IsTimeout: true}, retryTTL},
+		"logo server down": {&url.Error{Op: "Get", Err: errors.New("connection refused")}, retryTTL},
+		"logo server busy": {fmt.Errorf("%w: HTTP 503", errLogoStatus), retryTTL},
+	} {
+		if got := failureTTL(test.err); got != test.want {
+			t.Errorf("%s: kept for %s, want %s", name, got, test.want)
+		}
 	}
 }

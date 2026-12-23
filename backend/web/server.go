@@ -260,9 +260,12 @@ type threadMessageView struct {
 	BodyPreviewOnly          bool
 	HasRemoteImages          bool
 	ImagesAllowed            bool
-	ImageBlockRules          []string
-	Expanded                 bool
-	CanReplyAll              bool
+	// ImageTrustRefused says trusting the sender shows no images here: the
+	// receiving server reported that the mail is not from its From domain.
+	ImageTrustRefused bool
+	ImageBlockRules   []string
+	Expanded          bool
+	CanReplyAll       bool
 	// CopyIDs names every physical row this drawn message stands for, itself
 	// included, and is empty unless another copy of the same mail was hidden
 	// behind it. Marking the drawn message unread has to reach all of them.

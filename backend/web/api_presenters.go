@@ -210,6 +210,7 @@ func apiSMTPAccountFromStore(account store.SMTPAccount) apiSMTPAccount {
 		UseTLS:             account.UseTLS,
 		AuthType:           store.NormalizeAuthType(account.AuthType),
 		GoogleConnectionID: account.GoogleConnectionID,
+		HasPassword:        account.EncryptedPassword != "",
 	}
 }
 
@@ -440,6 +441,7 @@ func (s *Server) apiThreadMessagesTimed(ctx context.Context, userID int64, views
 			BodyPreviewOnly:    view.BodyPreviewOnly,
 			HasRemoteImages:    view.HasRemoteImages,
 			ImagesAllowed:      view.ImagesAllowed,
+			ImageTrustRefused:  view.ImageTrustRefused,
 			Expanded:           view.Expanded,
 			ReplySubject:       replySubject(view.Message.Subject),
 			CanReplyAll:        view.CanReplyAll,

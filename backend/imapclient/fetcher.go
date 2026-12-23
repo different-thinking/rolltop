@@ -716,7 +716,7 @@ func (f *Fetcher) fetchUIDs(ctx context.Context, c *client.Client, mailbox strin
 	section := rawBodySection()
 	items := []imap.FetchItem{imap.FetchUid, imap.FetchInternalDate, imap.FetchRFC822Size, imap.FetchFlags, section.FetchItem()}
 	probeUnavailable := false
-	for _, window := range uidProbeWindows(uids, batchSize) {
+	for _, window := range uidProbeWindows(uids) {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -724,7 +724,7 @@ func (f *Fetcher) fetchUIDs(ctx context.Context, c *client.Client, mailbox strin
 		}
 		var sizes map[uint32]int64
 		if !probeUnavailable {
-			probed, err := probeUIDSizes(ctx, c, mailbox, window, batchSize)
+			probed, err := probeUIDSizes(ctx, c, mailbox, window)
 			switch {
 			case err == nil:
 				sizes = probed
@@ -740,6 +740,7 @@ func (f *Fetcher) fetchUIDs(ctx context.Context, c *client.Client, mailbox strin
 				log.Printf("fetch mailbox %q plans batches by message count: %v", mailbox, err)
 			}
 		}
+		window = withoutOversized(mailbox, window, sizes)
 		for _, requested := range planUIDFetchBatches(window, sizes, batchSize, f.batchBytes()) {
 			if err := f.fetchUIDBatch(ctx, c, mailbox, requested, section, items, handle); err != nil {
 				return err
@@ -764,13 +765,8 @@ func (f *Fetcher) batchBytes() int64 {
 }
 
 // uidProbeWindows splits a UID list into the spans one size probe covers, by UID
-// count and by the length of the command that carries them. A fetcher that
-// already downloads one message at a time has nothing to plan, so it keeps the
-// whole list as a single window and skips the probe entirely.
-func uidProbeWindows(uids []uint32, batchSize int) [][]uint32 {
-	if batchSize <= 1 || len(uids) <= 1 {
-		return [][]uint32{uids}
-	}
+// count and by the length of the command that carries them.
+func uidProbeWindows(uids []uint32) [][]uint32 {
 	windows := make([][]uint32, 0, (len(uids)+uidSizeProbeWindow-1)/uidSizeProbeWindow)
 	for start := 0; start < len(uids); {
 		end := min(start+uidSizeProbeWindow, len(uids))
@@ -794,12 +790,11 @@ func encodedUIDSetBytes(uids []uint32) int {
 // probeUIDSizes reads RFC822.SIZE for one window. The size of a message arrives
 // with the body it is supposed to bound, so the only way to plan a body fetch by
 // bytes is to ask for the sizes first; the answer is a few dozen bytes per
-// message. A server that omits a size leaves that message out of the map and
-// gets the count-based batching this fetcher has always used.
-func probeUIDSizes(ctx context.Context, c *client.Client, mailbox string, uids []uint32, batchSize int) (map[uint32]int64, error) {
-	if batchSize <= 1 || len(uids) <= 1 {
-		return nil, nil
-	}
+// message. A single message is asked about too, because one above the literal
+// limit must not be requested at all. A server that omits a size leaves that
+// message out of the map and gets the count-based batching this fetcher has
+// always used.
+func probeUIDSizes(ctx context.Context, c *client.Client, mailbox string, uids []uint32) (map[uint32]int64, error) {
 	seqset := new(imap.SeqSet)
 	seqset.AddNum(uids...)
 	messages := make(chan *imap.Message, 64)
@@ -821,6 +816,20 @@ func probeUIDSizes(ctx context.Context, c *client.Client, mailbox string, uids [
 		return nil, err
 	}
 	return sizes, nil
+}
+
+// withoutOversized leaves out the messages no connection here would take. Asking
+// for one ends the connection, and with it every poll of the folder that holds it.
+func withoutOversized(mailbox string, uids []uint32, sizes map[uint32]int64) []uint32 {
+	kept := make([]uint32, 0, len(uids))
+	for _, uid := range uids {
+		if sizes[uid] > maxIMAPLiteralBytes {
+			log.Printf("fetch mailbox %q leaves out UID %d: %d bytes is above the limit of %d", mailbox, uid, sizes[uid], maxIMAPLiteralBytes)
+			continue
+		}
+		kept = append(kept, uid)
+	}
+	return kept
 }
 
 // planUIDFetchBatches groups UIDs into batches that stay inside both budgets. A
@@ -1714,6 +1723,10 @@ func (f *Fetcher) connectAndAuthenticate(account store.MailAccount, authenticate
 		if err != nil {
 			return nil, fmt.Errorf("connect plain IMAP to server %s: %w", addr, err)
 		}
+		if !plainLoginAllowed(account.Host, plainConn.RemoteAddr()) {
+			_ = plainConn.Close()
+			return nil, fmt.Errorf("%w: %s", errCleartextLogin, addr)
+		}
 		conn = plainConn
 	}
 	conn = &activityConn{Conn: conn, activity: activity}
@@ -1747,6 +1760,19 @@ func (f *Fetcher) connectAndAuthenticate(account store.MailAccount, authenticate
 		return nil, googletoken.AuthError{Err: wrapped}
 	}
 	return c, nil
+}
+
+var errCleartextLogin = errors.New("turn on TLS for this mailbox (usually port 993): a password is only sent unencrypted to a server on your own network")
+
+// plainLoginAllowed holds an account to the rule its settings are saved under,
+// because one saved before the rule existed never met it. A server that turns
+// out to be on the local network passes whatever its name is.
+func plainLoginAllowed(host string, remote net.Addr) bool {
+	if netguard.LocalHost(host) {
+		return true
+	}
+	tcp, ok := remote.(*net.TCPAddr)
+	return ok && netguard.LocalHost(tcp.IP.String())
 }
 
 // transportEncrypted reports whether conn carries a completed TLS handshake.

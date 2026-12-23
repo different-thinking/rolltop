@@ -2,11 +2,12 @@ package imapclient
 
 import (
 	"io"
-	"log"
 	"net"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/emersion/go-imap"
 )
 
 func scriptedServer(t *testing.T, greeting string, answer func(tag, command string) string) net.Conn {
@@ -43,16 +44,65 @@ func TestLiteralLimitIsInForce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.ErrorLog = log.New(io.Discard, "", 0)
 	if !setMaxLiteral(c, maxIMAPLiteralBytes) {
 		t.Fatal("go-imap no longer has the field the literal limit is set on")
 	}
 	done := make(chan error, 1)
 	go func() { done <- c.Noop() }()
 	select {
-	case <-done:
+	case err := <-done:
+		if err == nil {
+			t.Fatal("the command succeeded on a connection that lost its place")
+		}
 	case <-time.After(8 * time.Second):
 		t.Fatal("the client waited for an announced literal beyond the limit")
+	}
+}
+
+// What follows a refused announcement is somebody's mail, not the server.
+func TestRefusedLiteralIsNotReadAsAnswers(t *testing.T) {
+	conn := scriptedServer(t, "* PREAUTH [CAPABILITY IMAP4rev1] ready\r\n", func(tag, command string) string {
+		if strings.HasPrefix(command, "EXAMINE") {
+			return "* 1 EXISTS\r\n" + tag + " OK selected\r\n"
+		}
+		return "* 1 FETCH (UID 7 BODY[] {4000000000}\r\nSubject: long\r\n" +
+			"* 2 FETCH (UID 8 BODY[] {5}\r\nother)\r\n" + tag + " OK done\r\n"
+	})
+	c, err := newBoundedClient(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Select("INBOX", true); err != nil {
+		t.Fatal(err)
+	}
+	set := new(imap.SeqSet)
+	set.AddNum(7)
+	messages := make(chan *imap.Message, 4)
+	if err := c.UidFetch(set, []imap.FetchItem{imap.FetchUid}, messages); err == nil {
+		t.Error("the fetch reported success")
+	}
+	for msg := range messages {
+		t.Errorf("text inside a message became message UID %d", msg.Uid)
+	}
+}
+
+func TestPasswordNeedsTLSOutsideTheLocalNetwork(t *testing.T) {
+	for name, test := range map[string]struct {
+		host, address string
+		want          bool
+	}{
+		"public server":        {"imap.example.com", "192.0.2.10:143", false},
+		"local name":           {"mail.lan", "192.0.2.10:143", true},
+		"name of a LAN server": {"mail.example.com", "192.168.1.5:143", true},
+		"this machine":         {"127.0.0.1", "127.0.0.1:143", true},
+	} {
+		address, err := net.ResolveTCPAddr("tcp", test.address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := plainLoginAllowed(test.host, address); got != test.want {
+			t.Errorf("%s: allowed = %t, want %t", name, got, test.want)
+		}
 	}
 }
 

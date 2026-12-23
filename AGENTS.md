@@ -572,32 +572,43 @@ site and in review.
   (`loginEndpoint.same`). Changing host, port, user name or TLS of a mailbox or
   an outgoing server asks for the password again, or whoever holds a session
   could have it sent to a server of their own. A password never travels without
-  TLS to a server outside the local network (`netguard.LocalHost`).
+  TLS to a server outside the local network (`netguard.LocalHost`). Saving an
+  account asks for that and so does every IMAP connection
+  (`plainLoginAllowed`), because an account can be older than the rule.
 - **What a mail server announces is not what Rolltop allocates.** go-imap takes
   a literal's size from the server, so every connection is made by
   `newBoundedClient`, which sets the limit through the client's unexported
-  reader (`TestLiteralLimitIsInForce` fails if a new version moves it) and
-  refuses any literal before login. SMTP replies are bounded per reply.
+  reader (`TestLiteralLimitIsInForce` fails if a new version moves it, and a
+  connection without the limit is refused) and refuses any literal before login.
+  A refused literal ends its connection: go-imap reads on, and what follows is
+  the text of a mail. A message above the limit is therefore left out by its
+  reported size before its body is asked for. SMTP replies are bounded per reply.
   `ROLLTOP_BLOCK_PRIVATE_MAIL_SERVERS` is checked at dial time on the resolved
   address (`netguard.MailDialControl`); new dialers to a server a user names
-  set it too.
+  set it too. `netguard.Private` is the one list of addresses that are not
+  public.
 - **Helper programs and Office files read a sender's bytes on a budget**
   (`backend/mailparse/extract_limits.go`): bounded output, inflated size and
-  time per message, and a helper starts with an empty environment. The server
+  time per message, shared by the search index, the invoice reader and the
+  ticket reader, and a helper starts with an empty environment and a fixed
+  memory limit. The server
   marks itself undumpable (`procguard.Protect`), because a helper runs as the
   same user and could otherwise read the master key out of `/proc`.
 - **A logo or a trusted sender is only as good as the From line.** A brand logo
   is drawn and looked up only for mail whose receiving server reported a DMARC
-  pass under its own name (`senderDomainVerified`), always for the registered
-  domain - a subdomain can be one per recipient. "Always show images from this
-  sender" does not apply to mail with a DMARC fail. A pass needs proof of who
+  pass for the shown sender under its own name (`senderDomainVerified`), and only
+  for hosts known to write that result into every message (`stampingHosts`):
+  elsewhere the only result may be the sender's own. It is always looked up for
+  the registered domain - a subdomain can be one per recipient. "Always show
+  images from this sender" does not apply to mail with a DMARC fail. A pass needs proof of who
   wrote it, a fail does not (`mailparse.DMARCFailed`).
 - **A PGP key that came with a mail proves nothing about its sender.** A learned
   key (`keystore.LearnedKeySource`) is stored only for an address without one,
   never replaces another, and a signature matching it reads "Key not confirmed",
   not "verified". Saving a key through the API is the reader's act and marks it
-  chosen (`ChosenKeySource`). A blob URL is a document of this origin: attachments
-  of a decrypted message get an image type or none, and only `img` may point at
+  chosen (`ChosenKeySource`); a key out of a mail is saved through
+  `saveMailedKey` alone, which asks before it replaces one. A blob URL is a
+  document of this origin: attachments of a decrypted message get an image type or none, and only `img` may point at
   them.
 - Do not log app passwords, IMAP passwords, OAuth access or refresh tokens,
   authorization codes, session tokens, or raw message bodies.

@@ -74,12 +74,12 @@ func reportedAuthenticationFromHeader(header mail.Header) reportedAuthentication
 	for _, value := range values {
 		value = limitSecurityString(value, maxAuthenticationHeaderBytes)
 		candidate := reportedAuthentication{}
-		clauses := strings.Split(value, ";")
+		clauses := authenticationClauses(value)
 		if len(clauses) > 64 {
 			clauses = clauses[:64]
 		}
 		for _, clause := range clauses[1:] {
-			match := authenticationResultClauseRE.FindStringSubmatch(strings.TrimSpace(clause))
+			match := authenticationResultClauseRE.FindStringSubmatch(clause)
 			if len(match) != 3 {
 				continue
 			}

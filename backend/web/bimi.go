@@ -98,10 +98,9 @@ func (s *Server) ensureBIMIIcon(ctx context.Context, userID int64, domain string
 	if err != nil {
 		return plugins.BIMIIcon{}, err
 	}
-	if icon, err := hook.GetIcon(ctx, userDB, userID, domain); err == nil {
-		if icon.Status == "ok" && icon.ExpiresAt.After(time.Now()) {
-			return icon, nil
-		}
+	// "This domain has no logo" is an answer too, and it is kept for a while.
+	if icon, err := hook.GetIcon(ctx, userDB, userID, domain); err == nil && icon.ExpiresAt.After(time.Now()) {
+		return icon, nil
 	}
 	fetchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

@@ -21,6 +21,8 @@ import (
 const (
 	positiveTTL = 30 * 24 * time.Hour
 	negativeTTL = 7 * 24 * time.Hour
+	// retryTTL is how long a failure that says nothing about the domain stands.
+	retryTTL    = time.Hour
 	maxSVGBytes = 256 * 1024
 )
 
@@ -197,6 +199,7 @@ func (r Resolver) Fetch(ctx context.Context, domain string) Result {
 	logoURL, err := r.lookupLogoURL(ctx, result.Domain)
 	if err != nil {
 		result.Error = err.Error()
+		result.ExpiresAt = now.Add(failureTTL(err))
 		return result
 	}
 	result.LogoURL = logoURL
@@ -204,6 +207,7 @@ func (r Resolver) Fetch(ctx context.Context, domain string) Result {
 	if err != nil {
 		result.Status = "invalid"
 		result.Error = err.Error()
+		result.ExpiresAt = now.Add(failureTTL(err))
 		return result
 	}
 	result.SVG = svg
@@ -211,6 +215,22 @@ func (r Resolver) Fetch(ctx context.Context, domain string) Result {
 	result.Error = ""
 	result.ExpiresAt = now.Add(positiveTTL)
 	return result
+}
+
+var errLogoStatus = errors.New("fetch BIMI logo")
+
+// failureTTL tells "this domain has no usable logo" from "nobody answered just
+// now", which must not stand for a week.
+func failureTTL(err error) time.Duration {
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+		return negativeTTL
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) || errors.Is(err, errLogoStatus) {
+		return retryTTL
+	}
+	return negativeTTL
 }
 
 func (r Resolver) lookupLogoURL(ctx context.Context, domain string) (string, error) {
@@ -296,7 +316,7 @@ func (r Resolver) fetchSVG(ctx context.Context, rawURL string) (string, error) {
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return "", fmt.Errorf("fetch BIMI logo: HTTP %d", res.StatusCode)
+		return "", fmt.Errorf("%w: HTTP %d", errLogoStatus, res.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, maxSVGBytes+1))
 	if err != nil {

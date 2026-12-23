@@ -221,6 +221,8 @@ type TravelFile struct {
 	Filename    string
 	ContentType string
 	Data        []byte
+	// budget is the reading time the files of one message share.
+	budget *extractionBudget
 }
 
 // travelDocumentCandidate reports the attachments worth opening for a ticket.
@@ -266,7 +268,7 @@ func (p ParsedMessage) TravelFiles() []TravelFile {
 		if !travelDocumentCandidate(file.Filename, file.ContentType, p.From) {
 			continue
 		}
-		out = append(out, TravelFile{Filename: file.Filename, ContentType: file.ContentType, Data: file.Data})
+		out = append(out, TravelFile{Filename: file.Filename, ContentType: file.ContentType, Data: file.Data, budget: p.extraction})
 	}
 	return out
 }
@@ -301,7 +303,7 @@ func ExtractTravelBookings(in TravelInput) []TravelBooking {
 			}
 		case IsCalendarPart(file.ContentType, file.Filename):
 		case isPDFFile(file.Filename, file.ContentType):
-			if booking, ok := travelFromDBPDF(file.Data, in.From, in.Sent); ok {
+			if booking, ok := travelFromDBPDF(file, in.From, in.Sent); ok {
 				found = append(found, booking)
 			}
 		}

@@ -69,6 +69,22 @@ func TestTextHelperStopsAtTheDeadline(t *testing.T) {
 	}
 }
 
+func TestTextHelperMemoryIsBounded(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("address space limits are a Linux matter here")
+	}
+	out, err := runTextHelper(context.Background(), 1<<10, helperScript(t, `ulimit -v; echo "$1"`), "a b $HOME")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out) != "262144\na b $HOME\n" {
+		t.Fatalf("helper saw %q, want the limit and its argument untouched", out)
+	}
+	if _, err := runTextHelper(context.Background(), 1<<10, "no-such-helper"); err == nil {
+		t.Fatal("a missing helper reported success")
+	}
+}
+
 // officeZip builds a document whose first part holds text and whose other parts
 // unpack to far more than they weigh.
 func officeZip(t *testing.T, padding int) []byte {
@@ -140,6 +156,39 @@ func TestAttachmentsOfOneMessageShareTheirReadingTime(t *testing.T) {
 	files := []Attachment{{Filename: "x.pdf", Data: []byte("%PDF"), extracted: &extractedText{budget: parsed.extraction}}}
 	if got := files[0].SearchableText(); got != "" || calls != 0 {
 		t.Fatalf("a spent budget still read an attachment: %q, %d calls", got, calls)
+	}
+}
+
+func TestTicketAndInvoicePDFsAreChargedToTheMessage(t *testing.T) {
+	original := pdfTextExtractor
+	defer func() { pdfTextExtractor = original }()
+	calls := 0
+	pdfTextExtractor = func([]byte) (string, error) { calls++; return "Rechnung", nil }
+
+	raw := "From: a@example.test\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n" +
+		"--b\r\nContent-Type: application/pdf; name=ticket.pdf\r\n\r\n%PDF\r\n--b--\r\n"
+	parsed, err := Parse([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func() int {
+		calls = 0
+		ExtractTravelBookings(TravelInput{From: "a@example.test", Files: parsed.TravelFiles()})
+		return calls
+	}
+	if got := read(); got != 1 {
+		t.Fatalf("ticket reader opened %d files, want 1", got)
+	}
+	parsed.extraction.left = 0
+	if got := read(); got != 0 {
+		t.Fatalf("a spent budget still read %d tickets", got)
+	}
+
+	calls = 0
+	scan := &categoryScan{collectDocuments: true, extraction: &extractionBudget{}}
+	scan.addDocument("rechnung.pdf", "application/pdf", nil, strings.NewReader("%PDF"))
+	if calls != 0 || !scan.droppedFile {
+		t.Fatalf("calls = %d, dropped = %t: an unread document must leave the scan incomplete", calls, scan.droppedFile)
 	}
 }
 

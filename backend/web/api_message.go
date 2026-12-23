@@ -1553,7 +1553,9 @@ func (s *Server) threadViewsForMessagePeek(ctx context.Context, cu currentUser, 
 		imagesAllowed := showImages || !remoteImageBlockingEnabled
 		// The reader trusted a sender, and all that names one is the From line.
 		// Mail the receiving server says is not from there gets none of it.
-		if remoteImageBlockingEnabled && trustedImageSourcesEnabled && remoteImages && !imagesAllowed && !mailparse.DMARCFailed(headerFor(threadMsg)) {
+		askTrust := trustedImageSourcesEnabled && remoteImages && !imagesAllowed
+		imageTrustRefused := askTrust && mailparse.DMARCFailed(headerFor(threadMsg))
+		if askTrust && !imageTrustRefused {
 			hook, ok := trustedImageSourcesHook()
 			if ok {
 				if trusted, trustErr := hook.IsImageSenderTrusted(ctx, trustedDB, cu.User.ID, threadMsg.FromAddr); trustErr == nil && trusted {
@@ -1588,7 +1590,7 @@ func (s *Server) threadViewsForMessagePeek(ctx context.Context, cu currentUser, 
 			InlineAttachments:        allAttachments,
 			HeaderDetails:            headerDetails,
 			SecurityIndicators:       securityIndicators,
-			SenderVerified:           senderDomainVerified(header, imapHosts[threadMsg.AccountID]),
+			SenderVerified:           senderDomainVerified(header, imapHosts[threadMsg.AccountID], displayMsg.FromAddr),
 			OneClickUnsub:            oneClickUnsub,
 			OneClickSentAt:           oneClickSentAt,
 			AttachmentMatches:        attachmentMatches,
@@ -1606,6 +1608,7 @@ func (s *Server) threadViewsForMessagePeek(ctx context.Context, cu currentUser, 
 			BodyPreviewOnly:          previewOnly,
 			HasRemoteImages:          remoteImages,
 			ImagesAllowed:            imagesAllowed,
+			ImageTrustRefused:        imageTrustRefused,
 			ImageBlockRules:          imageBlockRules,
 			Expanded:                 expanded,
 			CanReplyAll:              canReplyAll(threadMsg, threadMessages, own),

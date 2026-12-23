@@ -2,9 +2,9 @@
 //
 // Attachment text is extracted while mail is being fetched, so the sender
 // decides what is handed to the readers and nobody has to open the message
-// first. Every reader therefore works inside three bounds: what a helper
-// program is told about this process, how much it may hand back, and how long
-// one message may keep the mailbox's sync turn busy.
+// first. Every reader therefore works inside bounds: what a helper program is
+// told about this process, how much memory it may take, how much it may hand
+// back, and how long one message may keep the mailbox's sync turn busy.
 
 package mailparse
 
@@ -28,6 +28,12 @@ const (
 	// few kilobytes unpacks to gigabytes.
 	maxOfficeInflatedBytes = 32 * 1024 * 1024
 	officeExtractionTime   = 10 * time.Second
+	// limitedHelper starts a program with a ceiling on its address space, in
+	// kilobytes. A few kilobytes of PDF can describe a page that takes hundreds
+	// of megabytes to lay out, and that memory counts against the container
+	// without the Go runtime seeing any of it. Where the shell cannot set the
+	// limit the program runs without one.
+	limitedHelper = `ulimit -v 262144 2>/dev/null; exec "$0" "$@"`
 )
 
 // runTextHelper runs a program that prints an attachment's text and returns at
@@ -40,7 +46,7 @@ const (
 func runTextHelper(ctx context.Context, limit int, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := exec.CommandContext(ctx, "/bin/sh", append([]string{"-c", limitedHelper, name}, args...)...)
 	cmd.Env = textHelperEnv()
 	out := &boundedOutput{limit: limit, full: cancel}
 	cmd.Stdout = out
@@ -113,6 +119,16 @@ func (b boundedReader) Read(p []byte) (int, error) {
 type extractionBudget struct {
 	mu   sync.Mutex
 	left time.Duration
+}
+
+func newExtractionBudget() *extractionBudget {
+	return &extractionBudget{left: maxMessageExtractionTime}
+}
+
+func (b *extractionBudget) spent() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.left <= 0
 }
 
 // spend runs one reader and charges what it took. Once the allowance is gone

@@ -7,6 +7,7 @@ package netguard
 import (
 	"errors"
 	"net"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -104,6 +105,7 @@ func MailDialControl(_, address string, _ syscall.RawConn) error {
 // not know counts as public.
 func LocalHost(host string) bool {
 	host = strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
+	host, _, _ = strings.Cut(host, "%")
 	if host == "" {
 		return false
 	}
@@ -111,7 +113,9 @@ func LocalHost(host string) bool {
 		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
 	}
 	if !strings.Contains(host, ".") {
-		return true
+		// Some resolvers read a bare number as an IPv4 address.
+		_, err := strconv.ParseUint(host, 0, 64)
+		return err != nil && !strings.Contains(host, ":")
 	}
 	for _, suffix := range []string{".localhost", ".local", ".internal", ".lan", ".home.arpa"} {
 		if strings.HasSuffix(host, suffix) {

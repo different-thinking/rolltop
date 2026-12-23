@@ -9,8 +9,11 @@
 package imapclient
 
 import (
+	"bytes"
 	"errors"
+	"log"
 	"net"
+	"os"
 	"reflect"
 	"sync/atomic"
 	"unsafe"
@@ -22,7 +25,10 @@ import (
 // maxIMAPLiteralBytes is above the largest message any mail host accepts.
 const maxIMAPLiteralBytes = 256 << 20
 
-var errGreetingLiteral = errors.New("IMAP server announced a literal before login")
+var (
+	errGreetingLiteral = errors.New("IMAP server announced a literal before login")
+	errNoLiteralLimit  = errors.New("cannot limit the size of IMAP literals with this go-imap version")
+)
 
 // newBoundedClient is client.New with the literal limit in force. The limit can
 // only be set on a finished client, and New already talks to the server, so
@@ -34,7 +40,12 @@ func newBoundedClient(conn net.Conn) (*client.Client, error) {
 	if err != nil {
 		return c, err
 	}
-	setMaxLiteral(c, maxIMAPLiteralBytes)
+	logger, ok := c.ErrorLog.(*log.Logger)
+	if !ok || !setMaxLiteral(c, maxIMAPLiteralBytes) {
+		terminateClient(c)
+		return nil, errNoLiteralLimit
+	}
+	logger.SetOutput(&refusedLiteralWatch{client: c, conn: guard})
 	// After the limit, never before it: the client's reader goroutine is
 	// running, and passing through this flag is what makes it see the limit.
 	guard.limited.Store(true)
@@ -55,6 +66,24 @@ func setMaxLiteral(c *client.Client, limit uint32) bool {
 	}
 	conn.Reader.MaxLiteralSize = limit
 	return true
+}
+
+// refusedLiteralWatch ends a connection whose literal the limit refused. go-imap
+// skips the announcement and reads on, so the text of an oversized message would
+// be taken for the server's own answers. Its error log is the one place that
+// hears of it: the reader goroutine writes the line before it parses anything
+// more, and stops at the logout state even with bytes left in its buffer.
+type refusedLiteralWatch struct {
+	client *client.Client
+	conn   net.Conn
+}
+
+func (w *refusedLiteralWatch) Write(line []byte) (int, error) {
+	if bytes.Contains(line, []byte("literal exceeding maximum size")) || bytes.Contains(line, []byte("cannot parse literal length")) {
+		w.client.SetState(imap.LogoutState, nil)
+		_ = w.conn.Close()
+	}
+	return os.Stderr.Write(line)
 }
 
 // greetingConn fails a read that would complete a literal announcement,

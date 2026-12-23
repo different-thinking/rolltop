@@ -31,6 +31,7 @@ import { parseAddressList, type MailAddress } from "../../lib/addresses";
 import { AddressLink, type AddressCardActions } from "./AddressCard";
 import { stickyChromeStyle, useStickyChromeHeight } from "../../lib/stickyChrome";
 import { folderMessageIDs, openedThreadMessage } from "../../lib/threadCopies";
+import { saveMailedKey } from "../../lib/mailedKey";
 import { TrustImageSourceAction } from "../../plugins/trustedImageSources/TrustImageSourceAction";
 import { messageQuickActionNodes } from "../../plugins/runtime";
 import type { RuntimeMessageDetailsPlugin, RuntimePlugin } from "../../plugins/runtime";
@@ -1318,15 +1319,6 @@ export function ThreadView({
   async function importAttachmentPGPPublicKey(attachment: Attachment) {
     let state = pgpAttachmentImports[attachment.id];
     if (!state || state.status === "ignored" || state.status === "imported") return;
-    const fallbackEmail = state.email || "";
-    if (state.status === "same") {
-      addToast(`PGP public key already saved for ${fallbackEmail || "this sender"}.`);
-      return;
-    }
-    if (state.status === "different") {
-      const accept = window.confirm(`A different PGP public key is already saved for ${fallbackEmail || "this sender"}. Use this one instead? Compare it with the sender first: anybody can put a key into a mail.`);
-      if (!accept) return;
-    }
     setPGPAttachmentImports((current) => ({ ...current, [attachment.id]: { ...state, status: "importing" } }));
     try {
       let key = state.key;
@@ -1337,13 +1329,8 @@ export function ThreadView({
         key = await securityPlugin.publicKeyRecordFromArmored(text, email, "message-attachment", attachment.filename || `message-${attachment.id}`);
         state = { ...state, email, key };
       }
-      if (!securityPlugin) throw new Error("PGP plugin is still loading. Try again in a moment.");
-      const targetEmail = (email || state.email || key.email).toLowerCase();
-      const existing = await securityPlugin.publicKeys([targetEmail], true).catch(() => ({ keys: [] as ContactPGPKey[] }));
-      const hasPreferred = (existing.keys || []).some((candidate) => candidate.email.toLowerCase() === targetEmail && candidate.is_preferred);
-      await securityPlugin.savePublicKey(csrf, { ...key, email: state.email || key.email, is_preferred: !hasPreferred });
-      setPGPAttachmentImports((current) => ({ ...current, [attachment.id]: { ...state, status: "imported" } }));
-      addToast(`PGP public key imported for ${state.email || key.email}.`);
+      const outcome = await saveMailedPGPPublicKey(state.email || key.email, key);
+      setPGPAttachmentImports((current) => ({ ...current, [attachment.id]: { ...state, status: outcome } }));
     } catch (err) {
       setPGPAttachmentImports((current) => ({ ...current, [attachment.id]: { ...state, status: "error", error: messageFromError(err) } }));
       addToast(messageFromError(err), "error");
@@ -1396,14 +1383,6 @@ export function ThreadView({
     const messageID = item.message.id;
     let state = autocryptImports[messageID];
     if (!state || state.status === "ignored" || state.status === "imported" || state.status === "checking") return;
-    if (state.status === "same") {
-      addToast(`PGP public key already saved for ${state.email || item.sender_email.trim()}.`);
-      return;
-    }
-    if (state.status === "different") {
-      const accept = window.confirm(`A different PGP public key is already saved for ${state.email || item.sender_email.trim()}. Use this one instead? Compare it with the sender first: anybody can put a key into a mail.`);
-      if (!accept) return;
-    }
     setAutocryptImports((current) => ({ ...current, [messageID]: { ...state, status: "importing" } }));
     try {
       let key = state.key;
@@ -1415,16 +1394,12 @@ export function ThreadView({
         if (!key) throw new Error("This message no longer contains a usable Autocrypt public key.");
         state = { ...state, email: key.email || email, key };
       }
-      if (!securityPlugin) throw new Error("PGP plugin is still loading. Try again in a moment.");
-      const existing = await securityPlugin.publicKeys([email], true).catch(() => ({ keys: [] as ContactPGPKey[] }));
-      const hasPreferred = (existing.keys || []).some((candidate) => candidate.email.toLowerCase() === email.toLowerCase() && candidate.is_preferred);
-      await securityPlugin.savePublicKey(csrf, { ...key, email: state.email || key.email, is_preferred: !hasPreferred });
-      const imported: AttachmentPGPImportState = { ...state, status: "imported" };
+      const outcome = await saveMailedPGPPublicKey(state.email || key.email, key);
+      const settled: AttachmentPGPImportState = { ...state, status: outcome };
       // Cache the terminal state too, so reopening the thread does not surface the
       // import prompt again for a key that is already saved.
-      autocryptResultsRef.current[messageID] = imported;
-      setAutocryptImports((current) => ({ ...current, [messageID]: imported }));
-      addToast(`PGP public key imported for ${state.email || key.email}.`);
+      autocryptResultsRef.current[messageID] = settled;
+      setAutocryptImports((current) => ({ ...current, [messageID]: settled }));
     } catch (err) {
       setAutocryptImports((current) => ({ ...current, [messageID]: { ...state, status: "error", error: messageFromError(err) } }));
       addToast(messageFromError(err), "error");
@@ -1442,16 +1417,14 @@ export function ThreadView({
       }
     }));
     try {
-      if (!securityPlugin) throw new Error("PGP plugin is still loading. Try again in a moment.");
-      await securityPlugin.savePublicKey(csrf, { ...state.key, email: state.email || state.key.email, is_preferred: true });
+      const outcome = await saveMailedPGPPublicKey(state.email || state.key.email, state.key);
       setAutocryptGossipImports((current) => ({
         ...current,
         [messageID]: {
           ...(current[messageID] || {}),
-          [discoveryID]: { ...state, status: "imported" }
+          [discoveryID]: { ...state, status: outcome }
         }
       }));
-      addToast(`PGP public key imported for ${state.email || state.key.email}.`);
     } catch (err) {
       setAutocryptGossipImports((current) => ({
         ...current,
@@ -1481,6 +1454,14 @@ export function ThreadView({
       throw new Error("This attachment does not contain an ASCII-armored PGP public key.");
     }
     return text;
+  }
+
+  async function saveMailedPGPPublicKey(email: string, key: ContactPGPKey) {
+    if (!securityPlugin) throw new Error("PGP plugin is still loading. Try again in a moment.");
+    const outcome = await saveMailedKey(securityPlugin, csrf, email, key, (question) => window.confirm(question));
+    if (outcome === "same") addToast(`PGP public key already saved for ${email}.`);
+    if (outcome === "imported") addToast(`PGP public key imported for ${email}.`);
+    return outcome;
   }
 
   async function savedPGPPublicKeyResolution(email: string, key: ContactPGPKey) {
@@ -2494,7 +2475,7 @@ export function ThreadView({
                       <span>{pgpBody.error}</span>
                     </div>
                   ) : null}
-                  {pgpMessage && pgpBody?.doc && pgpBody.status && (pgpBody.signatureStatus === "invalid" || pgpBody.signatureStatus === "unverified") ? (
+                  {pgpMessage && pgpBody?.doc && pgpBody.status && (pgpBody.signatureStatus === "invalid" || pgpBody.signatureStatus === "unverified" || pgpBody.signatureStatus === "learned") ? (
                     <div className="body-notice pgp-body-notice">
                       <Icon name={pgpBody.signatureStatus === "invalid" ? "report" : "lock_open"} />
                       <span>{pgpBody.status}</span>

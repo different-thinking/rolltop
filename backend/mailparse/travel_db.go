@@ -45,9 +45,12 @@ var berlin = func() *time.Location {
 	return loc
 }()
 
-func travelFromDBPDF(data []byte, from string, sent time.Time) (TravelBooking, bool) {
-	text, err := pdfTextExtractor(data)
-	if err != nil || text == "" {
+func travelFromDBPDF(file TravelFile, from string, sent time.Time) (TravelBooking, bool) {
+	text := file.budget.spend(func() string {
+		text, _ := pdfTextExtractor(file.Data)
+		return text
+	})
+	if text == "" {
 		return TravelBooking{}, false
 	}
 	return travelFromDBText(text, from, sent)

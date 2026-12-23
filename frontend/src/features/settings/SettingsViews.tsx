@@ -1882,7 +1882,7 @@ export function SettingsView({
   // The stored password of an OAuth server is empty, so switching back has to
   // collect one here rather than letting the save round trip fail.
   const smtpSwitchingAwayFromGoogle = selectedSMTP?.auth_type === AUTH_GOOGLE && !smtpUsesGoogleSignIn;
-  const smtpLoginChanged = !smtpUsesGoogleSignIn && loginEndpointChanged(selectedSMTP, smtpForm);
+  const smtpLoginChanged = !smtpUsesGoogleSignIn && Boolean(selectedSMTP?.has_password) && loginEndpointChanged(selectedSMTP, smtpForm);
   const smtpPasswordPlaceholder = selectedSMTP?.auth_type === AUTH_GOOGLE
     ? "Required to switch off Google sign-in"
     : smtpLoginChanged
@@ -3085,7 +3085,7 @@ export function SettingsView({
                     onChange={(value) => setSMTPField("password", value)}
                     type="password"
                     placeholder={smtpPasswordPlaceholder}
-                    required={smtpSwitchingAwayFromGoogle}
+                    required={smtpSwitchingAwayFromGoogle || smtpLoginChanged}
                   />
                   <label><input type="checkbox" checked={smtpForm.use_tls} onChange={(event) => setSMTPField("use_tls", event.target.checked)} /> Use TLS / STARTTLS</label>
                 </>

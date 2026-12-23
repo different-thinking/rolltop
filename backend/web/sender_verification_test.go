@@ -10,29 +10,49 @@ import (
 )
 
 func TestSenderDomainVerified(t *testing.T) {
-	pass := "mx.google.com; dkim=pass header.i=@brand.test; spf=pass smtp.mailfrom=brand.test; dmarc=pass (p=REJECT) header.from=brand.test"
+	pass := "mx.google.com; dkim=pass header.i=@brand.test; spf=pass smtp.mailfrom=brand.test; dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=brand.test"
 	for name, test := range map[string]struct {
 		host    string
 		results []string
 		want    bool
 	}{
-		"provider's own pass":                              {"imap.gmail.com", []string{pass}, true},
-		"provider names its own site":                      {"imap.example.com", []string{"mail.example.com 1; dmarc=pass"}, true},
-		"pass split over two headers":                      {"imap.example.com", []string{"mail.example.com; dkim=pass", "mail.example.com; dmarc=pass"}, true},
-		"microsoft names no server":                        {"outlook.office365.com", []string{"spf=pass (sender IP is 192.0.2.1) smtp.mailfrom=brand.test; dmarc=pass action=none"}, true},
-		"provider says fail":                               {"imap.gmail.com", []string{"mx.google.com; dmarc=fail"}, false},
-		"provider says fail, forged pass":                  {"imap.gmail.com", []string{"mx.google.com; dmarc=fail", pass}, false},
-		"provider silent on dmarc, forged pass by another": {"imap.example.com", []string{"mail.example.com; spf=pass", "evil.test; dmarc=pass"}, false},
-		"another server's name":                            {"imap.example.com", []string{pass}, false},
-		"lookalike of the server's name":                   {"imap.example.com", []string{"notexample.com; dmarc=pass"}, false},
-		"unnamed pass elsewhere":                           {"imap.example.com", []string{"dmarc=pass; spf=pass"}, false},
-		"no header":                                        {"imap.gmail.com", nil, false},
-		"no account":                                       {"", []string{pass}, false},
+		"provider's own pass":       {"imap.gmail.com", []string{pass}, true},
+		"pass split over headers":   {"imap.mail.me.com", []string{"dkim-verifier.icloud.com; dkim=pass", "dmarc.icloud.com; dmarc=pass header.from=mail.brand.test"}, true},
+		"microsoft names no server": {"outlook.office365.com", []string{"spf=pass (sender IP is 192.0.2.1) smtp.mailfrom=brand.test; dmarc=pass action=none header.from=brand.test;compauth=pass reason=100"}, true},
+		"yahoo writes no blank":     {"imap.mail.yahoo.com", []string{"atlas.mail.yahoo.com; dmarc=pass(p=REJECT,sp=REJECT) header.from=brand.test;"}, true},
+		"fastmail":                  {"imap.fastmail.com", []string{"mx1.messagingengine.com; dmarc=pass policy.published-domain-policy=reject (p=reject) header.from=brand.test"}, true},
+		"a comment is not a result": {"imap.gmail.com", []string{`mx.google.com; spf=pass (domain of "a;b"@x.test; dmarc=pass header.from=brand.test) smtp.mailfrom=x.test`}, false},
+		"a quote is not a result":   {"imap.gmail.com", []string{`mx.google.com; spf=pass smtp.mailfrom="a; dmarc=pass header.from=brand.test; b"@x.test; dmarc=fail header.from=brand.test`}, false},
+		"an open comment hides":     {"imap.gmail.com", []string{`mx.google.com; spf=pass (a \) b; dmarc=pass header.from=brand.test`}, false},
+		"pass beside a fail":        {"imap.gmail.com", []string{"mx.google.com; dmarc=pass header.from=brand.test; dmarc=fail header.from=brand.test"}, false},
+		"pass for another domain":   {"imap.gmail.com", []string{"mx.google.com; dmarc=pass header.from=evil.test"}, false},
+		"pass that names no domain": {"imap.gmail.com", []string{"mx.google.com; dmarc=pass"}, false},
+		"provider says fail":        {"imap.gmail.com", []string{"mx.google.com; dmarc=fail header.from=brand.test"}, false},
+		"provider's fail, own pass": {"imap.gmail.com", []string{"mx.google.com; dmarc=fail header.from=brand.test", pass}, false},
+		"provider silent, own pass": {"imap.fastmail.com", []string{"mx1.messagingengine.com; spf=pass", "evil.test; dmarc=pass header.from=brand.test"}, false},
+		"another server's name":     {"imap.fastmail.com", []string{pass}, false},
+		"lookalike of the name":     {"imap.gmail.com", []string{"notgoogle.com; dmarc=pass header.from=brand.test"}, false},
+		"unnamed pass elsewhere":    {"imap.gmail.com", []string{"dmarc=pass header.from=brand.test; spf=pass"}, false},
+		"host not known to stamp":   {"imap.example.com", []string{"mail.example.com; dmarc=pass header.from=brand.test"}, false},
+		"no header":                 {"imap.gmail.com", nil, false},
+		"no account":                {"", []string{pass}, false},
 	} {
 		header := mail.Header{"Authentication-Results": test.results}
-		if got := senderDomainVerified(header, test.host); got != test.want {
+		if got := senderDomainVerified(header, test.host, "Brand <news@mail.brand.test>"); got != test.want {
 			t.Errorf("%s: verified = %t, want %t", name, got, test.want)
 		}
+	}
+	if senderDomainVerified(mail.Header{"Authentication-Results": {pass}}, "imap.gmail.com", "") {
+		t.Error("a message without a sender address was verified")
+	}
+}
+
+func TestReportedAuthenticationIgnoresComments(t *testing.T) {
+	reported := reportedAuthenticationFromHeader(mail.Header{"Authentication-Results": {
+		`mx.example.test; spf=pass (a; dmarc=pass; b) smtp.mailfrom=x.test; dmarc=fail (p=NONE) header.from=brand.test`,
+	}})
+	if reported.DMARC == nil || reported.DMARC.Result != "fail" || reported.SPF == nil || reported.SPF.Result != "pass" {
+		t.Fatalf("reported = %+v", reported)
 	}
 }
 

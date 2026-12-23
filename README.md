@@ -150,7 +150,8 @@ in. Leave it off when a mail server runs beside Rolltop.
 An IMAP account with a password needs TLS unless its server is local (this
 machine, a private address, or a name only the local network resolves), and
 changing an account's server, port, username or encryption asks for the password
-again.
+again. A mailbox saved without TLS before this rule stops syncing until TLS is
+switched on in its settings; the sync error says so.
 
 ### Two-factor sign-in
 

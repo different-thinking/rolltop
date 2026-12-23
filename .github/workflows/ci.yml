@@ -176,7 +176,10 @@ jobs:
       - name: Set Up Go
         uses: actions/setup-go@v6.4.0
         with:
-          go-version-file: go.mod
+          # The newest patch release, like the golang:1.26-alpine image that is
+          # deployed; go.mod names only the oldest version that will do.
+          go-version: "1.26.x"
+          check-latest: true
           cache: true
 
       # Node exists here only to compile the themes the Go suite stats and to
@@ -320,7 +323,10 @@ jobs:
       - name: Set Up Go
         uses: actions/setup-go@v6.4.0
         with:
-          go-version-file: go.mod
+          # The newest patch release, like the golang:1.26-alpine image that is
+          # deployed; go.mod names only the oldest version that will do.
+          go-version: "1.26.x"
+          check-latest: true
           cache: true
 
       - name: Set Up Node
