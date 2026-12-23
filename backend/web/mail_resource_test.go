@@ -78,3 +78,122 @@ func TestEmailDocumentKeepsLinksResolvedByTheMessagesOwnBase(t *testing.T) {
 		t.Fatalf("resolved link was dropped: %s", doc)
 	}
 }
+
+func TestEmailDocumentKeepsNoConnectionHints(t *testing.T) {
+	for _, body := range []string{
+		`<link rel="preconnect" href="https://hint.example.test/">`,
+		`<link rel="preconnect" href="https:&#47;&#47;hint.example.test/">`,
+		`<link b"c rel=dns-prefetch href=//hint.example.test>`,
+		`<link rel="stylesheet preconnect" href="https://hint.example.test/">`,
+		`<li<link>nk rel=preconnect href=https://hint.example.test/>`,
+		`<p>cut off</p><link rel=preconnect href="https://hint.example.test/"`,
+		`<link x="a rel=stylesheet >" rel=preconnect href=https://hint.example.test/>`,
+		`<link x="a rel=stylesheet >" = rel=preconnect href=https://hint.example.test/>`,
+		`<<base href=https://b.example.test/>link rel=preconnect href=https://hint.example.test/>`,
+	} {
+		for _, remote := range []bool{false, true} {
+			doc := strings.ToLower(emailDocumentWithInlineAttachments(body, "", remote, nil, nil))
+			if strings.Contains(doc, "<link") {
+				t.Errorf("remote=%v %s: %s", remote, body, doc[strings.Index(doc, "<body>"):])
+			}
+		}
+	}
+	kept := emailDocumentWithInlineAttachments(`<link rel="StyleSheet" href="https://cdn.example.test/a.css">`, "", true, nil, nil)
+	if !strings.Contains(kept, "https://cdn.example.test/a.css") {
+		t.Error("an allowed stylesheet was dropped")
+	}
+}
+
+func TestEmailDocumentReadsTagsWithStrayQuotes(t *testing.T) {
+	doc := emailDocumentWithInlineAttachments(
+		`<a b"c href=/settings>x</a><img b'c src=https://img.example.test/p.png><img src="https:&#47;&#47;img.example.test/q.png">`+
+			`<a = href=/settings>x</a><b ="><a href=/settings>x</a><i ">`+
+			`<a title="a > b" href="https://ok.example.test/">y</a>`, "", false, nil, nil)
+	for _, live := range []string{` href=/settings`, ` src=https`, ` src="https`} {
+		if strings.Contains(doc, live) {
+			t.Errorf("%q is still live: %s", live, doc[strings.Index(doc, "<body>"):])
+		}
+	}
+	if !strings.Contains(doc, `<a title="a > b" href="https://ok.example.test/">`) {
+		t.Error("an ordinary link was changed")
+	}
+}
+
+// What is taken out late must not let the text around it become a tag that the
+// passes before it would have removed.
+func TestEmailDocumentAssemblesNoTagFromWhatItRemoves(t *testing.T) {
+	rules := []string{`blocked\.example\.test`}
+	for _, body := range []string{
+		`<<base href=https://b.example.test/>meta http-equiv=refresh content="0;url=https://x.example.test/">`,
+		`<<link rel=stylesheet href=https://blocked.example.test/a.css>link rel=preconnect href=https://x.example.test/>`,
+		`<<img src=https://blocked.example.test/p.png>link rel=preconnect href=https://x.example.test/>`,
+	} {
+		for _, remote := range []bool{false, true} {
+			doc := emailDocumentWithInlineAttachments(body, "", remote, rules, nil)
+			doc = doc[strings.Index(doc, "<body>"):]
+			if strings.Contains(doc, "<meta") || strings.Contains(doc, "<link") {
+				t.Errorf("remote=%v %s: %s", remote, body, doc)
+			}
+		}
+	}
+}
+
+func TestBlockRulesReachEveryPicture(t *testing.T) {
+	rules := []string{`blocked\.example\.test/p\.png\?a=1&b=2`}
+	const tracker = `https://blocked.example.test/p.png?a=1&amp;b=2`
+	for _, body := range []string{
+		`<img alt="a > b" src="` + tracker + `">`,
+		`<img srcset="https://ok.example.test/x.png 1x, ` + tracker + ` 2x">`,
+		`<p style="background:url(` + tracker + `)">x</p>`,
+		`<table background="` + tracker + `"></table>`,
+		`<style>p{background:url(https://blocked.example.test/p.png?a=1&b=2)}</style>`,
+		`<img src="https://blocked.example.test\p.png?a=1&amp;b=2">`,
+		"<img src=\"https://blocked.exam\tple.test/p.png?a=1&amp;b=2\">",
+	} {
+		doc := emailDocumentWithInlineAttachments(body, "", true, rules, nil)
+		doc = strings.ReplaceAll(doc, `data-rolltop-blocked-background="`+tracker, "")
+		if strings.Contains(doc, "blocked.example.test") {
+			t.Errorf("%s: %s", body, doc[strings.Index(doc, "<body>"):])
+		}
+	}
+	kept := emailDocumentWithInlineAttachments(`<img src="/remote-images/blocked"><img src="https://ok.example.test/x.png">`, "", true, []string{"remote-images"}, nil)
+	if !strings.Contains(kept, `src="/remote-images/blocked"`) || !strings.Contains(kept, "ok.example.test") {
+		t.Errorf("a picture no rule names was removed: %s", kept)
+	}
+}
+
+func TestAnAddressOnlyTheBrowserReadsLoadsNothing(t *testing.T) {
+	doc := emailDocumentWithInlineAttachments(`<img src="https://img.example.test/a%zz.png"><p style="background:url(https://img.example.test/a%zz.png)">x</p>`, "", true, nil, nil)
+	if strings.Contains(doc, ` src="https`) || strings.Contains(doc, "url(") {
+		t.Errorf("loaded past the image route: %s", doc[strings.Index(doc, "<body>"):])
+	}
+}
+
+func TestBackslashAddressesAreRemote(t *testing.T) {
+	for _, address := range []string{`https:\\img.example.test\p.png`, `\\img.example.test\p.png`, `https://img.example.test\p.png`} {
+		body := `<img src="` + address + `"><p style="background:url('` + address + `')">x</p>`
+		doc := emailDocumentWithInlineAttachments(body, "", false, nil, nil)
+		doc = doc[strings.Index(doc, "<body>"):]
+		if !strings.Contains(doc, "data-rolltop-blocked-src=") || strings.Contains(doc, "url(") || !hasRemoteImages(body) {
+			t.Errorf("%s: %s", address, doc)
+		}
+	}
+}
+
+func TestBlockedPicturesAreAlwaysOffered(t *testing.T) {
+	for body, want := range map[string]bool{
+		`<img src="https://img.example.test/p.png">`:                             true,
+		`<img src="//img.example.test/p.png">`:                                   true,
+		`<img srcset="https://img.example.test/p.png 1x">`:                       true,
+		`<table background="https://img.example.test/p.png">`:                    true,
+		`<p style="background:url(https://img.example.test/p.png)">`:             true,
+		`<base href="https://img.example.test/"><img src="p.png">`:               true,
+		`<img src="cid:logo"><a href="https://example.test/">x</a>`:              false,
+		`<style>@font-face{src:url(https://img.example.test/f.woff2)}</style>`:   false,
+		`<!--[if mso]><img src="https://img.example.test/p.png"><![endif]--><p>`: false,
+	} {
+		if got := hasRemoteImages(body); got != want {
+			t.Errorf("hasRemoteImages(%s) = %v", body, got)
+		}
+	}
+}

@@ -1411,8 +1411,10 @@ async function sanitizeHTML(html: string, cidURLs: Map<string, string>): Promise
   // Written out once and never parsed here again: a second round can turn clean
   // markup into something the sanitizer did not see.
   showCIDImages(tree, cidURLs);
-  const holder = document.createElement("div");
-  holder.append(tree);
+  // The holder is a template because nothing loads in one. An element of the
+  // page fetches the pictures moved into it, blocked or not.
+  const holder = document.createElement("template");
+  holder.content.append(tree);
   return holder.innerHTML;
 }
 

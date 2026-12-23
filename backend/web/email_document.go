@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"rolltop/backend/htmltag"
 	"rolltop/backend/remoteimages"
 	"rolltop/backend/store"
 )
@@ -69,6 +70,7 @@ func emailDocumentWithInlineAttachments(bodyHTML, bodyText string, allowRemoteIm
 	bodyHTML = strings.ReplaceAll(bodyHTML, "\x00", "")
 	bodyHTML = removeScriptElements(bodyHTML)
 	bodyHTML = removeMetaElements(bodyHTML)
+	bodyHTML = removeLinkElements(bodyHTML)
 	bodyHTML = removeInlineScripting(bodyHTML)
 	bodyHTML = neutralizeInlineLinks(bodyHTML)
 	bodyHTML = replaceInlineCIDRefs(bodyHTML, attachments)
@@ -127,7 +129,7 @@ func removeMetaElements(bodyHTML string) string {
 	if !strings.Contains(strings.ToLower(bodyHTML), "<meta") {
 		return bodyHTML
 	}
-	bodyHTML = metaTagRE.ReplaceAllString(bodyHTML, "")
+	bodyHTML = metaTagRE.ReplaceAllString(bodyHTML, removedTag)
 	// A body truncated at an unclosed <meta ... (no '>') would slip past the
 	// regex above, and a browser auto-closes the tag at end of input and still
 	// fires a refresh in its content attribute. Drop from that opening tag to the
@@ -136,6 +138,29 @@ func removeMetaElements(bodyHTML string) string {
 		return bodyHTML[:opening[0]]
 	}
 	return bodyHTML
+}
+
+// removedTag is what stands in for a tag that is taken out of a body. It is not
+// nothing, because then what stood on either side of it could join into a tag
+// that the passes before never saw.
+const removedTag = " "
+
+// linkTagRE matches a <link> up to its end, or up to the end of a body cut off
+// inside one: the document around the body would close it.
+var linkTagRE = regexp.MustCompile(`(?is)<link\b(?:` + htmltag.Attrs + `|[^>]*(?:>|$))`)
+
+// removeLinkElements keeps the stylesheets a message links and drops every
+// other <link>. preconnect and dns-prefetch open a connection that no content
+// policy governs, so a browser acting on one would tell the sender that the
+// message was opened although remote content is blocked.
+func removeLinkElements(bodyHTML string) string {
+	return linkTagRE.ReplaceAllStringFunc(bodyHTML, func(tag string) string {
+		rel := strings.TrimSpace(html.UnescapeString(htmltag.Attr(tag, "rel")))
+		if strings.EqualFold(rel, "stylesheet") {
+			return tag
+		}
+		return removedTag
+	})
 }
 
 func removeScriptElements(bodyHTML string) string {
@@ -171,12 +196,11 @@ var eventHandlerNameRE = regexp.MustCompile(`(?i)^on[a-z]+$`)
 // walk is one pass over the tags of a message body, which the neutralizing pass
 // below spends unconditionally already.
 func removeInlineScripting(bodyHTML string) string {
-	return htmlTagRE.ReplaceAllStringFunc(bodyHTML, func(tag string) string {
-		return rewriteTagAttrs(tag, func(attrName, rawValue string) (string, bool) {
+	return htmltag.Replace(bodyHTML, func(tag string) string {
+		return htmltag.RewriteAttrs(tag, func(attrName, value, quote string) (string, bool) {
 			if eventHandlerNameRE.MatchString(strings.TrimSpace(attrName)) {
 				return "", true
 			}
-			value, _ := splitAttrValue(rawValue)
 			if isScriptURL(value) {
 				return "", true
 			}
@@ -201,18 +225,17 @@ func neutralizeAppLinks(bodyHTML string) string {
 }
 
 func neutralizeLinks(bodyHTML string, blocks func(value string) bool) string {
-	return htmlTagRE.ReplaceAllStringFunc(bodyHTML, func(tag string) string {
-		switch strings.ToLower(tagName(tag)) {
+	return htmltag.Replace(bodyHTML, func(tag string) string {
+		switch htmltag.Name(tag) {
 		case "a", "area":
 		default:
 			return tag
 		}
-		return rewriteTagAttrs(tag, func(attrName, rawValue string) (string, bool) {
+		return htmltag.RewriteAttrs(tag, func(attrName, value, quote string) (string, bool) {
 			lower := strings.ToLower(attrName)
 			if lower != "href" && lower != "xlink:href" {
 				return "", false
 			}
-			value, _ := splitAttrValue(rawValue)
 			if !blocks(html.UnescapeString(value)) {
 				return "", false
 			}
@@ -326,22 +349,7 @@ func normalizeProtocolRelativeRemoteRefs(value string) string {
 }
 
 var (
-	emailImageTagRE = regexp.MustCompile(`(?is)<img\b[^>]*>`)
-	imageURLAttrRE  = regexp.MustCompile(`(?is)\b(?:src|srcset)\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))`)
-)
-
-var (
-	htmlTagRE    = regexp.MustCompile(`(?is)<[a-zA-Z][^>"']*(?:(?:"[^"]*"|'[^']*')[^>"']*)*>`)
-	styleBlockRE = regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style>`)
-	tagNameRE    = regexp.MustCompile(`(?is)^<\s*([a-zA-Z][^\s/>]*)`)
-	// An attribute does not need whitespace in front of it: a browser starts a
-	// new one at whatever follows a quoted value, and a solidus separates them
-	// too, so `<img src="x"onerror="…">` and `<img src="x"/onerror="…">` both
-	// carry a handler. Requiring the space here let those through untouched -
-	// the handler was never seen, and neither was a remote src written the same
-	// way. Only an unquoted value keeps the solidus, which the value pattern
-	// below already does, because that is where the browser keeps it too.
-	tagAttrRE        = regexp.MustCompile(`(?is)^[\s/]*([^\s/>=]+)(\s*=\s*("[^"]*"|'[^']*'|[^\s>]*))?`)
+	styleBlockRE     = regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style>`)
 	cssImportRuleRE  = regexp.MustCompile(`(?is)@import\s+(?:url\(\s*("[^"]*"|'[^']*'|[^'")\s]*)\s*\)|("[^"]*"|'[^']*'))[^;]*;?`)
 	cssURLTokenRE    = regexp.MustCompile(`(?is)url\(\s*("([^"]*)"|'([^']*)'|([^'")\s]+))\s*\)`)
 	remoteRefSchemes = []string{"http://", "https://", "//"}
@@ -422,9 +430,9 @@ func resolveRefsAgainstDeclaredBase(bodyHTML string) string {
 	bodyHTML = styleBlockRE.ReplaceAllStringFunc(bodyHTML, func(css string) string {
 		return resolveCSSRefs(css, base, rawText)
 	})
-	return htmlTagRE.ReplaceAllStringFunc(bodyHTML, func(tag string) string {
-		if strings.EqualFold(tagName(tag), "base") && strings.TrimSpace(tagAttrValue(tag, "href")) != "" {
-			return ""
+	return htmltag.Replace(bodyHTML, func(tag string) string {
+		if htmltag.Name(tag) == "base" && strings.TrimSpace(htmltag.Attr(tag, "href")) != "" {
+			return removedTag
 		}
 		return resolveTagRefs(tag, base)
 	})
@@ -438,31 +446,26 @@ func declaredBase(bodyHTML string) (*url.URL, bool) {
 	if !strings.Contains(strings.ToLower(bodyHTML), "<base") {
 		return nil, false
 	}
-	for _, tag := range htmlTagRE.FindAllString(htmlCommentRE.ReplaceAllString(bodyHTML, ""), -1) {
-		if !strings.EqualFold(tagName(tag), "base") {
-			continue
+	href := ""
+	htmltag.Each(htmlCommentRE.ReplaceAllString(bodyHTML, ""), func(tag string) {
+		if href == "" && htmltag.Name(tag) == "base" {
+			href = strings.TrimSpace(html.UnescapeString(htmltag.Attr(tag, "href")))
 		}
-		href := strings.TrimSpace(html.UnescapeString(tagAttrValue(tag, "href")))
-		if href == "" {
-			continue
-		}
-		if strings.HasPrefix(href, "//") {
-			href = "https:" + href
-		}
-		parsed, err := url.Parse(href)
-		if err != nil || !parsed.IsAbs() || parsed.Host == "" {
-			return nil, false
-		}
-		return parsed, true
+	})
+	if strings.HasPrefix(href, "//") {
+		href = "https:" + href
 	}
-	return nil, false
+	parsed, err := url.Parse(href)
+	if err != nil || !parsed.IsAbs() || parsed.Host == "" {
+		return nil, false
+	}
+	return parsed, true
 }
 
 func resolveTagRefs(tag string, base *url.URL) string {
-	elementAttrs := remoteFetchAttrsByTag[strings.ToLower(tagName(tag))]
-	return rewriteTagAttrs(tag, func(attrName, rawValue string) (string, bool) {
+	elementAttrs := remoteFetchAttrsByTag[htmltag.Name(tag)]
+	return htmltag.RewriteAttrs(tag, func(attrName, value, quote string) (string, bool) {
 		lower := strings.ToLower(attrName)
-		value, quote := splitAttrValue(rawValue)
 		switch {
 		case lower == "style":
 			// An attribute value reaches the CSS parser already decoded by the
@@ -472,19 +475,19 @@ func resolveTagRefs(tag string, base *url.URL) string {
 			if resolved == value {
 				return "", false
 			}
-			return "style=" + quoteAttrValue(resolved, quote), true
+			return "style=" + htmltag.Quote(resolved, quote), true
 		case lower == "srcset":
 			resolved, changed := resolvedSrcset(value, base)
 			if !changed {
 				return "", false
 			}
-			return "srcset=" + quoteAttrValue(resolved, quote), true
+			return "srcset=" + htmltag.Quote(resolved, quote), true
 		case remoteFetchAttrs[lower] || elementAttrs[lower] || lower == "href":
 			resolved, changed := resolvedRef(value, base, htmlEscapedText)
 			if !changed {
 				return "", false
 			}
-			return attrName + "=" + quoteAttrValue(resolved, quote), true
+			return attrName + "=" + htmltag.Quote(resolved, quote), true
 		}
 		return "", false
 	})
@@ -510,21 +513,17 @@ func resolveCSSRefs(css string, base *url.URL, encoding refEncoding) string {
 }
 
 func resolvedSrcset(value string, base *url.URL) (string, bool) {
-	candidates := parseSrcset(value)
-	if len(candidates) == 0 {
-		return value, false
-	}
+	candidates := htmltag.Srcset(value)
 	changed := false
-	out := make([]string, 0, len(candidates))
-	for _, candidate := range candidates {
-		resolved, did := resolvedRef(candidate.url, base, htmlEscapedText)
+	for i := range candidates {
+		resolved, did := resolvedRef(candidates[i].URL, base, htmlEscapedText)
+		candidates[i].URL = resolved
 		changed = changed || did
-		out = append(out, strings.TrimSpace(resolved+" "+candidate.descriptor))
 	}
 	if !changed {
 		return value, false
 	}
-	return strings.Join(out, ", "), true
+	return htmltag.JoinSrcset(candidates), true
 }
 
 // refEncoding says whether a reference is written where the HTML parser decodes
@@ -569,27 +568,26 @@ func neutralizeRefs(bodyHTML string, filter refFilter) string {
 	bodyHTML = styleBlockRE.ReplaceAllStringFunc(bodyHTML, func(css string) string {
 		return neutralizeFilteredCSS(css, filter)
 	})
-	return htmlTagRE.ReplaceAllStringFunc(bodyHTML, func(tag string) string {
+	return htmltag.Replace(bodyHTML, func(tag string) string {
 		return neutralizeTagRefs(tag, filter)
 	})
 }
 
 func neutralizeTagRefs(tag string, filter refFilter) string {
-	name := strings.ToLower(tagName(tag))
-	if name == "link" && filter.blocks(tagAttrValue(tag, "href")) {
-		return ""
+	name := htmltag.Name(tag)
+	if name == "link" && filter.blocks(htmltag.Attr(tag, "href")) {
+		return removedTag
 	}
 	elementAttrs := remoteFetchAttrsByTag[name]
-	return rewriteTagAttrs(tag, func(attrName, rawValue string) (string, bool) {
+	return htmltag.RewriteAttrs(tag, func(attrName, value, quote string) (string, bool) {
 		lower := strings.ToLower(attrName)
-		value, quote := splitAttrValue(rawValue)
 		switch {
 		case lower == "style":
 			neutralized := neutralizeFilteredCSS(value, filter)
 			if neutralized == value {
 				return "", false
 			}
-			return "style=" + quoteAttrValue(neutralized, quote), true
+			return "style=" + htmltag.Quote(neutralized, quote), true
 		case lower == "srcset":
 			kept, removed := withoutFilteredSrcsetCandidates(value, filter)
 			if !removed {
@@ -599,7 +597,7 @@ func neutralizeTagRefs(tag string, filter refFilter) string {
 			if kept == "" {
 				return blocked, true
 			}
-			return "srcset=" + quoteAttrValue(kept, quote) + " " + blocked, true
+			return "srcset=" + htmltag.Quote(kept, quote) + " " + blocked, true
 		case (remoteFetchAttrs[lower] || elementAttrs[lower]) && filter.blocks(value):
 			// The reference is dropped rather than replaced with a placeholder
 			// image: an element without src makes no request and still shows
@@ -629,77 +627,6 @@ func neutralizeFilteredCSS(css string, filter refFilter) string {
 	})
 }
 
-// rewriteTagAttrs walks a tag's attributes in order and lets rewrite replace
-// whole `name=value` tokens. Matching attribute patterns against the raw tag
-// instead would also match text that merely looks like an attribute inside
-// another attribute's quoted value, and rewriting that text would break the
-// quoting of the attribute it lives in.
-func rewriteTagAttrs(tag string, rewrite func(name, rawValue string) (string, bool)) string {
-	open := tagNameRE.FindString(tag)
-	if open == "" {
-		return tag
-	}
-	var b strings.Builder
-	b.WriteString(open)
-	rest := tag[len(open):]
-	for {
-		match := tagAttrRE.FindStringSubmatchIndex(rest)
-		if match == nil {
-			break
-		}
-		name := rest[match[2]:match[3]]
-		rawValue := ""
-		if match[6] >= 0 {
-			rawValue = rest[match[6]:match[7]]
-		}
-		if replacement, ok := rewrite(name, rawValue); ok {
-			b.WriteString(" " + replacement)
-		} else {
-			b.WriteString(rest[match[0]:match[1]])
-		}
-		rest = rest[match[1]:]
-	}
-	b.WriteString(rest)
-	return b.String()
-}
-
-func tagName(tag string) string {
-	match := tagNameRE.FindStringSubmatch(tag)
-	if len(match) < 2 {
-		return ""
-	}
-	return match[1]
-}
-
-func tagAttrValue(tag, name string) string {
-	found := ""
-	rewriteTagAttrs(tag, func(attrName, rawValue string) (string, bool) {
-		if strings.EqualFold(attrName, name) && found == "" {
-			found, _ = splitAttrValue(rawValue)
-		}
-		return "", false
-	})
-	return found
-}
-
-// splitAttrValue returns an attribute value without its quotes, plus the quote
-// character the source used so a rewritten value can keep it.
-func splitAttrValue(rawValue string) (string, string) {
-	value := strings.TrimSpace(rawValue)
-	value = strings.TrimSpace(strings.TrimPrefix(value, "="))
-	if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[len(value)-1] == value[0] {
-		return value[1 : len(value)-1], string(value[0])
-	}
-	return value, ""
-}
-
-func quoteAttrValue(value, quote string) string {
-	if quote == "'" && !strings.Contains(value, "'") {
-		return "'" + value + "'"
-	}
-	return `"` + strings.ReplaceAll(value, `"`, "&quot;") + `"`
-}
-
 // blockedAttrName keeps a namespaced attribute such as xlink:href usable as the
 // suffix of the data-* attribute the blocked reference is parked in.
 func blockedAttrName(name string) string {
@@ -710,72 +637,27 @@ func blockedAttrName(name string) string {
 // so a srcset that also lists an inline attachment keeps rendering that
 // attachment.
 func withoutFilteredSrcsetCandidates(value string, filter refFilter) (string, bool) {
-	candidates := parseSrcset(value)
-	kept := make([]string, 0, len(candidates))
-	removed := false
+	candidates := htmltag.Srcset(value)
+	kept := make([]htmltag.SrcsetCandidate, 0, len(candidates))
 	for _, candidate := range candidates {
-		if filter.blocks(candidate.url) {
-			removed = true
-			continue
+		if !filter.blocks(candidate.URL) {
+			kept = append(kept, candidate)
 		}
-		kept = append(kept, strings.TrimSpace(candidate.url+" "+candidate.descriptor))
 	}
-	return strings.Join(kept, ", "), removed
+	return htmltag.JoinSrcset(kept), len(kept) < len(candidates)
 }
 
-type srcsetCandidate struct {
-	url        string
-	descriptor string
-}
-
-// parseSrcset splits a srcset the way an HTML parser does: a candidate URL runs
-// to the next whitespace, and only a comma that ends it separates candidates.
-// Splitting on every comma instead would tear a local data: URL, whose payload
-// contains one, into invalid candidates.
-func parseSrcset(value string) []srcsetCandidate {
-	out := make([]srcsetCandidate, 0, 4)
-	for i := 0; i < len(value); {
-		for i < len(value) && (isSrcsetSpace(value[i]) || value[i] == ',') {
-			i++
-		}
-		if i >= len(value) {
-			break
-		}
-		start := i
-		for i < len(value) && !isSrcsetSpace(value[i]) {
-			i++
-		}
-		rawURL := value[start:i]
-		if trimmed := strings.TrimRight(rawURL, ","); len(trimmed) < len(rawURL) {
-			out = append(out, srcsetCandidate{url: trimmed})
-			continue
-		}
-		for i < len(value) && isSrcsetSpace(value[i]) {
-			i++
-		}
-		descriptorStart := i
-		for i < len(value) && value[i] != ',' {
-			i++
-		}
-		descriptor := strings.TrimSpace(value[descriptorStart:i])
-		if i < len(value) {
-			i++
-		}
-		out = append(out, srcsetCandidate{url: rawURL, descriptor: descriptor})
-	}
-	return out
-}
-
-func isSrcsetSpace(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f'
-}
-
+// containsRemoteRef says whether a body can name a remote address at all. A
+// browser takes a backslash in one for a slash.
 func containsRemoteRef(value string) bool {
-	lower := strings.ToLower(value)
-	return strings.Contains(lower, "http://") || strings.Contains(lower, "https://") || strings.Contains(lower, "//")
+	value = strings.ReplaceAll(html.UnescapeString(value), `\`, "/")
+	return strings.Contains(value, "//")
 }
 
 func isRemoteRef(value string) bool {
+	if remoteimages.Address(value) != "" {
+		return true
+	}
 	value = strings.ToLower(strings.Trim(strings.TrimSpace(html.UnescapeString(value)), `"' `))
 	for _, prefix := range remoteRefSchemes {
 		if strings.HasPrefix(value, prefix) {
@@ -835,19 +717,36 @@ func escapeBlockedRef(value string) string {
 	return html.EscapeString(html.UnescapeString(value))
 }
 
+// removeBlockedRemoteImages takes the pictures a rule names out of a body whose
+// other remote content may load: the image itself, and the reference wherever
+// else a browser would fetch it from, a background as much as a stylesheet.
 func removeBlockedRemoteImages(bodyHTML string, patterns []string) string {
 	blockers := compileRemoteImageBlockPatterns(patterns)
-	if len(blockers) == 0 {
-		return bodyHTML
+	blocks := func(value string) bool {
+		// Only an address the sender wrote can match: the routes of this
+		// renderer are not what a rule is about. It is read as it stands and as
+		// remoteImageURLs asks about it, or one of the two lets it through.
+		return isRemoteRef(value) && (remoteImageURLBlocked(blockers, value) ||
+			remoteImageURLBlocked(blockers, remoteimages.Address(value)))
 	}
-	return emailImageTagRE.ReplaceAllStringFunc(bodyHTML, func(tag string) string {
-		for _, candidate := range imageURLCandidatesFromTag(tag) {
-			if remoteImageURLBlocked(blockers, candidate) {
-				return ""
-			}
+	bodyHTML = htmltag.Replace(bodyHTML, func(tag string) string {
+		if htmltag.Name(tag) != "img" {
+			return tag
+		}
+		blocked := blocks(htmltag.Attr(tag, "src"))
+		for _, candidate := range htmltag.Srcset(htmltag.Attr(tag, "srcset")) {
+			blocked = blocked || blocks(candidate.URL)
+		}
+		if blocked {
+			return removedTag
 		}
 		return tag
 	})
+	return neutralizeRefs(bodyHTML, refFilter{marker: "blocked", blocks: func(value string) bool {
+		// An address only the browser can read has passed no rule and does not
+		// lead through the image route, so nothing is loaded from it.
+		return blocks(value) || isRemoteRef(value) && remoteimages.Address(value) == ""
+	}})
 }
 
 // remoteImageURLBlocked answers the blocklist for one URL. The rules are
@@ -875,35 +774,6 @@ func compileRemoteImageBlockPatterns(patterns []string) []*regexp.Regexp {
 		re, err := regexp.Compile(pattern)
 		if err == nil {
 			out = append(out, re)
-		}
-	}
-	return out
-}
-
-func imageURLCandidatesFromTag(tag string) []string {
-	var out []string
-	for _, match := range imageURLAttrRE.FindAllStringSubmatch(tag, -1) {
-		value := ""
-		for _, candidate := range match[2:] {
-			if candidate != "" {
-				value = candidate
-				break
-			}
-		}
-		for _, candidate := range srcsetURLCandidates(value) {
-			if candidate != "" {
-				out = append(out, candidate)
-			}
-		}
-	}
-	return out
-}
-
-func srcsetURLCandidates(value string) []string {
-	var out []string
-	for _, candidate := range parseSrcset(value) {
-		if candidate.url != "" {
-			out = append(out, candidate.url)
 		}
 	}
 	return out

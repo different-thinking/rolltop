@@ -12,7 +12,8 @@ import { messageFromError } from "../../lib/errors";
 import { isSendChord } from "../../lib/keyboard";
 import { zipArchiveName, zipFile, zipSupported } from "../../lib/zip";
 import { composeTextFromHTML, convertTextNewlinesToBreaks, textToHTML } from "../../lib/html";
-import { editorSafeHTML } from "../../lib/sanitizeHTML";
+import { editorSafeContent } from "../../lib/sanitizeHTML";
+import { hasParkedImages, parkQuotedRemoteContent, restoreQuotedRemoteContent } from "../../lib/quotedRemote";
 import { defaultMailURL, messageBackURL } from "../../lib/routes";
 import {
   clearComposeRecovery,
@@ -287,6 +288,8 @@ export function ComposeBox({
   const [savingDraft, setSavingDraft] = useState(false);
   const [resizing, setResizing] = useState(false);
   const [attachments, setAttachments] = useState<ComposeAttachment[]>([]);
+  // The quoted message has pictures the editor keeps parked.
+  const [quotedImagesHidden, setQuotedImagesHidden] = useState(false);
   // Large files waiting for the reader to answer whether they should be zipped,
   // and the ones being zipped right now. Neither is an attachment yet, so the
   // send and the draft wait for both.
@@ -367,7 +370,7 @@ export function ComposeBox({
       ...initial,
       from_identity_id: initial.from_identity_id || primaryIdentity?.id || 0
     };
-    const initialHTML = editorSafeHTML(initialEditorHTML(initial));
+    const initialHTML = composeEditorContent(initialEditorHTML(initial)).innerHTML;
     const baseline = localComposeContent(initialForm, recoverableEditorHTML(initialHTML));
     baselineRef.current = baseline;
     baselineAttachmentStateRef.current = composeAttachmentStateKey(initialForm, []);
@@ -388,6 +391,7 @@ export function ComposeBox({
     setFileDragActive(false);
     if (editorRef.current) {
       editorRef.current.innerHTML = initialHTML;
+      setQuotedImagesHidden(hasParkedImages(editorRef.current));
       // Answering an existing message lands in the body: the recipient and
       // subject are already decided, so there is nothing else to fill in first.
       // A blank message keeps its caret free for the To field instead.
@@ -552,6 +556,7 @@ export function ComposeBox({
     setShowBcc(Boolean(recovery.bcc));
     if (editorRef.current) {
       editorRef.current.innerHTML = safeRecoveredEditorHTML(recovery);
+      setQuotedImagesHidden(hasParkedImages(editorRef.current));
       placeInitialCaret(editorRef.current);
     }
     setPendingRecovery(null);
@@ -593,6 +598,7 @@ export function ComposeBox({
 
   function handleEditorInput() {
     setEditorRevision((current) => current + 1);
+    setQuotedImagesHidden(editorRef.current !== null && hasParkedImages(editorRef.current));
   }
 
   function applyFormat(command: string, value?: string) {
@@ -1104,6 +1110,9 @@ export function ComposeBox({
             </pre>
           ) : null}
         </div>
+        {quotedImagesHidden ? (
+          <p className="compose-quoted-images-note">Images in the quoted message are not loaded here. They stay in the message you send.</p>
+        ) : null}
         {attachments.length > 0 || zipping.length > 0 || includedExistingAttachments.length > 0 || forwardedMessageAttachment || remainingExistingAttachmentCount > 0 || hasAttachmentWarning ? (
           <div className="compose-attachments" aria-live="polite">
             {remainingExistingAttachmentCount > 0 ? (
@@ -1426,6 +1435,7 @@ function randomAttachmentID(): string {
 function prepareComposeHTML(html: string, attachments: ComposeAttachment[]): { html: string; inlineIDs: Set<string> } {
   const template = document.createElement("template");
   template.innerHTML = html;
+  restoreQuotedRemoteContent(template.content);
   convertTextNewlinesToBreaks(template.content);
   template.content.querySelectorAll<HTMLElement>("[data-compose-caret-start]").forEach((node) => {
     node.removeAttribute("data-compose-caret-start");
@@ -1444,6 +1454,14 @@ function prepareComposeHTML(html: string, attachments: ComposeAttachment[]): { h
     }
   });
   return { html: template.innerHTML, inlineIDs };
+}
+
+// Everything that is written into the editor passes here: sanitized, and with
+// the pictures of quoted mail parked so that answering a message fetches none.
+function composeEditorContent(html: string): HTMLTemplateElement {
+  const template = editorSafeContent(html);
+  parkQuotedRemoteContent(template.content);
+  return template;
 }
 
 function initialEditorHTML(initial: ComposeForm): string {
@@ -1500,9 +1518,7 @@ function recoveryContent(recovery: LocalComposeRecovery): LocalComposeContent {
 }
 
 function recoverableEditorHTML(html: string): string {
-  const clean = editorSafeHTML(html);
-  const template = document.createElement("template");
-  template.innerHTML = clean;
+  const template = composeEditorContent(html);
   template.content.querySelectorAll<HTMLElement>("[data-compose-attachment-id]").forEach((node) => {
     const next = node.nextSibling;
     node.remove();

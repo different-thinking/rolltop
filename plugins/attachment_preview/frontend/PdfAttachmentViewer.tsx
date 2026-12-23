@@ -3,6 +3,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { PDFViewer, type PDFViewerConfig } from "@embedpdf/react-pdf-viewer";
+import { guardDocumentLinks } from "../../../frontend/src/lib/documentLinks";
 import pdfiumWasmUrl from "@embedpdf/snippet/dist/pdfium.wasm?url";
 
 type PdfFetchState =
@@ -35,6 +36,8 @@ type PdfAttachmentViewerProps = {
 /** PdfAttachmentViewer renders an attachment PDF inside the EmbedPDF viewer. */
 export function PdfAttachmentViewer({ src }: PdfAttachmentViewerProps) {
   const [pdfFetch, setPdfFetch] = useState<PdfFetchState>({ status: "loading" });
+
+  useEffect(() => guardDocumentLinks(window), []);
 
   useEffect(() => {
     const controller = new AbortController();

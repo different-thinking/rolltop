@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"rolltop/backend/blob"
+	"rolltop/backend/htmltag"
 	"rolltop/backend/mailparse"
 	"rolltop/backend/netguard"
 	"rolltop/backend/plugins"
@@ -25,7 +26,9 @@ import (
 )
 
 const (
-	MaxImagesPerMessage = 50
+	// MaxImagesPerMessage bounds the addresses one message has remembered. None
+	// of them is fetched before the browser asks for the picture.
+	MaxImagesPerMessage = 200
 	MaxImageBytes       = 10 * 1024 * 1024
 	FetchTimeout        = 2 * time.Second
 	SuccessTTL          = 30 * 24 * time.Hour
@@ -45,55 +48,70 @@ type Cache struct {
 }
 
 var (
-	imgTagRE    = regexp.MustCompile(`(?is)<img\b[^>]*>`)
-	imageAttrRE = regexp.MustCompile(`(?is)\b(src|srcset)\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))`)
-	cssURLRE    = regexp.MustCompile(`(?is)url\(\s*("([^"]*)"|'([^']*)'|([^'")\s]+))\s*\)`)
+	cssURLRE = regexp.MustCompile(`(?is)url\(\s*("([^"]*)"|'([^']*)'|([^'")\s]+))\s*\)`)
 	// loadSlots bounds the images held in memory at once, for all users.
 	loadSlots = make(chan struct{}, 8)
 )
 
-// Extract finds remote image URLs in img src/srcset and CSS url(...) references.
+// imageAttrSource names the attributes a browser loads a picture from, and what
+// a candidate found there is called; "" for every other attribute.
+func imageAttrSource(element, attr string) string {
+	switch attr = strings.ToLower(attr); attr {
+	case "srcset", "background", "poster":
+		return attr
+	case "src":
+		if element == "img" || element == "input" {
+			return "img-src"
+		}
+	case "href", "xlink:href":
+		if element == "image" {
+			return "img-src"
+		}
+	}
+	return ""
+}
+
+// Extract finds the remote pictures a body asks for, in its tags and in CSS
+// url(...) references.
 func Extract(bodyHTML string) []Candidate {
-	if strings.TrimSpace(bodyHTML) == "" {
-		return nil
-	}
 	seen := map[string]bool{}
-	out := []Candidate{}
+	var out []Candidate
 	add := func(raw, source string) {
-		for _, candidate := range normalizeCandidates(raw) {
-			if candidate == "" || seen[candidate] {
-				continue
-			}
-			seen[candidate] = true
-			out = append(out, Candidate{URL: candidate, Source: source})
-			if len(out) >= MaxImagesPerMessage {
-				return
-			}
-		}
-	}
-	for _, tag := range imgTagRE.FindAllString(bodyHTML, -1) {
-		for _, match := range imageAttrRE.FindAllStringSubmatch(tag, -1) {
-			value := firstNonEmpty(match[3], match[4], match[5])
-			if strings.EqualFold(match[1], "srcset") {
-				for _, part := range strings.Split(value, ",") {
-					fields := strings.Fields(strings.TrimSpace(part))
-					if len(fields) > 0 {
-						add(fields[0], "srcset")
-					}
-				}
-			} else {
-				add(value, "img-src")
-			}
-			if len(out) >= MaxImagesPerMessage {
-				return out
-			}
-		}
-	}
-	for _, match := range cssURLRE.FindAllStringSubmatch(bodyHTML, -1) {
-		add(firstNonEmpty(match[2], match[3], match[4]), "css-url")
 		if len(out) >= MaxImagesPerMessage {
-			return out
+			return
 		}
+		address := Address(raw)
+		if address == "" || seen[address] {
+			return
+		}
+		seen[address] = true
+		out = append(out, Candidate{URL: address, Source: source})
+	}
+	htmltag.Each(bodyHTML, func(tag string) {
+		if len(out) >= MaxImagesPerMessage {
+			return
+		}
+		element := htmltag.Name(tag)
+		htmltag.EachAttr(tag, func(name, value string) {
+			switch source := imageAttrSource(element, name); source {
+			case "":
+			case "srcset":
+				for _, candidate := range htmltag.Srcset(value) {
+					add(candidate.URL, source)
+				}
+			default:
+				add(value, source)
+			}
+		})
+	})
+	for len(out) < MaxImagesPerMessage {
+		at := cssURLRE.FindStringIndex(bodyHTML)
+		if at == nil {
+			break
+		}
+		match := cssURLRE.FindStringSubmatch(bodyHTML[at[0]:at[1]])
+		add(firstNonEmpty(match[2], match[3], match[4]), "css-url")
+		bodyHTML = bodyHTML[at[1]:]
 	}
 	return out
 }
@@ -289,16 +307,41 @@ func validRemoteImageURL(raw string) bool {
 	return u.Scheme == "http" || u.Scheme == "https"
 }
 
-func normalizeCandidates(raw string) []string {
+// Address is the remote address a reference in a mail names, in the one spelling
+// it is remembered, looked up and blocked under; "" when it names none.
+func Address(raw string) string {
 	raw = strings.TrimSpace(html.UnescapeString(raw))
-	raw = strings.Trim(raw, `"'`)
-	if strings.HasPrefix(raw, "//") {
-		raw = "https:" + raw
-	}
+	raw = browserSpelling(strings.Trim(raw, `"'`))
 	if !validRemoteImageURL(raw) {
-		return nil
+		return ""
 	}
-	return []string{normalizeURL(raw)}
+	return normalizeURL(raw)
+}
+
+// lineBreaks are the characters a browser drops from an address.
+var lineBreaks = strings.NewReplacer("\t", "", "\n", "", "\r", "")
+
+// browserSpelling writes a web address the way a browser understands it, which
+// is more than url.Parse reads: a backslash is a slash up to the query, and any
+// number of slashes may lead to the host.
+func browserSpelling(raw string) string {
+	raw = lineBreaks.Replace(raw)
+	path, rest := raw, ""
+	if at := strings.IndexAny(raw, "?#"); at >= 0 {
+		path, rest = raw[:at], raw[at:]
+	}
+	path = strings.ReplaceAll(path, `\`, "/")
+	scheme := "https:"
+	for _, known := range []string{"http:", "https:"} {
+		if len(path) >= len(known) && strings.EqualFold(path[:len(known)], known) {
+			scheme, path = known, path[len(known):]
+			break
+		}
+	}
+	if !strings.HasPrefix(path, "//") {
+		return raw
+	}
+	return scheme + "//" + strings.TrimLeft(path, "/") + rest
 }
 
 func normalizeURL(raw string) string {
@@ -321,48 +364,55 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
+// ReplaceCached points every picture the cache answers for at its route.
 func ReplaceCached(bodyHTML string, cache map[string]string) string {
-	if len(cache) == 0 || strings.TrimSpace(bodyHTML) == "" {
+	if len(cache) == 0 {
 		return bodyHTML
 	}
-	rewrite := func(raw string) string {
-		key := Hash(raw)
-		if replacement := cache[key]; replacement != "" {
-			return replacement
+	return Replace(bodyHTML, func(address string) string { return cache[Hash(address)] })
+}
+
+// Replace puts what lookup answers in place of the address of every remote
+// picture; "" leaves it as it is. It reads the body exactly as Extract does: a
+// reference one of them sees and the other does not would be loaded from the
+// sender.
+func Replace(bodyHTML string, lookup func(address string) string) string {
+	rewrite := func(raw string) (string, bool) {
+		address := Address(raw)
+		if address == "" {
+			return raw, false
 		}
-		return raw
+		replacement := lookup(address)
+		return replacement, replacement != ""
 	}
-	bodyHTML = imageAttrRE.ReplaceAllStringFunc(bodyHTML, func(attr string) string {
-		m := imageAttrRE.FindStringSubmatch(attr)
-		if len(m) == 0 {
-			return attr
-		}
-		name := m[1]
-		value := firstNonEmpty(m[3], m[4], m[5])
-		quote := `"`
-		if strings.Contains(attr, "'") && !strings.Contains(attr, `"`) {
-			quote = `'`
-		}
-		if strings.EqualFold(name, "srcset") {
-			parts := strings.Split(value, ",")
-			for i, part := range parts {
-				fields := strings.Fields(strings.TrimSpace(part))
-				if len(fields) > 0 {
-					fields[0] = rewrite(fields[0])
-					parts[i] = strings.Join(fields, " ")
+	bodyHTML = htmltag.Replace(bodyHTML, func(tag string) string {
+		element := htmltag.Name(tag)
+		return htmltag.RewriteAttrs(tag, func(name, value, quote string) (string, bool) {
+			switch imageAttrSource(element, name) {
+			case "":
+				return "", false
+			case "srcset":
+				candidates := htmltag.Srcset(value)
+				changed := false
+				for i := range candidates {
+					if replacement, ok := rewrite(candidates[i].URL); ok {
+						candidates[i].URL, changed = replacement, true
+					}
 				}
+				return name + "=" + htmltag.Quote(htmltag.JoinSrcset(candidates), quote), changed
+			default:
+				replacement, ok := rewrite(value)
+				return name + "=" + htmltag.Quote(replacement, quote), ok
 			}
-			return name + "=" + quote + strings.Join(parts, ", ") + quote
-		}
-		return name + "=" + quote + rewrite(value) + quote
+		})
 	})
 	return cssURLRE.ReplaceAllStringFunc(bodyHTML, func(value string) string {
 		m := cssURLRE.FindStringSubmatch(value)
-		if len(m) == 0 {
+		replacement, ok := rewrite(firstNonEmpty(m[2], m[3], m[4]))
+		if !ok {
 			return value
 		}
-		raw := firstNonEmpty(m[2], m[3], m[4])
-		return "url(" + rewrite(raw) + ")"
+		return "url(" + replacement + ")"
 	})
 }
 
