@@ -62,6 +62,10 @@ func TestReplaceCachedReachesEveryExtractedImage(t *testing.T) {
 		`<table background="https://img.example.test/p.png"><td background=https://img.example.test/q.png></table>`,
 		`<p style="background:url(&quot;https://img.example.test/p.png&quot;)">x</p>`,
 		`<input type="image" src="https://img.example.test/p.png">`,
+		`<img src="https://img.example.test\p.png">`,
+		`<img src="https:\\img.example.test\p.png">`,
+		`<img src="https:///img.example.test/p.png">`,
+		"<img src=\"https://img.exam\tple.test/p\n.png\">",
 	} {
 		cache := map[string]string{}
 		for _, candidate := range Extract(body) {
@@ -76,5 +80,22 @@ func TestReplaceCachedReachesEveryExtractedImage(t *testing.T) {
 	}
 	if got := Extract(`<a title='<img src="https://img.example.test/p.png">' href="https://example.test/">x</a><script src="https://example.test/x.js"></script>`); len(got) != 0 {
 		t.Errorf("found pictures where there are none: %v", got)
+	}
+}
+
+func TestAddressReadsWhatABrowserReads(t *testing.T) {
+	for raw, want := range map[string]string{
+		`https:\\img.example.test\a\p.png?q=\x`: `https://img.example.test/a/p.png?q=\x`,
+		`HTTPS:///img.example.test/p.png`:       `https://img.example.test/p.png`,
+		`\\img.example.test/p.png`:              `https://img.example.test/p.png`,
+		"http://img.exam\tple.test/p\n.png":     `http://img.example.test/p.png`,
+		`/p.png`:                                ``,
+		`p.png?u=https://img.example.test/`:     ``,
+		`data:image/png;base64,//AA`:            ``,
+		`cid:a//b`:                              ``,
+	} {
+		if got := Address(raw); got != want {
+			t.Errorf("Address(%q) = %q, want %q", raw, got, want)
+		}
 	}
 }

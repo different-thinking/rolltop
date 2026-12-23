@@ -647,11 +647,17 @@ func withoutFilteredSrcsetCandidates(value string, filter refFilter) (string, bo
 	return htmltag.JoinSrcset(kept), len(kept) < len(candidates)
 }
 
+// containsRemoteRef says whether a body can name a remote address at all. A
+// browser takes a backslash in one for a slash.
 func containsRemoteRef(value string) bool {
-	return strings.Contains(value, "//") || strings.Contains(html.UnescapeString(value), "//")
+	value = strings.ReplaceAll(html.UnescapeString(value), `\`, "/")
+	return strings.Contains(value, "//")
 }
 
 func isRemoteRef(value string) bool {
+	if remoteimages.Address(value) != "" {
+		return true
+	}
 	value = strings.ToLower(strings.Trim(strings.TrimSpace(html.UnescapeString(value)), `"' `))
 	for _, prefix := range remoteRefSchemes {
 		if strings.HasPrefix(value, prefix) {
@@ -716,9 +722,6 @@ func escapeBlockedRef(value string) string {
 // else a browser would fetch it from, a background as much as a stylesheet.
 func removeBlockedRemoteImages(bodyHTML string, patterns []string) string {
 	blockers := compileRemoteImageBlockPatterns(patterns)
-	if len(blockers) == 0 {
-		return bodyHTML
-	}
 	blocks := func(value string) bool {
 		// Only an address the sender wrote can match: the routes of this
 		// renderer are not what a rule is about. It is read as it stands and as
@@ -739,7 +742,11 @@ func removeBlockedRemoteImages(bodyHTML string, patterns []string) string {
 		}
 		return tag
 	})
-	return neutralizeRefs(bodyHTML, refFilter{blocks: blocks, marker: "blocked"})
+	return neutralizeRefs(bodyHTML, refFilter{marker: "blocked", blocks: func(value string) bool {
+		// An address only the browser can read has passed no rule and does not
+		// lead through the image route, so nothing is loaded from it.
+		return blocks(value) || isRemoteRef(value) && remoteimages.Address(value) == ""
+	}})
 }
 
 // remoteImageURLBlocked answers the blocklist for one URL. The rules are

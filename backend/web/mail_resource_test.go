@@ -147,6 +147,8 @@ func TestBlockRulesReachEveryPicture(t *testing.T) {
 		`<p style="background:url(` + tracker + `)">x</p>`,
 		`<table background="` + tracker + `"></table>`,
 		`<style>p{background:url(https://blocked.example.test/p.png?a=1&b=2)}</style>`,
+		`<img src="https://blocked.example.test\p.png?a=1&amp;b=2">`,
+		"<img src=\"https://blocked.exam\tple.test/p.png?a=1&amp;b=2\">",
 	} {
 		doc := emailDocumentWithInlineAttachments(body, "", true, rules, nil)
 		doc = strings.ReplaceAll(doc, `data-rolltop-blocked-background="`+tracker, "")
@@ -157,6 +159,24 @@ func TestBlockRulesReachEveryPicture(t *testing.T) {
 	kept := emailDocumentWithInlineAttachments(`<img src="/remote-images/blocked"><img src="https://ok.example.test/x.png">`, "", true, []string{"remote-images"}, nil)
 	if !strings.Contains(kept, `src="/remote-images/blocked"`) || !strings.Contains(kept, "ok.example.test") {
 		t.Errorf("a picture no rule names was removed: %s", kept)
+	}
+}
+
+func TestAnAddressOnlyTheBrowserReadsLoadsNothing(t *testing.T) {
+	doc := emailDocumentWithInlineAttachments(`<img src="https://img.example.test/a%zz.png"><p style="background:url(https://img.example.test/a%zz.png)">x</p>`, "", true, nil, nil)
+	if strings.Contains(doc, ` src="https`) || strings.Contains(doc, "url(") {
+		t.Errorf("loaded past the image route: %s", doc[strings.Index(doc, "<body>"):])
+	}
+}
+
+func TestBackslashAddressesAreRemote(t *testing.T) {
+	for _, address := range []string{`https:\\img.example.test\p.png`, `\\img.example.test\p.png`, `https://img.example.test\p.png`} {
+		body := `<img src="` + address + `"><p style="background:url('` + address + `')">x</p>`
+		doc := emailDocumentWithInlineAttachments(body, "", false, nil, nil)
+		doc = doc[strings.Index(doc, "<body>"):]
+		if !strings.Contains(doc, "data-rolltop-blocked-src=") || strings.Contains(doc, "url(") || !hasRemoteImages(body) {
+			t.Errorf("%s: %s", address, doc)
+		}
 	}
 }
 

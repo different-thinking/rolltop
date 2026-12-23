@@ -300,14 +300,37 @@ func validRemoteImageURL(raw string) bool {
 // it is remembered, looked up and blocked under; "" when it names none.
 func Address(raw string) string {
 	raw = strings.TrimSpace(html.UnescapeString(raw))
-	raw = strings.Trim(raw, `"'`)
-	if strings.HasPrefix(raw, "//") {
-		raw = "https:" + raw
-	}
+	raw = browserSpelling(strings.Trim(raw, `"'`))
 	if !validRemoteImageURL(raw) {
 		return ""
 	}
 	return normalizeURL(raw)
+}
+
+// lineBreaks are the characters a browser drops from an address.
+var lineBreaks = strings.NewReplacer("\t", "", "\n", "", "\r", "")
+
+// browserSpelling writes a web address the way a browser understands it, which
+// is more than url.Parse reads: a backslash is a slash up to the query, and any
+// number of slashes may lead to the host.
+func browserSpelling(raw string) string {
+	raw = lineBreaks.Replace(raw)
+	path, rest := raw, ""
+	if at := strings.IndexAny(raw, "?#"); at >= 0 {
+		path, rest = raw[:at], raw[at:]
+	}
+	path = strings.ReplaceAll(path, `\`, "/")
+	scheme := "https:"
+	for _, known := range []string{"http:", "https:"} {
+		if len(path) >= len(known) && strings.EqualFold(path[:len(known)], known) {
+			scheme, path = known, path[len(known):]
+			break
+		}
+	}
+	if !strings.HasPrefix(path, "//") {
+		return raw
+	}
+	return scheme + "//" + strings.TrimLeft(path, "/") + rest
 }
 
 func normalizeURL(raw string) string {
