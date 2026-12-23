@@ -78,3 +78,39 @@ func TestEmailDocumentKeepsLinksResolvedByTheMessagesOwnBase(t *testing.T) {
 		t.Fatalf("resolved link was dropped: %s", doc)
 	}
 }
+
+func TestEmailDocumentKeepsNoConnectionHints(t *testing.T) {
+	for _, body := range []string{
+		`<link rel="preconnect" href="https://hint.example.test/">`,
+		`<link rel="preconnect" href="https:&#47;&#47;hint.example.test/">`,
+		`<link b"c rel=dns-prefetch href=//hint.example.test>`,
+		`<link rel="stylesheet preconnect" href="https://hint.example.test/">`,
+		`<li<link>nk rel=preconnect href=https://hint.example.test/>`,
+		`<p>cut off</p><link rel=preconnect href="https://hint.example.test/"`,
+	} {
+		for _, remote := range []bool{false, true} {
+			doc := strings.ToLower(emailDocumentWithInlineAttachments(body, "", remote, nil, nil))
+			if strings.Contains(doc, "<link") {
+				t.Errorf("remote=%v %s: %s", remote, body, doc[strings.Index(doc, "<body>"):])
+			}
+		}
+	}
+	kept := emailDocumentWithInlineAttachments(`<link rel="StyleSheet" href="https://cdn.example.test/a.css">`, "", true, nil, nil)
+	if !strings.Contains(kept, "https://cdn.example.test/a.css") {
+		t.Error("an allowed stylesheet was dropped")
+	}
+}
+
+func TestEmailDocumentReadsTagsWithStrayQuotes(t *testing.T) {
+	doc := emailDocumentWithInlineAttachments(
+		`<a b"c href=/settings>x</a><img b'c src=https://img.example.test/p.png><img src="https:&#47;&#47;img.example.test/q.png">`+
+			`<a title="a > b" href="https://ok.example.test/">y</a>`, "", false, nil, nil)
+	for _, live := range []string{` href=/settings`, ` src=https`, ` src="https`} {
+		if strings.Contains(doc, live) {
+			t.Errorf("%q is still live: %s", live, doc[strings.Index(doc, "<body>"):])
+		}
+	}
+	if !strings.Contains(doc, `<a title="a > b" href="https://ok.example.test/">`) {
+		t.Error("an ordinary link was changed")
+	}
+}

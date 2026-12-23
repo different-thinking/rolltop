@@ -560,6 +560,22 @@ site and in review.
   signature - passes `sanitizeComposeHTML` on the server and `editorSafeHTML` in
   the browser. Both are allowlists read with a parser; do not add a pattern that
   removes one more bad thing.
+- **Answering a message fetches nothing from its sender** (`lib/quotedRemote.ts`).
+  The editor is part of the app's page, so a picture in quoted mail is loaded by
+  the reader's own browser, past the message view's block. Everything written
+  into the editor passes `composeEditorContent`, which parks the references of
+  quoted and forwarded blocks; `prepareComposeHTML` puts them back into what is
+  sent. Untrusted markup is taken apart in a `<template>` and nowhere else: an
+  element created by the page loads the pictures put into it, attached or not.
+- **A `<link>` in a mail is a stylesheet or it is gone** (`removeLinkElements`):
+  a connection hint is governed by no content policy.
+- **A link in a previewed document opens a web page or a mail address, cut off
+  from the app** (`lib/documentLinks.ts`). The PDF library opens outline entries
+  with a bare `window.open` and has no setting for it, so the guard holds
+  `window.open` while the viewer is up.
+- **Reading what a sender attached costs no more than its size.** A calendar
+  object is parsed on every fetch; a lookup or a search that repeats per part of
+  a name or per open component grows with the square of it.
 - **A remote image is fetched when somebody looks at it, not before**
   (`remoteImageURLs`, `handleRemoteImage`). Rendering a thread only writes the
   address down; the browser asking for `/remote-images/<hash>` is what makes the

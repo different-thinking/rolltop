@@ -29,7 +29,7 @@ export function textToHTML(value: string): string {
 // pasted stylesheet and drops the element, and both other ways into the editor
 // strip them (the server's sanitizeComposeHTML, DOMPurify on a recovered
 // draft), so this guard is for the engine that does not.
-const quotedSourceSelector = ".rolltop-reply-body, .rolltop-forwarded-body";
+export const quotedSourceSelector = ".rolltop-reply-body, .rolltop-forwarded-body";
 const codeSelector = "script, style";
 const quotedOrPreformattedSelector = `pre, textarea, ${codeSelector}, ${quotedSourceSelector}`;
 

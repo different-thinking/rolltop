@@ -69,6 +69,7 @@ func emailDocumentWithInlineAttachments(bodyHTML, bodyText string, allowRemoteIm
 	bodyHTML = strings.ReplaceAll(bodyHTML, "\x00", "")
 	bodyHTML = removeScriptElements(bodyHTML)
 	bodyHTML = removeMetaElements(bodyHTML)
+	bodyHTML = removeLinkElements(bodyHTML)
 	bodyHTML = removeInlineScripting(bodyHTML)
 	bodyHTML = neutralizeInlineLinks(bodyHTML)
 	bodyHTML = replaceInlineCIDRefs(bodyHTML, attachments)
@@ -136,6 +137,25 @@ func removeMetaElements(bodyHTML string) string {
 		return bodyHTML[:opening[0]]
 	}
 	return bodyHTML
+}
+
+// linkTagRE matches a <link> up to its end, or up to the end of a body cut off
+// inside one: the document around the body would close it.
+var linkTagRE = regexp.MustCompile(`(?is)<link\b[^>]*(?:>|$)`)
+
+// removeLinkElements keeps the stylesheets a message links and drops every
+// other <link>. preconnect and dns-prefetch open a connection that no content
+// policy governs, so a browser acting on one would tell the sender that the
+// message was opened although remote content is blocked.
+func removeLinkElements(bodyHTML string) string {
+	return linkTagRE.ReplaceAllStringFunc(bodyHTML, func(tag string) string {
+		rel := strings.TrimSpace(html.UnescapeString(tagAttrValue(tag, "rel")))
+		if strings.EqualFold(rel, "stylesheet") {
+			return tag
+		}
+		// A space, so that what stood on either side cannot join into a new tag.
+		return " "
+	})
 }
 
 func removeScriptElements(bodyHTML string) string {
@@ -331,7 +351,10 @@ var (
 )
 
 var (
-	htmlTagRE    = regexp.MustCompile(`(?is)<[a-zA-Z][^>"']*(?:(?:"[^"]*"|'[^']*')[^>"']*)*>`)
+	// htmlTagRE matches one tag the way a browser ends it: a quote opens a value
+	// only right after an equals sign. Anywhere else it is part of a name, and
+	// taking it for an opening quote skipped the whole tag, links and all.
+	htmlTagRE    = regexp.MustCompile(`(?is)<[a-zA-Z](?:[^>=]|=\s*(?:"[^"]*"|'[^']*'|[^\s"'>][^\s>]*)|=)*>`)
 	styleBlockRE = regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style>`)
 	tagNameRE    = regexp.MustCompile(`(?is)^<\s*([a-zA-Z][^\s/>]*)`)
 	// An attribute does not need whitespace in front of it: a browser starts a
@@ -771,8 +794,7 @@ func isSrcsetSpace(b byte) bool {
 }
 
 func containsRemoteRef(value string) bool {
-	lower := strings.ToLower(value)
-	return strings.Contains(lower, "http://") || strings.Contains(lower, "https://") || strings.Contains(lower, "//")
+	return strings.Contains(value, "//") || strings.Contains(html.UnescapeString(value), "//")
 }
 
 func isRemoteRef(value string) bool {
