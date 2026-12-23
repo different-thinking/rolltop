@@ -347,6 +347,15 @@ export async function clearOfflineUser(userID: number): Promise<void> {
   }, undefined);
 }
 
+/** clearOfflineMail drops every user's copies, except what is theirs to send
+ * later - the server answered that nobody is signed in here any more. */
+export async function clearOfflineMail(): Promise<void> {
+  await withBackend(async (store) => {
+    const entries = await store.listAll();
+    await store.delete(entries.filter((entry) => !keptThroughSignOut.has(entry.kind)).map((entry) => entry.key));
+  }, undefined);
+}
+
 /** clearOtherOfflineUsers drops every other user's entries - a sign-in on a
  * browser somebody else used. */
 export async function clearOtherOfflineUsers(keepUserID: number): Promise<void> {

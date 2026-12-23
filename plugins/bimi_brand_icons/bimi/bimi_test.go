@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"rolltop/backend/netguard"
 	"rolltop/backend/store/storetest"
 )
 
@@ -36,13 +37,13 @@ func TestValidateSVGRejectsActiveContent(t *testing.T) {
 }
 
 func TestPublicIPRejectsPrivateAddresses(t *testing.T) {
-	if publicIP(net.ParseIP("127.0.0.1")) {
+	if !netguard.Private(net.ParseIP("127.0.0.1")) {
 		t.Fatal("loopback was treated as public")
 	}
-	if publicIP(net.ParseIP("10.0.0.1")) {
+	if !netguard.Private(net.ParseIP("10.0.0.1")) {
 		t.Fatal("private IP was treated as public")
 	}
-	if !publicIP(net.ParseIP("8.8.8.8")) {
+	if netguard.Private(net.ParseIP("8.8.8.8")) {
 		t.Fatal("public IP was rejected")
 	}
 }

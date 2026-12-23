@@ -318,6 +318,7 @@ type apiThreadMessage struct {
 	SenderName         string                        `json:"sender_name"`
 	SenderEmail        string                        `json:"sender_email"`
 	SenderInitial      string                        `json:"sender_initial"`
+	SenderVerified     bool                          `json:"sender_verified,omitempty"`
 	SenderVisual       *apiSenderVisual              `json:"sender_visual,omitempty"`
 	RecipientLine      string                        `json:"recipient_line"`
 	Snippet            string                        `json:"snippet"`

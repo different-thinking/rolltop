@@ -17,7 +17,10 @@ export function senderDomain(value: string): string {
 
 export function brandDomainKeyForThread(thread: ThreadMessage[], plugins: PluginSet): string {
   if (!pluginEnabled(plugins, pluginIDs.bimiBrandIcons)) return "";
+  // Only for senders the receiving server vouched for: a logo beside a forged
+  // From line would vouch for the forgery.
   return thread
+    .filter((item) => item.sender_verified)
     .map((item) => senderDomain(item.sender_email || item.message.from_addr))
     .filter(Boolean)
     .filter((domain, index, domains) => domains.indexOf(domain) === index)
@@ -39,6 +42,7 @@ export function bimiSenderVisualURL(
   if (!pluginEnabled(plugins, pluginIDs.bimiBrandIcons)) return "";
   const visual = item.sender_visual;
   if (visual?.plugin_id === pluginIDs.bimiBrandIcons) return visual.url;
+  if (!item.sender_verified) return "";
   const domain = senderDomain(item.sender_email || item.message.from_addr);
   return domain ? brandIcons[domain] || "" : "";
 }

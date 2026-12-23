@@ -19,6 +19,7 @@ import (
 
 	"rolltop/backend/blob"
 	"rolltop/backend/mailparse"
+	"rolltop/backend/netguard"
 	"rolltop/backend/plugins"
 	"rolltop/backend/store"
 )
@@ -242,7 +243,7 @@ var errPrivateHost = errors.New("remote image host resolves only to private addr
 
 // SafeDialContext is the dialer behind every fetch this package makes, for a
 // caller outside it that fetches a URL taken from mail. It resolves the host
-// itself and dials only addresses privateIP lets through, so a name that
+// itself and dials only addresses netguard lets through, so a name that
 // resolves to loopback, a private range or a special-purpose block cannot turn
 // the fetch into a request against the network Rolltop runs in. It is used as
 // an http.Transport's DialContext with the proxy switched off: a proxy would
@@ -263,7 +264,7 @@ func safeDialContext(ctx context.Context, network, address string) (net.Conn, er
 	var firstErr error
 	dialer := &net.Dialer{Timeout: FetchTimeout}
 	for _, ip := range ips {
-		if privateIP(ip.IP) {
+		if netguard.Private(ip.IP) {
 			continue
 		}
 		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.IP.String(), port))
@@ -278,61 +279,6 @@ func safeDialContext(ctx context.Context, network, address string) (net.Conn, er
 		return nil, firstErr
 	}
 	return nil, errPrivateHost
-}
-
-// blockedIPNets are the IANA special-purpose ranges the net.IP helpers below do
-// not recognise but that must still never be dialed: reaching one turns the
-// remote-image proxy into an SSRF gateway to shared, reserved, or documentation
-// space. Loopback, RFC1918/ULA private, link-local, multicast, and unspecified
-// addresses are handled by the method checks in privateIP.
-var blockedIPNets = parseCIDRs(
-	// IPv4 -- IANA IPv4 Special-Purpose Address Registry
-	"0.0.0.0/8",       // "this host on this network"
-	"100.64.0.0/10",   // shared address space (carrier-grade NAT)
-	"192.0.0.0/24",    // IETF protocol assignments
-	"192.0.2.0/24",    // TEST-NET-1 (documentation)
-	"192.88.99.0/24",  // 6to4 relay anycast (deprecated)
-	"198.18.0.0/15",   // benchmarking
-	"198.51.100.0/24", // TEST-NET-2 (documentation)
-	"203.0.113.0/24",  // TEST-NET-3 (documentation)
-	"240.0.0.0/4",     // reserved / future use (includes 255.255.255.255)
-	// IPv6 -- IANA IPv6 Special-Purpose Address Registry
-	"2002::/16",     // 6to4 (embeds an IPv4 target that could be internal)
-	"64:ff9b::/96",  // NAT64 (embeds an IPv4 target that could be internal)
-	"100::/64",      // discard-only
-	"2001:db8::/32", // documentation
-	"fec0::/10",     // deprecated site-local
-)
-
-func parseCIDRs(cidrs ...string) []*net.IPNet {
-	nets := make([]*net.IPNet, 0, len(cidrs))
-	for _, c := range cidrs {
-		_, n, err := net.ParseCIDR(c)
-		if err != nil {
-			panic("remoteimages: invalid blocked CIDR " + c + ": " + err.Error())
-		}
-		nets = append(nets, n)
-	}
-	return nets
-}
-
-// privateIP reports whether an address must not be fetched. An IPv4-mapped IPv6
-// address is matched against the IPv4 ranges too (net.IPNet.Contains folds it to
-// its v4 form), so encoding a private v4 as ::ffff:a.b.c.d does not slip past.
-func privateIP(ip net.IP) bool {
-	if ip == nil {
-		return true
-	}
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip.IsInterfaceLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
-		return true
-	}
-	for _, n := range blockedIPNets {
-		if n.Contains(ip) {
-			return true
-		}
-	}
-	return false
 }
 
 func validRemoteImageURL(raw string) bool {

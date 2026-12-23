@@ -234,29 +234,6 @@ func TestODSAttachmentSearchableTextExtractsContentXML(t *testing.T) {
 	}
 }
 
-func TestDOCAttachmentSearchableTextUsesExtractor(t *testing.T) {
-	originalExtractor := docTextExtractor
-	defer func() { docTextExtractor = originalExtractor }()
-	var received string
-	docTextExtractor = func(data []byte) (string, error) {
-		received = string(data)
-		return "Legacy Word document needle", nil
-	}
-
-	text := Attachment{
-		Filename:    "legacy.doc",
-		ContentType: "application/octet-stream",
-		Data:        []byte("doc fixture"),
-	}.SearchableText()
-
-	if received != "doc fixture" {
-		t.Fatalf("extractor received %q", received)
-	}
-	if !strings.Contains(text, "Legacy Word document needle") {
-		t.Fatalf("searchable text = %q", text)
-	}
-}
-
 func TestPDFAttachmentSearchableTextUsesExtractor(t *testing.T) {
 	originalExtractor := pdfTextExtractor
 	defer func() { pdfTextExtractor = originalExtractor }()

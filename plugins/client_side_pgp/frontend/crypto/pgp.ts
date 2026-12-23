@@ -563,10 +563,9 @@ export async function openSecureMessageSource(source: string, keys: UnlockedSecu
 
 export async function decryptedHTMLDoc(content: string, attachments: DecryptedMIMEAttachment[] = []): Promise<string> {
   const decoded = decodedMIMEEntityForDisplay(content);
-  const cidURLs = cidURLMap(attachments);
-  const display = decoded.html ? replaceCIDReferences(decoded.html, cidURLs) : decoded.text || content;
+  const display = decoded.html || decoded.text || content;
   const isHTML = Boolean(decoded.html) || looksLikeHTML(display);
-  const html = isHTML ? await sanitizeHTML(display) : `<div class="plaintext">${plainTextToHTML(display)}</div>`;
+  const html = isHTML ? showCIDImages(await sanitizeHTML(display), cidURLMap(attachments)) : `<div class="plaintext">${plainTextToHTML(display)}</div>`;
   // Marks a body Rolltop rendered from plain text, which is the only case the
   // dark theme paints over; see frontend/src/lib/emailDocumentTheme.ts.
   const documentClass = isHTML ? "" : ` class="${plainTextDocumentClass}"`;
@@ -581,12 +580,16 @@ export function decryptedPlainText(content: string): string {
   return content;
 }
 
+const showableImageTypes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+
 export function decryptedMIMEAttachments(content: string): DecryptedMIMEAttachment[] {
   const decoded = decodedMIMEEntityForDisplay(content);
   return (decoded.attachments || []).map((attachment, index) => {
     const data = new ArrayBuffer(attachment.data.byteLength);
     new Uint8Array(data).set(attachment.data);
-    const blob = new Blob([data], { type: attachment.contentType || "application/octet-stream" });
+    // A blob URL is a document of this origin, so it never carries the type the
+    // sender wrote: a picture may be shown, everything else is a download.
+    const blob = new Blob([data], { type: showableImageTypes.has(attachment.contentType) ? attachment.contentType : "application/octet-stream" });
     return {
       id: `${attachment.contentID || attachment.filename || "attachment"}-${index}`,
       filename: attachment.filename || "attachment",
@@ -875,12 +878,19 @@ function cidURLMap(attachments: DecryptedMIMEAttachment[]): Map<string, string> 
   return out;
 }
 
-function replaceCIDReferences(html: string, cidURLs: Map<string, string>): string {
+// showCIDImages points the message's own pictures at their attachments. It runs
+// on sanitized markup and touches img alone, so a link in the message can never
+// lead to one of its attachments.
+function showCIDImages(html: string, cidURLs: Map<string, string>): string {
   if (cidURLs.size === 0) return html;
-  return html.replace(/cid:([^"'\s>)]+)/gi, (match, raw: string) => {
-    const key = normalizeContentID(decodeURIComponentSafe(raw));
-    return cidURLs.get(key) || match;
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  template.content.querySelectorAll("img[src]").forEach((image) => {
+    const match = /^\s*cid:(.+)$/i.exec(image.getAttribute("src") || "");
+    const url = match && cidURLs.get(normalizeContentID(decodeURIComponentSafe(match[1])));
+    if (url) image.setAttribute("src", url);
   });
+  return template.innerHTML;
 }
 
 function decodeURIComponentSafe(value: string): string {
@@ -1398,7 +1408,7 @@ async function sanitizeHTML(html: string): Promise<string> {
   return DOMPurify.sanitize(html, {
     FORBID_TAGS: ["script", "style", "form", "iframe", "object", "embed", "meta", "base", "link"],
     FORBID_ATTR: ["onerror", "onload", "onclick", "onmouseover", "style"],
-    ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|cid|blob):|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i
+    ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|cid):|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i
   });
 }
 

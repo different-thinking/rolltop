@@ -395,7 +395,7 @@ func (s *Server) apiThreadMessagesTimed(ctx context.Context, userID int64, views
 		if timing != nil {
 			stop = timing.measure(&timing.senderVisual)
 		}
-		if visual, ok := s.senderVisualWithOptions(ctx, userID, view.SenderEmail, senderVisualOpts); ok {
+		if visual, ok := s.senderVisualWithOptions(ctx, userID, view.SenderEmail, view.SenderVerified, senderVisualOpts); ok {
 			v := visual
 			senderVisual = &v
 		}
@@ -429,6 +429,7 @@ func (s *Server) apiThreadMessagesTimed(ctx context.Context, userID int64, views
 			SenderName:         view.SenderName,
 			SenderEmail:        view.SenderEmail,
 			SenderInitial:      view.SenderInitial,
+			SenderVerified:     view.SenderVerified,
 			SenderVisual:       senderVisual,
 			RecipientLine:      view.RecipientLine,
 			Snippet:            view.Snippet,

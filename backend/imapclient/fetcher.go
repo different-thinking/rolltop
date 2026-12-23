@@ -25,6 +25,7 @@ import (
 
 	mmcrypto "rolltop/backend/crypto"
 	"rolltop/backend/googletoken"
+	"rolltop/backend/netguard"
 	"rolltop/backend/store"
 	"rolltop/backend/syncer"
 	"rolltop/backend/xoauth2"
@@ -1702,14 +1703,14 @@ func (f *Fetcher) connectAndAuthenticate(account store.MailAccount, authenticate
 	activity := &connActivity{}
 	var conn net.Conn
 	if account.UseTLS {
-		dialer := &net.Dialer{Timeout: timeout}
+		dialer := &net.Dialer{Timeout: timeout, Control: netguard.MailDialControl}
 		tlsConn, err := tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{ServerName: account.Host, MinVersion: tls.VersionTLS12})
 		if err != nil {
 			return nil, fmt.Errorf("connect TLS to IMAP server %s: %w", addr, err)
 		}
 		conn = tlsConn
 	} else {
-		plainConn, err := (&net.Dialer{Timeout: timeout}).Dial("tcp", addr)
+		plainConn, err := (&net.Dialer{Timeout: timeout, Control: netguard.MailDialControl}).Dial("tcp", addr)
 		if err != nil {
 			return nil, fmt.Errorf("connect plain IMAP to server %s: %w", addr, err)
 		}
@@ -1720,7 +1721,7 @@ func (f *Fetcher) connectAndAuthenticate(account store.MailAccount, authenticate
 		_ = conn.Close()
 		return nil, fmt.Errorf("set IMAP greeting deadline for %s: %w", addr, err)
 	}
-	c, err := client.New(conn)
+	c, err := newBoundedClient(conn)
 	if err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("initialize IMAP client for %s: %w", addr, err)

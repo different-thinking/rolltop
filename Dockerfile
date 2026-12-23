@@ -71,9 +71,11 @@ ARG ROLLTOP_COMMIT=
 # for what that trades away.
 RUN sh scripts/build-go.sh /out
 
-FROM alpine:3.22
+FROM alpine:3.24
 
-RUN apk add --no-cache ca-certificates tzdata poppler-utils antiword \
+# Everything installed here that reads attachments does so before anybody opened
+# the message, so a reader without a maintainer does not belong in this list.
+RUN apk add --no-cache ca-certificates tzdata poppler-utils \
 	&& addgroup -S -g 10001 rolltop \
 	&& adduser -S -D -H -u 10001 -G rolltop -s /sbin/nologin rolltop \
 	&& mkdir -p /data \

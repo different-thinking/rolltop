@@ -109,6 +109,7 @@ export ROLLTOP_BLOB_RETENTION="336h"
 export ROLLTOP_COOKIE_SECURE="false"
 export ROLLTOP_PUBLIC_URL=""
 export ROLLTOP_TRUSTED_PROXIES=""
+export ROLLTOP_BLOCK_PRIVATE_MAIL_SERVERS="false"
 export ROLLTOP_WEBHOOK_TOKEN=""
 export ROLLTOP_LOG_LEVEL="info"
 export ROLLTOP_MEMORY_LIMIT="80%"
@@ -139,6 +140,17 @@ when only the proxy can reach the container; do not use it when other machines
 on a private network can connect to Rolltop directly, because they could then
 name any address they like. Rolltop logs a hint once when it looks as if the
 setting is missing.
+
+Set `ROLLTOP_BLOCK_PRIVATE_MAIL_SERVERS=true` on an installation whose users
+only connect to mail providers on the internet. IMAP and SMTP connections to
+loopback, private and other special-purpose addresses are then refused, so an
+account's server settings cannot be used to look around the network Rolltop runs
+in. Leave it off when a mail server runs beside Rolltop.
+
+An IMAP account with a password needs TLS unless its server is local (this
+machine, a private address, or a name only the local network resolves), and
+changing an account's server, port, username or encryption asks for the password
+again.
 
 ### Two-factor sign-in
 

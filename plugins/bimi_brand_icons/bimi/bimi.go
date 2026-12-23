@@ -14,6 +14,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"rolltop/backend/netguard"
 )
 
 const (
@@ -345,7 +347,7 @@ func safeDialContext(ctx context.Context, resolver *net.Resolver, network, addre
 	var firstErr error
 	dialer := &net.Dialer{Timeout: 8 * time.Second}
 	for _, candidate := range ips {
-		if !publicIP(candidate.IP) {
+		if netguard.Private(candidate.IP) {
 			continue
 		}
 		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(candidate.IP.String(), port))
@@ -389,7 +391,7 @@ func validateLogoURL(ctx context.Context, resolver *net.Resolver, rawURL string)
 		return errors.New("BIMI logo URL host has no addresses")
 	}
 	for _, ip := range ips {
-		if !publicIP(ip.IP) {
+		if netguard.Private(ip.IP) {
 			return errors.New("BIMI logo URL resolves to a private address")
 		}
 	}
@@ -408,26 +410,6 @@ func validateSVG(svg string) error {
 		}
 	}
 	return nil
-}
-
-func publicIP(ip net.IP) bool {
-	if ip == nil {
-		return false
-	}
-	if v4 := ip.To4(); v4 != nil {
-		ip = v4
-	} else {
-		ip = ip.To16()
-	}
-	if ip == nil {
-		return false
-	}
-	return !ip.IsLoopback() &&
-		!ip.IsPrivate() &&
-		!ip.IsUnspecified() &&
-		!ip.IsLinkLocalMulticast() &&
-		!ip.IsLinkLocalUnicast() &&
-		!ip.IsMulticast()
 }
 
 func domainFromEmail(value string) string {

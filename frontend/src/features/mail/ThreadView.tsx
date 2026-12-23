@@ -105,12 +105,19 @@ type MessageActionContext = {
   addToast: (message: string, kind?: Toast["kind"]) => number;
 };
 
+// "learned" is a signature that matches, by a key nobody has looked at: it came
+// out of a mail claiming to be from this sender, possibly this very one.
+type SignatureStatus = ThreadSecuritySignatureStatus | "learned";
+
+/** The source the server gives a key it took from an incoming mail by itself. */
+const learnedKeySource = "autocrypt";
+
 type PGPBodyState = {
   loading: boolean;
   error: string;
   doc: string;
   status: string;
-  signatureStatus?: ThreadSecuritySignatureStatus;
+  signatureStatus?: SignatureStatus;
   signatureDetail?: string;
   securityDetails?: string[];
   quoteText?: string;
@@ -120,6 +127,8 @@ type PGPBodyState = {
 
 type PGPVerificationKeys = {
   armors: string[];
+  /** The reader chose none of these keys, so a match proves nothing yet. */
+  learned: boolean;
   senderKeyCount: number;
   senderEmail: string;
   loadError?: string;
@@ -517,6 +526,8 @@ function PGPSignaturePill({ encrypted, state }: { encrypted: boolean; state?: PG
         ? "Signature mismatch"
         : encrypted && !state
           ? "Signature locked"
+          : status === "learned"
+          ? "Key not confirmed"
           : missingKey ? "No public key" : "Signature unverified";
   return (
     <details className={`pgp-signature-pill ${statusClass}`} onClick={(event) => event.stopPropagation()}>
@@ -643,7 +654,8 @@ function PGPKeyDiscoveryAttachment({
   );
 }
 
-function pgpOpenStatus(result: ThreadSecurityOpenResult, signatureStatus = result.signatureStatus): string {
+function pgpOpenStatus(result: ThreadSecurityOpenResult, signatureStatus: SignatureStatus = result.signatureStatus): string {
+  if (signatureStatus === "learned") return result.encrypted ? "Decrypted. The sender's key is not confirmed." : "The sender's key is not confirmed.";
   if (result.encrypted && signatureStatus === "verified") return "Decrypted and signature verified.";
   if (result.encrypted && signatureStatus === "invalid") return "Decrypted, but the signature does not match the saved sender key.";
   if (result.encrypted && signatureStatus === "unverified") return "Decrypted, but the signature could not be verified because no saved sender key is available.";
@@ -662,6 +674,12 @@ function pgpKeyDiscoveryID(email: string, key: ContactPGPKey, index = 0): string
 function pgpSignatureState(item: ThreadMessage, result: ThreadSecurityOpenResult, keys: PGPVerificationKeys): Pick<PGPBodyState, "signatureStatus" | "signatureDetail"> {
   if (!item.message.is_signed && !result.signed) return { signatureStatus: "none", signatureDetail: "" };
   const sender = keys.senderEmail || item.sender_email || "this sender";
+  if (result.signatureStatus === "verified" && keys.learned) {
+    return {
+      signatureStatus: "learned",
+      signatureDetail: `The signature matches a key rolltop learned from a mail, which does not prove it belongs to ${sender}. Compare the fingerprint with them and confirm the key in the contact.`
+    };
+  }
   if (result.signatureStatus === "verified") {
     return {
       signatureStatus: "verified",
@@ -1306,7 +1324,7 @@ export function ThreadView({
       return;
     }
     if (state.status === "different") {
-      const accept = window.confirm(`A different PGP public key is already saved for ${fallbackEmail || "this sender"}. Import this one too?`);
+      const accept = window.confirm(`A different PGP public key is already saved for ${fallbackEmail || "this sender"}. Use this one instead? Compare it with the sender first: anybody can put a key into a mail.`);
       if (!accept) return;
     }
     setPGPAttachmentImports((current) => ({ ...current, [attachment.id]: { ...state, status: "importing" } }));
@@ -1383,7 +1401,7 @@ export function ThreadView({
       return;
     }
     if (state.status === "different") {
-      const accept = window.confirm(`A different PGP public key is already saved for ${state.email || item.sender_email.trim()}. Import this one too?`);
+      const accept = window.confirm(`A different PGP public key is already saved for ${state.email || item.sender_email.trim()}. Use this one instead? Compare it with the sender first: anybody can put a key into a mail.`);
       if (!accept) return;
     }
     setAutocryptImports((current) => ({ ...current, [messageID]: { ...state, status: "importing" } }));
@@ -1490,18 +1508,22 @@ export function ThreadView({
 
   async function pgpVerificationKeysForSender(item: ThreadMessage): Promise<PGPVerificationKeys> {
     const senderEmail = item.sender_email.trim();
-    if (!senderEmail) return { armors: [], senderKeyCount: 0, senderEmail: "" };
-    if (!securityPlugin) return { armors: [], senderKeyCount: 0, senderEmail };
+    if (!senderEmail) return { armors: [], learned: false, senderKeyCount: 0, senderEmail: "" };
+    if (!securityPlugin) return { armors: [], learned: false, senderKeyCount: 0, senderEmail };
     try {
       const data = await securityPlugin.publicKeys([senderEmail], true);
-      const armors = (data.keys || []).map((key) => key.public_key_armored).filter(Boolean);
+      // One key the reader chose settles whose signature is asked for, and the
+      // learned ones are left out: a match with those would soften a mismatch.
+      const chosen = (data.keys || []).filter((key) => (key.source_kind || "").toLowerCase() !== learnedKeySource);
+      const armors = (chosen.length > 0 ? chosen : data.keys || []).map((key) => (key.public_key_armored || "").trim());
       return {
-        armors: Array.from(new Set(armors.map((armor) => armor.trim()).filter(Boolean))),
+        armors: Array.from(new Set(armors.filter(Boolean))),
+        learned: chosen.length === 0,
         senderKeyCount: data.keys?.length || 0,
         senderEmail
       };
     } catch (err) {
-      return { armors: [], senderKeyCount: 0, senderEmail, loadError: messageFromError(err) };
+      return { armors: [], learned: false, senderKeyCount: 0, senderEmail, loadError: messageFromError(err) };
     }
   }
 

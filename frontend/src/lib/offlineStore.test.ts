@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  clearOfflineMail,
   clearOfflineUser,
   clearOtherOfflineUsers,
   deleteOfflineEntries,
@@ -21,6 +22,16 @@ describe("offlineStore", () => {
     restore = useMemoryOfflineStoreForTests();
   });
   afterEach(() => restore());
+
+  it("drops everybody's mail but not what waits to be sent when nobody is signed in", async () => {
+    await saveOfflineEntry(1, "message", "42", { subject: "mine" });
+    await saveOfflineEntry(2, "calendar-events", "week", []);
+    await saveOfflineEntry(1, "calendar-outbox", "draft", { title: "later" });
+    await clearOfflineMail();
+    expect(await loadOfflineEntry(1, "message", "42")).toBeNull();
+    expect(await loadOfflineEntry(2, "calendar-events", "week")).toBeNull();
+    expect((await loadOfflineEntry(1, "calendar-outbox", "draft"))?.data).toEqual({ title: "later" });
+  });
 
   it("reads back only the user that stored an entry", async () => {
     expect(await saveOfflineEntry(1, "message", "42", { subject: "mine" })).toBe(true);

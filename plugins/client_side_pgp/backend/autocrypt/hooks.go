@@ -7,6 +7,7 @@ import (
 	"net/textproto"
 	"strings"
 
+	"rolltop/backend/mailparse"
 	"rolltop/backend/plugins"
 	"rolltop/backend/store"
 	"rolltop/plugins/client_side_pgp/backend/keystore"
@@ -67,11 +68,14 @@ func ImportIncomingMessage(ctx context.Context, db *store.Store, userID int64, r
 	if !strings.EqualFold(store.NormalizeContactEmail(header.Addr), sender) {
 		return nil
 	}
+	if mailparse.DMARCFailed(msg.Header) {
+		return nil
+	}
 	return keystore.SaveAutocryptContactKey(ctx, db, userID, keystore.ContactPublicKeyInput{
 		Email:            header.Addr,
 		Label:            header.Addr,
 		PublicKeyArmored: header.PublicKey,
-		SourceKind:       "autocrypt",
+		SourceKind:       keystore.LearnedKeySource,
 		SourceDetail:     header.Addr,
 	})
 }

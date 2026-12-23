@@ -12,6 +12,7 @@ import (
 	"time"
 
 	mmcrypto "rolltop/backend/crypto"
+	"rolltop/backend/netguard"
 	"rolltop/backend/search"
 	"rolltop/backend/store"
 	"rolltop/backend/syncer"
@@ -632,6 +633,22 @@ func (s *Server) googleConnectionForAccount(ctx context.Context, userID, connect
 	return connection, "", nil
 }
 
+// loginEndpoint is where a stored password is sent and how. A saved password
+// belongs to the endpoint it was entered for: carrying it over to another one
+// would hand it to whoever runs that server, and the person at the keyboard may
+// know nothing but an open session.
+type loginEndpoint struct {
+	host     string
+	port     int
+	username string
+	useTLS   bool
+}
+
+func (e loginEndpoint) same(other loginEndpoint) bool {
+	return strings.EqualFold(strings.TrimSpace(e.host), strings.TrimSpace(other.host)) && e.port == other.port &&
+		strings.TrimSpace(e.username) == strings.TrimSpace(other.username) && e.useTLS == other.useTLS
+}
+
 // saveMailAccountFromInput normalizes account form data, preserves encrypted
 // passwords when the user leaves password fields blank, and returns friendly
 // validation text when the current master key cannot decrypt a saved password.
@@ -706,6 +723,13 @@ func (s *Server) saveMailAccountFromInput(ctx context.Context, userID int64, in 
 			// reuse the empty password an OAuth row stores.
 			return store.MailAccount{}, "Enter an IMAP password to switch this account off Google sign-in.", store.ErrNotFound
 		}
+		if !in.UseTLS && !netguard.LocalHost(in.Host) {
+			return store.MailAccount{}, "Turn on TLS for this server (usually port 993). A password is only sent unencrypted to a server on your own network.", store.ErrNotFound
+		}
+		imapLogin := loginEndpoint{in.Host, in.Port, in.Username, in.UseTLS}
+		if in.Password == "" && existingErr == nil && !imapLogin.same(loginEndpoint{existing.Host, existing.Port, existing.Username, existing.UseTLS}) {
+			return store.MailAccount{}, "Enter the IMAP password again to change the server, port, username or encryption.", store.ErrNotFound
+		}
 		if in.Password == "" && existingErr == nil {
 			if _, err := mmcrypto.DecryptString(s.masterKey, existing.EncryptedPassword); err != nil {
 				return store.MailAccount{}, "Saved IMAP password cannot be decrypted with the current master key. Re-enter the IMAP password.", err
@@ -720,8 +744,17 @@ func (s *Server) saveMailAccountFromInput(ctx context.Context, userID int64, in 
 		} else {
 			return store.MailAccount{}, "IMAP password is required for a new account.", store.ErrNotFound
 		}
-		if in.SMTPPassword == "" && existingErr == nil {
-			encryptedSMTP = existing.EncryptedSMTPPassword
+		if in.SMTPPassword == "" && !in.SMTPSameAsIMAP && existingErr == nil {
+			smtpLogin := loginEndpoint{
+				firstNonEmpty(strings.TrimSpace(in.SMTPHost), in.Host), in.SMTPPort,
+				firstNonEmpty(strings.TrimSpace(in.SMTPUsername), in.Username), in.SMTPUseTLS,
+			}
+			switch {
+			case smtpLogin.same(loginEndpoint{existing.SMTPHost, existing.SMTPPort, existing.SMTPUsername, existing.SMTPUseTLS}):
+				encryptedSMTP = existing.EncryptedSMTPPassword
+			case in.Password == "":
+				return store.MailAccount{}, "Enter the password again to change the outgoing server, port, username or encryption.", store.ErrNotFound
+			}
 		}
 		if encryptedSMTP == "" && in.SMTPPassword == "" {
 			encryptedSMTP = encrypted
@@ -964,6 +997,11 @@ func (s *Server) apiSMTPAccount(w http.ResponseWriter, r *http.Request) {
 		// fails at the next send.
 		if existing.UsesGoogleOAuth() && in.Password == "" {
 			writeAPIError(w, http.StatusBadRequest, "Enter a password to switch this server off Google sign-in.")
+			return
+		}
+		if existing.EncryptedPassword != "" && in.Password == "" &&
+			!(loginEndpoint{in.Host, in.Port, in.Username, in.UseTLS}).same(loginEndpoint{existing.Host, existing.Port, existing.Username, existing.UseTLS}) {
+			writeAPIError(w, http.StatusBadRequest, "Enter the SMTP password again to change the server, port, username or encryption.")
 			return
 		}
 		encrypted = existing.EncryptedPassword

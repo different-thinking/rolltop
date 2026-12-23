@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"rolltop/backend/mailparse"
 	"rolltop/backend/plugins"
 	"rolltop/backend/store"
 	"rolltop/backend/theme"
@@ -137,9 +138,9 @@ func (s *Server) pluginManifest(id string) (plugins.Manifest, bool) {
 	return plugins.Manifest{}, false
 }
 
-func (s *Server) senderVisual(ctx context.Context, userID int64, sender string) (apiSenderVisual, bool) {
+func (s *Server) senderVisual(ctx context.Context, userID int64, sender string, verified bool) (apiSenderVisual, bool) {
 	userDB, _ := s.store.UserDB(ctx, userID)
-	return s.senderVisualWithOptions(ctx, userID, sender, senderVisualOptions{
+	return s.senderVisualWithOptions(ctx, userID, sender, verified, senderVisualOptions{
 		userDB:          userDB,
 		bimiEnabled:     s.pluginEnabled(ctx, plugins.BIMIBrandIcons),
 		gravatarEnabled: s.pluginEnabled(ctx, plugins.GravatarSenderIcons),
@@ -183,8 +184,8 @@ func (s *Server) preloadSenderVisualOptions(ctx context.Context, userID int64, v
 			seenEmails[normalized] = true
 			emails = append(emails, email)
 		}
-		domain := strings.ToLower(senderDomainFromEmail(email))
-		if domain != "" && !seenDomains[domain] {
+		domain := brandDomain(senderDomainFromEmail(email))
+		if domain != "" && view.SenderVerified && !seenDomains[domain] {
 			seenDomains[domain] = true
 			domains = append(domains, domain)
 		}
@@ -314,12 +315,18 @@ func (s *Server) preloadSenderVisualOptions(ctx context.Context, userID int64, v
 	}
 }
 
-func (s *Server) senderVisualWithOptions(ctx context.Context, userID int64, sender string, opts senderVisualOptions) (apiSenderVisual, bool) {
+// senderVisualWithOptions picks the picture beside a sender. A brand's logo
+// needs verified: it vouches for the sender in a way initials do not, and the
+// From line alone would let anybody wear it.
+func (s *Server) senderVisualWithOptions(ctx context.Context, userID int64, sender string, verified bool, opts senderVisualOptions) (apiSenderVisual, bool) {
 	email := senderEmail(sender)
-	domain := senderDomainFromEmail(email)
+	domain := ""
+	if verified {
+		domain = brandDomain(senderDomainFromEmail(email))
+	}
 	cacheKey := ""
 	if opts.cache != nil {
-		cacheKey = strings.ToLower(email) + "|" + strings.ToLower(domain)
+		cacheKey = strings.ToLower(email) + "|" + domain
 		if entry, ok := opts.cache[cacheKey]; ok {
 			return entry.visual, entry.ok
 		}
@@ -387,6 +394,13 @@ func (s *Server) senderVisualWithOptions(ctx context.Context, userID int64, send
 		}
 	}
 	return cacheResult(apiSenderVisual{}, false)
+}
+
+// brandDomain is the domain a logo is looked up under: the registered one, never
+// the subdomain a message came from. A sender can give every recipient a
+// subdomain of their own, and the lookup would then report who opened the mail.
+func brandDomain(domain string) string {
+	return mailparse.RegisteredSite(strings.ToLower(strings.Trim(strings.TrimSpace(domain), ".")))
 }
 
 func contactIconSenderVisual(icon store.ContactIcon) apiSenderVisual {

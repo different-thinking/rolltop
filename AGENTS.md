@@ -228,7 +228,9 @@ site and in review.
   and when another user signs in: the mail list pages in `localStorage`
   (`mailSnapshot.ts`), opened and warmed threads and calendar windows in
   IndexedDB (`lib/offlineStore.ts`, bounded per user and per kind in entries
-  and in bytes, oldest first), and the app shell the service worker keeps for
+  and in bytes, oldest first; dropped as well once the server answers that
+  nobody is signed in, `clearOfflineMail`, so ending a lost device's session
+  clears it the next time it is online), and the app shell the service worker keeps for
   a navigation the network cannot answer (`sw.js`, `SHELL_CACHE`). Four rules
   keep that honest. A saved copy answers only a request the browser could not
   deliver (`isNetworkError`, a fetch `TypeError`), never one the server
@@ -247,7 +249,7 @@ site and in review.
   none (the login page) deletes it, and `forgetUserMail` tells the worker to
   drop it (`rolltop:offline-clear`) before the sign-out request can fail - the
   server marks the shell `Vary: *` so the worker stores a Response rebuilt from
-  its text, and the assets it names are pinned against the asset cache's
+  its text and the page's own security headers (`SHELL_HEADERS`), and the assets it names are pinned against the asset cache's
   eviction, because a shell whose script was evicted starts to a blank page.
   Exactly one write queues: **creating a calendar event**
   (`lib/calendarOutbox.ts`), because a create names no version to conflict
@@ -566,6 +568,37 @@ site and in review.
   offline copy and the prefetched neighbour render too. The route redirects to
   the sender's address only for a request that is a picture's (`asksForImage`),
   or it would be an open redirect under Rolltop's name.
+- **A saved mail password belongs to the server it was entered for**
+  (`loginEndpoint.same`). Changing host, port, user name or TLS of a mailbox or
+  an outgoing server asks for the password again, or whoever holds a session
+  could have it sent to a server of their own. A password never travels without
+  TLS to a server outside the local network (`netguard.LocalHost`).
+- **What a mail server announces is not what Rolltop allocates.** go-imap takes
+  a literal's size from the server, so every connection is made by
+  `newBoundedClient`, which sets the limit through the client's unexported
+  reader (`TestLiteralLimitIsInForce` fails if a new version moves it) and
+  refuses any literal before login. SMTP replies are bounded per reply.
+  `ROLLTOP_BLOCK_PRIVATE_MAIL_SERVERS` is checked at dial time on the resolved
+  address (`netguard.MailDialControl`); new dialers to a server a user names
+  set it too.
+- **Helper programs and Office files read a sender's bytes on a budget**
+  (`backend/mailparse/extract_limits.go`): bounded output, inflated size and
+  time per message, and a helper starts with an empty environment. The server
+  marks itself undumpable (`procguard.Protect`), because a helper runs as the
+  same user and could otherwise read the master key out of `/proc`.
+- **A logo or a trusted sender is only as good as the From line.** A brand logo
+  is drawn and looked up only for mail whose receiving server reported a DMARC
+  pass under its own name (`senderDomainVerified`), always for the registered
+  domain - a subdomain can be one per recipient. "Always show images from this
+  sender" does not apply to mail with a DMARC fail. A pass needs proof of who
+  wrote it, a fail does not (`mailparse.DMARCFailed`).
+- **A PGP key that came with a mail proves nothing about its sender.** A learned
+  key (`keystore.LearnedKeySource`) is stored only for an address without one,
+  never replaces another, and a signature matching it reads "Key not confirmed",
+  not "verified". Saving a key through the API is the reader's act and marks it
+  chosen (`ChosenKeySource`). A blob URL is a document of this origin: attachments
+  of a decrypted message get an image type or none, and only `img` may point at
+  them.
 - Do not log app passwords, IMAP passwords, OAuth access or refresh tokens,
   authorization codes, session tokens, or raw message bodies.
 - **The SMTP conversation is recorded and shown to the user whose mail it is**
@@ -1922,6 +1955,10 @@ not in the plugin the test builds, so 14 tests fail with "plugin was built with
 a different version of package rolltop/plugins/client_side_pgp/schema". If
 coverage is ever wanted again, the plugin-loading tests have to be guarded with
 `testing.CoverMode()` first.
+
+Dependabot (`.github/dependabot.yml`) proposes updates weekly for Go, npm,
+Android, the images and the workflows; its pull requests pass the same checks and
+are merged by a person. PostgreSQL and Node majors are left out on purpose.
 
 `release` does the expensive packaging — Android APK, Docker image, GHCR push,
 binaries, godoc — and runs only for `v*` tags and manual dispatch. Deployments

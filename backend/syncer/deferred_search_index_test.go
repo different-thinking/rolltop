@@ -111,10 +111,9 @@ func TestStoreFetchedMessageDefersAttachmentSearchExtraction(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "pdftotext-called")
 	binDir := t.TempDir()
 	pdftotext := filepath.Join(binDir, "pdftotext")
-	if err := os.WriteFile(pdftotext, []byte("#!/bin/sh\n: > \"$ROLLTOP_TEST_PDF_MARKER\"\nprintf deferredattachmenttoken\n"), 0o700); err != nil {
+	if err := os.WriteFile(pdftotext, []byte("#!/bin/sh\n: > '"+marker+"'\nprintf deferredattachmenttoken\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ROLLTOP_TEST_PDF_MARKER", marker)
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	raw := []byte("From: sender@example.test\r\n" +

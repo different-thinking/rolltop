@@ -308,6 +308,8 @@ export type ThreadMessage = {
   sender_name: string;
   sender_email: string;
   sender_initial: string;
+  /** The receiving server proved the From domain (DMARC). */
+  sender_verified?: boolean;
   sender_visual?: SenderVisual;
   recipient_line: string;
   snippet: string;

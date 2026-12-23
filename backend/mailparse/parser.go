@@ -17,7 +17,6 @@ import (
 	"net/mail"
 	"net/textproto"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -41,13 +40,9 @@ const (
 	maxOfficeAttachmentBytes = 32 * 1024 * 1024
 	maxOfficeSearchTextBytes = 1024 * 1024
 	pdfExtractionTimeout     = 10 * time.Second
-	officeExtractionTimeout  = 10 * time.Second
 )
 
-var (
-	pdfTextExtractor = extractPDFTextWithPdftotext
-	docTextExtractor = extractDOCTextWithExternalTool
-)
+var pdfTextExtractor = extractPDFTextWithPdftotext
 
 // Attachment is a decoded MIME part that may be indexed, displayed, or downloaded.
 type Attachment struct {
@@ -72,6 +67,8 @@ type Attachment struct {
 type extractedText struct {
 	once sync.Once
 	text string
+	// budget is shared by the attachments of one message.
+	budget *extractionBudget
 }
 
 // SearchableText extracts bounded text from attachments that are safe and useful
@@ -86,7 +83,7 @@ func (a Attachment) SearchableText() string {
 	if a.extracted == nil {
 		return a.searchableText()
 	}
-	a.extracted.once.Do(func() { a.extracted.text = a.searchableText() })
+	a.extracted.once.Do(func() { a.extracted.text = a.extracted.budget.spend(a.searchableText) })
 	return a.extracted.text
 }
 
@@ -121,13 +118,6 @@ func (a Attachment) searchableText() string {
 		}
 		return normalizeText(string(limitBytes([]byte(text), maxOfficeSearchTextBytes)))
 	}
-	if isSearchableDOCType(mediaType, ext) {
-		text, err := docTextExtractor(a.Data)
-		if err != nil {
-			return ""
-		}
-		return normalizeText(string(limitBytes([]byte(text), maxOfficeSearchTextBytes)))
-	}
 	if isSearchableTextType(mediaType, ext) {
 		return normalizeText(string(limitBytes(a.Data, maxAttachmentSearchBytes)))
 	}
@@ -136,17 +126,19 @@ func (a Attachment) searchableText() string {
 
 // ParsedMessage is the normalized output from parsing a raw RFC822 message.
 type ParsedMessage struct {
-	MessageID   string
-	InReplyTo   string
-	References  string
-	Subject     string
-	From        string
-	To          string
-	CC          string
-	Date        time.Time
-	Text        string
-	HTML        string
-	Files       []Attachment
+	MessageID  string
+	InReplyTo  string
+	References string
+	Subject    string
+	From       string
+	To         string
+	CC         string
+	Date       time.Time
+	Text       string
+	HTML       string
+	Files      []Attachment
+	// extraction is the reading time Files share; see extractionBudget.
+	extraction  *extractionBudget
 	IsEncrypted bool
 	IsSigned    bool
 	// HasAutocryptHeader records whether the top-level message carried an
@@ -389,13 +381,16 @@ func parsePart(header textproto.MIMEHeader, body io.Reader, parsed *ParsedMessag
 	}
 	contentID := strings.Trim(header.Get("Content-ID"), "<>")
 	if filename != "" || strings.EqualFold(disposition, "attachment") || isCIDReferencedPart(contentID, mediaType) {
+		if parsed.extraction == nil {
+			parsed.extraction = &extractionBudget{left: maxMessageExtractionTime}
+		}
 		parsed.Files = append(parsed.Files, Attachment{
 			Filename:    decodedHeader(filename),
 			ContentType: mediaType,
 			ContentID:   contentID,
 			IsInline:    isInlineMIMEFile(disposition, mediaType, contentID),
 			Data:        decoded,
-			extracted:   &extractedText{},
+			extracted:   &extractedText{budget: parsed.extraction},
 		})
 		return nil
 	}
@@ -829,15 +824,6 @@ func isSearchableDOCXType(mediaType, ext string) bool {
 	return mediaType == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" || ext == ".docx"
 }
 
-func isSearchableDOCType(mediaType, ext string) bool {
-	switch mediaType {
-	case "application/msword", "application/vnd.ms-word", "application/x-msword":
-		return true
-	default:
-		return ext == ".doc"
-	}
-}
-
 func isSearchableODSType(mediaType, ext string) bool {
 	return mediaType == "application/vnd.oasis.opendocument.spreadsheet" || ext == ".ods"
 }
@@ -864,16 +850,11 @@ func extractPDFTextWithPdftotext(data []byte) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), pdfExtractionTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "pdftotext", "-enc", "UTF-8", "-layout", tmpName, "-")
-	cmd.Stderr = io.Discard
-	out, err := cmd.Output()
-	if ctx.Err() != nil {
-		return "", ctx.Err()
-	}
+	out, err := runTextHelper(ctx, maxPDFSearchTextBytes, "pdftotext", "-enc", "UTF-8", "-layout", tmpName, "-")
 	if err != nil {
 		return "", err
 	}
-	return string(limitBytes(out, maxPDFSearchTextBytes)), nil
+	return string(out), nil
 }
 
 func extractDOCXText(data []byte) (string, error) {
@@ -896,6 +877,8 @@ func extractOfficeZipText(data []byte, includePart func(string) bool, textElemen
 		return "", err
 	}
 	var out strings.Builder
+	left := int64(maxOfficeInflatedBytes)
+	deadline := time.Now().Add(officeExtractionTime)
 	for _, file := range reader.File {
 		name := strings.ToLower(file.Name)
 		if !includePart(name) {
@@ -905,8 +888,12 @@ func extractOfficeZipText(data []byte, includePart func(string) bool, textElemen
 		if err != nil {
 			return "", err
 		}
-		err = appendOfficeXMLText(&out, io.LimitReader(rc, maxOfficeAttachmentBytes), textElements)
+		err = appendOfficeXMLText(&out, boundedReader{r: rc, left: &left, deadline: deadline}, textElements)
 		closeErr := rc.Close()
+		if errors.Is(err, errExtractionBudget) {
+			// What was read is indexed; the rest of the document is not.
+			break
+		}
 		if err != nil {
 			return "", err
 		}
@@ -980,52 +967,6 @@ func appendOfficeText(out *strings.Builder, value string) {
 		value = string(limitBytes([]byte(value), remaining))
 	}
 	out.WriteString(value)
-}
-
-func extractDOCTextWithExternalTool(data []byte) (string, error) {
-	if len(data) == 0 {
-		return "", nil
-	}
-	if len(data) > maxOfficeAttachmentBytes {
-		return "", errors.New("doc attachment too large for search extraction")
-	}
-	tmp, err := os.CreateTemp("", "rolltop-doc-*.doc")
-	if err != nil {
-		return "", err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return "", err
-	}
-	if err := tmp.Close(); err != nil {
-		return "", err
-	}
-	commands := [][]string{
-		{"antiword", "-m", "UTF-8.txt", tmpName},
-		{"catdoc", "-w", tmpName},
-	}
-	var lastErr error
-	for _, args := range commands {
-		ctx, cancel := context.WithTimeout(context.Background(), officeExtractionTimeout)
-		cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-		cmd.Stderr = io.Discard
-		out, err := cmd.Output()
-		if ctx.Err() != nil {
-			cancel()
-			return "", ctx.Err()
-		}
-		cancel()
-		if err == nil {
-			return string(limitBytes(out, maxOfficeSearchTextBytes)), nil
-		}
-		lastErr = err
-	}
-	if lastErr != nil {
-		return "", lastErr
-	}
-	return "", errors.New("doc text extractor unavailable")
 }
 
 func isSearchableTextType(mediaType, ext string) bool {

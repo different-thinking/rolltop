@@ -235,11 +235,14 @@ type viewData struct {
 }
 
 type threadMessageView struct {
-	Message                  store.MessageRecord
-	Attachments              []store.Attachment
-	InlineAttachments        []store.Attachment
-	HeaderDetails            []messageHeaderDetail
-	SecurityIndicators       messageSecurityIndicators
+	Message            store.MessageRecord
+	Attachments        []store.Attachment
+	InlineAttachments  []store.Attachment
+	HeaderDetails      []messageHeaderDetail
+	SecurityIndicators messageSecurityIndicators
+	// SenderVerified says the receiving server proved the From domain; see
+	// senderDomainVerified.
+	SenderVerified           bool
 	OneClickUnsub            bool
 	OneClickSentAt           time.Time
 	AttachmentMatches        []string

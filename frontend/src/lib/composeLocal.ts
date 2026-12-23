@@ -4,6 +4,8 @@
 import { stableHash } from "./senderIdentity";
 
 const recoveryVersion = 1;
+const recoveryPrefix = `rolltop.compose.recovery.v${recoveryVersion}.`;
+const templatePrefix = `rolltop.compose.templates.v${recoveryVersion}.`;
 const maxRecipientLength = 16_000;
 const maxSubjectLength = 2_000;
 const maxBodyLength = 200_000;
@@ -33,8 +35,46 @@ export type LocalComposeTemplate = Pick<LocalComposeContent, "subject" | "body" 
   updatedAt: number;
 };
 
+// The user whose recoveries a sign-out dropped. The composer saves once more as
+// it closes, and it closes after the sign-out: that save would put back what was
+// just removed.
+let forgottenUserID = 0;
+
+/** forgetComposeRecoveries drops one user's unsent text - a sign-out. Their
+ * templates stay until somebody else signs in: they exist nowhere else. */
+export function forgetComposeRecoveries(userID: number): void {
+  if (userID <= 0) return;
+  forgottenUserID = userID;
+  removeComposeKeys((key) => key.startsWith(`${recoveryPrefix}${userID}.`));
+}
+
+/** retainComposeUser drops the recoveries and templates of everybody but the
+ * user who signed in. */
+export function retainComposeUser(userID: number): void {
+  if (userID <= 0) return;
+  forgottenUserID = 0;
+  const templates = templateStorageKey(userID);
+  removeComposeKeys((key) =>
+    (key.startsWith(recoveryPrefix) && !key.startsWith(`${recoveryPrefix}${userID}.`)) ||
+    (key.startsWith(templatePrefix) && key !== templates)
+  );
+}
+
+function removeComposeKeys(matches: (key: string) => boolean): void {
+  const found: string[] = [];
+  try {
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index) || "";
+      if (matches(key)) found.push(key);
+    }
+  } catch {
+    return;
+  }
+  found.forEach(removeLocalStorageItem);
+}
+
 export function composeRecoveryStorageKey(userID: number, context: string): string {
-  return `rolltop.compose.recovery.v${recoveryVersion}.${userID}.${stableContextHash(context)}`;
+  return `${recoveryPrefix}${userID}.${stableContextHash(context)}`;
 }
 
 export function loadComposeRecovery(userID: number, context: string): LocalComposeRecovery | null {
@@ -59,7 +99,7 @@ export function loadComposeRecovery(userID: number, context: string): LocalCompo
 }
 
 export function saveComposeRecovery(userID: number, context: string, content: LocalComposeContent): boolean {
-  if (userID <= 0) return false;
+  if (userID <= 0 || userID === forgottenUserID) return false;
   const recovery: LocalComposeRecovery = {
     version: recoveryVersion,
     updatedAt: Date.now(),
@@ -151,11 +191,11 @@ export function saveComposeTemplates(userID: number, templates: LocalComposeTemp
 }
 
 function templateStorageKey(userID: number): string {
-  return `rolltop.compose.templates.v${recoveryVersion}.${userID}`;
+  return `${templatePrefix}${userID}`;
 }
 
 function composeRecoveryEntries(userID: number, keepKey: string): Array<{ key: string; updatedAt: number }> {
-  const prefix = `rolltop.compose.recovery.v${recoveryVersion}.${userID}.`;
+  const prefix = `${recoveryPrefix}${userID}.`;
   const entries: Array<{ key: string; updatedAt: number }> = [];
   try {
     for (let index = 0; index < localStorage.length; index += 1) {

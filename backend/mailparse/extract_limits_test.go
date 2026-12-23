@@ -1,0 +1,164 @@
+package mailparse
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+func helperScript(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "helper")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestTextHelperDoesNotSeeTheServersEnvironment(t *testing.T) {
+	t.Setenv("ROLLTOP_MASTER_KEY", "not-for-helpers")
+	t.Setenv("DATABASE_URL", "also-not-for-helpers")
+	out, err := runTextHelper(context.Background(), 1<<16, helperScript(t, "env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), "not-for-helpers") {
+		t.Fatalf("helper environment carries server settings:\n%s", out)
+	}
+	if !strings.Contains(string(out), "PATH=") {
+		t.Fatalf("helper environment has no PATH:\n%s", out)
+	}
+}
+
+func TestTextHelperOutputIsBoundedWhileItIsRead(t *testing.T) {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	started := time.Now()
+	out, err := runTextHelper(context.Background(), 1<<20, helperScript(t, "while :; do echo 0123456789012345678901234567890123456789; done"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	if len(out) != 1<<20 {
+		t.Fatalf("output = %d bytes, want the limit", len(out))
+	}
+	if took := time.Since(started); took > 30*time.Second {
+		t.Fatalf("an endless helper was read for %s", took)
+	}
+	if grown := after.TotalAlloc - before.TotalAlloc; grown > 32<<20 {
+		t.Fatalf("reading a bounded output allocated %d bytes", grown)
+	}
+}
+
+func TestTextHelperStopsAtTheDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	if _, err := runTextHelper(ctx, 1<<10, helperScript(t, "sleep 8; :")); err == nil {
+		t.Fatal("a helper past its deadline reported success")
+	}
+	if took := time.Since(started); took > 5*time.Second {
+		t.Fatalf("helper outlived its deadline by %s", took)
+	}
+}
+
+// officeZip builds a document whose first part holds text and whose other parts
+// unpack to far more than they weigh.
+func officeZip(t *testing.T, padding int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	write := func(name string, parts ...io.Reader) {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.Copy(w, io.MultiReader(parts...)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("word/document.xml", strings.NewReader("<w:document><w:t>needle</w:t></w:document>"))
+	for i := range padding {
+		write("word/header"+string(rune('a'+i))+".xml",
+			strings.NewReader("<w:hdr>"), strings.NewReader(strings.Repeat("<w:p></w:p>", 1<<20)), strings.NewReader("</w:hdr>"))
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestOfficeDocumentIsBoundedAcrossItsParts(t *testing.T) {
+	left := int64(maxOfficeInflatedBytes)
+	reader := boundedReader{r: strings.NewReader(strings.Repeat("x", 64)), left: &left, deadline: time.Now().Add(time.Minute)}
+	if n, err := io.Copy(io.Discard, reader); err != nil || n != 64 || left != maxOfficeInflatedBytes-64 {
+		t.Fatalf("shared allowance: n=%d err=%v left=%d", n, err, left)
+	}
+
+	data := officeZip(t, 12) // about 130 MB unpacked
+	text, err := extractDOCXText(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text != "needle" {
+		t.Fatalf("text = %q, want what was read before the limit", text)
+	}
+	left = 0
+	if _, err := io.Copy(io.Discard, reader); err != errExtractionBudget {
+		t.Fatalf("a spent allowance answered %v", err)
+	}
+}
+
+func TestAttachmentsOfOneMessageShareTheirReadingTime(t *testing.T) {
+	original := pdfTextExtractor
+	defer func() { pdfTextExtractor = original }()
+	calls := 0
+	pdfTextExtractor = func([]byte) (string, error) { calls++; return "text", nil }
+
+	raw := "From: a@example.test\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n" +
+		"--b\r\nContent-Type: application/pdf; name=one.pdf\r\n\r\n%PDF\r\n" +
+		"--b\r\nContent-Type: application/pdf; name=two.pdf\r\n\r\n%PDF\r\n--b--\r\n"
+	parsed, err := Parse([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Files) != 2 {
+		t.Fatalf("files = %d", len(parsed.Files))
+	}
+	if parsed.Files[0].extracted.budget != parsed.Files[1].extracted.budget {
+		t.Fatal("attachments of one message do not share a budget")
+	}
+	parsed.extraction.left = 0
+	calls = 0
+	files := []Attachment{{Filename: "x.pdf", Data: []byte("%PDF"), extracted: &extractedText{budget: parsed.extraction}}}
+	if got := files[0].SearchableText(); got != "" || calls != 0 {
+		t.Fatalf("a spent budget still read an attachment: %q, %d calls", got, calls)
+	}
+}
+
+// A .doc needs a parser for a format nobody maintains one for, and it would run
+// on mail nobody has opened. The file stays an attachment; its text is not read.
+func TestLegacyWordDocumentIsNotHandedToAProgram(t *testing.T) {
+	bin := t.TempDir()
+	marker := filepath.Join(bin, "called")
+	for _, name := range []string{"antiword", "catdoc"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n: > '"+marker+"'\necho text\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	text := Attachment{Filename: "legacy.doc", ContentType: "application/msword", Data: []byte("doc")}.SearchableText()
+	if text != "" {
+		t.Fatalf("searchable text = %q", text)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("an external program read the document")
+	}
+}
