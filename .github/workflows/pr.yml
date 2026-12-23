@@ -161,7 +161,7 @@ jobs:
         uses: actions/checkout@v5
 
       - name: Set Up Go
-        uses: actions/setup-go@v6.4.0
+        uses: actions/setup-go@v7.1.0
         with:
           # The newest patch release, like the golang:1.26-alpine image that is
           # deployed; go.mod names only the oldest version that will do.
