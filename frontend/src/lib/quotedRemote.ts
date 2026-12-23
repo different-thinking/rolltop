@@ -16,42 +16,61 @@ const localReference = /^\s*(?:data|cid|blob):/i;
 // A backslash is an escape, which can spell url( without the letters.
 const fetchingStyle = /\\|url|image|src\s*\(/i;
 
-/** parkQuotedRemoteContent takes the references a browser would fetch out of the
- * quoted and forwarded blocks. Call it before the markup enters the page. */
+// A draft may have been started in another mail client, which marks what it
+// quotes in its own way.
+const quoteSelector = `${quotedSourceSelector}, blockquote, .gmail_quote, .yahoo_quoted, .moz-forward-container`;
+// Outlook puts a marker in front of the quoted message instead of a block
+// around it: everything behind it is quoted.
+const quoteStartSelector = "#divRplyFwdMsg, #appendonsend";
+
+/** parkQuotedRemoteContent takes the references a browser would fetch out of
+ * quoted and forwarded mail. Call it before the markup enters the page. */
 export function parkQuotedRemoteContent(root: ParentNode): void {
-  for (const block of Array.from(root.querySelectorAll(quotedSourceSelector))) {
-    for (const element of [block, ...Array.from(block.querySelectorAll("*"))]) {
-      for (const name of fetchingAttributes) {
-        const value = element.getAttribute(name);
-        // Every candidate of a srcset is an address of its own, so its first one
-        // being local says nothing about the rest.
-        if (value === null || (name !== "srcset" && localReference.test(value))) continue;
-        park(element, name, value);
-      }
-      const style = element.getAttribute("style");
-      if (style !== null && fetchingStyle.test(style)) park(element, "style", style);
+  // Document order: a parent is always decided before what it contains, so every
+  // element is looked at once however deeply the quotes are nested.
+  const quoted = new Set<Node | null>();
+  for (const element of Array.from(root.querySelectorAll("*"))) {
+    if (element.matches(quoteStartSelector)) quoted.add(element.parentNode);
+    if (!quoted.has(element.parentNode) && !element.matches(quoteSelector)) continue;
+    quoted.add(element);
+    for (const name of fetchingAttributes) {
+      const value = element.getAttribute(name);
+      // Every candidate of a srcset is an address of its own, so its first one
+      // being local says nothing about the rest.
+      if (value === null || (name !== "srcset" && localReference.test(value))) continue;
+      element.setAttribute(parkedPrefix + name, value);
+      element.removeAttribute(name);
+    }
+    const style = element.getAttribute("style");
+    if (style !== null && fetchingStyle.test(style)) {
+      element.setAttribute(`${parkedPrefix}style`, joinStyles(element.getAttribute(`${parkedPrefix}style`), style));
+      element.removeAttribute("style");
     }
   }
-}
-
-function park(element: Element, name: string, value: string): void {
-  element.setAttribute(parkedPrefix + name, value);
-  element.removeAttribute(name);
 }
 
 /** restoreQuotedRemoteContent undoes it for the message that leaves. */
 export function restoreQuotedRemoteContent(root: ParentNode): void {
   for (const name of [...fetchingAttributes, "style"]) {
     for (const element of Array.from(root.querySelectorAll(`[${parkedPrefix}${name}]`))) {
-      const value = element.getAttribute(parkedPrefix + name) || "";
+      const parked = element.getAttribute(parkedPrefix + name) || "";
+      const current = element.getAttribute(name);
       element.removeAttribute(parkedPrefix + name);
+      if (name === "style") element.setAttribute(name, joinStyles(parked, current));
       // What the writer put there since is newer than what was parked.
-      if (!element.hasAttribute(name)) element.setAttribute(name, value);
+      else if (current === null) element.setAttribute(name, parked);
     }
   }
 }
 
+// The browser writes a style of its own onto an element while its text is
+// edited. The later declaration wins, so the newer one goes last.
+function joinStyles(older: string | null, newer: string | null): string {
+  if (!older || !newer) return older || newer || "";
+  return `${older.replace(/[;\s]+$/, "")}; ${newer}`;
+}
+
 /** hasParkedImages says whether the editor holds pictures it does not show. */
 export function hasParkedImages(root: ParentNode): boolean {
-  return root.querySelector(`img[${parkedPrefix}src]`) !== null;
+  return root.querySelector(`img[${parkedPrefix}src], img[${parkedPrefix}srcset]`) !== null;
 }

@@ -27,4 +27,19 @@ describe("attachments of a signed message", () => {
     expect(doc).toContain('href="cid:page@x"');
     expect(doc).toContain('href="https://example.test/"');
   });
+
+  // happy-dom loads no pictures, so what is watched is the rule itself: an
+  // element of the page fetches the pictures moved into it, a template does not.
+  it("never moves the decrypted markup into an element of the page", async () => {
+    const created: HTMLElement[] = [];
+    const createElement = document.createElement.bind(document);
+    vi.spyOn(document, "createElement").mockImplementation((name: string) => {
+      const element = createElement(name);
+      created.push(element);
+      return element;
+    });
+    const doc = await decryptedHTMLDoc('<p>Hi</p><img src="https://img.example.test/p.png">');
+    expect(doc).toContain('src="https://img.example.test/p.png"');
+    expect(created.filter((element) => element.tagName !== "TEMPLATE" && element.innerHTML.includes("<img"))).toEqual([]);
+  });
 });

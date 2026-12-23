@@ -557,18 +557,24 @@ site and in review.
   `application/octet-stream` under a sandboxing policy; the sender's own
   `Content-Type` never reaches the response. Markup that enters the app's own
   page rather than the sandboxed mail frame - quoted mail in the composer, a
-  signature - passes `sanitizeComposeHTML` on the server and `editorSafeHTML` in
-  the browser. Both are allowlists read with a parser; do not add a pattern that
+  signature - passes `sanitizeComposeHTML` on the server and `editorSafeHTML` or
+  `editorSafeContent`, the same gate handing over a tree, in the browser. Both are allowlists read with a parser; do not add a pattern that
   removes one more bad thing.
 - **Answering a message fetches nothing from its sender** (`lib/quotedRemote.ts`).
   The editor is part of the app's page, so a picture in quoted mail is loaded by
   the reader's own browser, past the message view's block. Everything written
   into the editor passes `composeEditorContent`, which parks the references of
-  quoted and forwarded blocks; `prepareComposeHTML` puts them back into what is
+  quoted and forwarded mail, whichever client quoted it; `prepareComposeHTML` puts them back into what is
   sent. Untrusted markup is taken apart in a `<template>` and nowhere else: an
   element created by the page loads the pictures put into it, attached or not.
 - **A `<link>` in a mail is a stylesheet or it is gone** (`removeLinkElements`):
   a connection hint is governed by no content policy.
+- **One reader decides where a tag of a mail ends and what it carries**
+  (`backend/htmltag`). The passes that block pictures, the block rules, the
+  image route and the "Show images" notice all ask it; a pattern of its own in
+  one of them sees another tag than the rest, and that picture is loaded from
+  the sender or held back without a word. A tag taken out of a body leaves
+  `removedTag`, or the text around it joins into one that was already filtered.
 - **A link in a previewed document opens a web page or a mail address, cut off
   from the app** (`lib/documentLinks.ts`). The PDF library opens outline entries
   with a bare `window.open` and has no setting for it, so the guard holds

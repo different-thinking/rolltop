@@ -16,13 +16,17 @@ export function documentLinkTarget(value: unknown): string {
  * app's own tab somewhere else. The library offers no setting for it. */
 export function guardDocumentLinks(win: Window): () => void {
   const original = win.open;
-  const guarded: typeof win.open = (url) => {
-    const target = documentLinkTarget(url);
-    if (target) original.call(win, target, "_blank", "noopener,noreferrer");
+  let released = false;
+  const guarded: typeof win.open = (url, target, features) => {
+    // Another guard may have been set on top of this one and still hold it.
+    if (released) return original.call(win, url, target, features);
+    const address = documentLinkTarget(url);
+    if (address) original.call(win, address, "_blank", "noopener,noreferrer");
     return null;
   };
   win.open = guarded;
   return () => {
+    released = true;
     if (win.open === guarded) win.open = original;
   };
 }

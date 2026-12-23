@@ -288,11 +288,11 @@ export function ComposeBox({
   const [savingDraft, setSavingDraft] = useState(false);
   const [resizing, setResizing] = useState(false);
   const [attachments, setAttachments] = useState<ComposeAttachment[]>([]);
+  // The quoted message has pictures the editor keeps parked.
+  const [quotedImagesHidden, setQuotedImagesHidden] = useState(false);
   // Large files waiting for the reader to answer whether they should be zipped,
   // and the ones being zipped right now. Neither is an attachment yet, so the
   // send and the draft wait for both.
-  // The quoted message has pictures the editor keeps parked.
-  const [quotedImagesHidden, setQuotedImagesHidden] = useState(false);
   const [zipOffer, setZipOffer] = useState<File[] | null>(null);
   const [zipping, setZipping] = useState<ZipInProgress[]>([]);
   const [fileDragActive, setFileDragActive] = useState(false);
@@ -598,6 +598,7 @@ export function ComposeBox({
 
   function handleEditorInput() {
     setEditorRevision((current) => current + 1);
+    setQuotedImagesHidden(editorRef.current !== null && hasParkedImages(editorRef.current));
   }
 
   function applyFormat(command: string, value?: string) {

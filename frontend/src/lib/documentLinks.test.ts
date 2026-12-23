@@ -23,4 +23,17 @@ describe("guardDocumentLinks", () => {
     release();
     expect(win.open).toBe(open);
   });
+
+  it("holds nothing back once overlapping guards are gone", () => {
+    const open = vi.fn(() => null);
+    const win = { open } as unknown as Window;
+    const first = guardDocumentLinks(win);
+    const second = guardDocumentLinks(win);
+    first();
+    win.open("/settings", "_blank");
+    expect(open).not.toHaveBeenCalled();
+    second();
+    win.open("/settings", "_self");
+    expect(open).toHaveBeenCalledWith("/settings", "_self", undefined);
+  });
 });

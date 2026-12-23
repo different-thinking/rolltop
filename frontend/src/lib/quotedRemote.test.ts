@@ -50,6 +50,40 @@ describe("parkQuotedRemoteContent", () => {
     expect(htmlOf(root)).not.toContain("data-rolltop-parked");
   });
 
+  it("knows the quotes of other mail clients", () => {
+    const image = '<img src="https://img.example.test/1">';
+    for (const html of [
+      `<blockquote type="cite">${image}</blockquote>`,
+      `<div class="gmail_quote"><div>${image}</div></div>`,
+      `<div class="moz-forward-container">${image}</div>`,
+      `<div><p>mine</p><div id="divRplyFwdMsg">From</div><div><p>${image}</p></div></div>`
+    ]) {
+      const root = content(html);
+      parkQuotedRemoteContent(root);
+      expect(htmlOf(root)).not.toMatch(/ src=/);
+      restoreQuotedRemoteContent(root);
+      expect(htmlOf(root)).toBe(html);
+    }
+    const mine = `<div>${image}<div id="divRplyFwdMsg">From</div></div>`;
+    const root = content(mine);
+    parkQuotedRemoteContent(root);
+    expect(htmlOf(root)).toBe(mine);
+  });
+
+  it("keeps the original style beside one the browser added", () => {
+    const root = content('<blockquote><p style="color:red;background:url(https://img.example.test/1);">a</p></blockquote>');
+    parkQuotedRemoteContent(root);
+    root.querySelector("p")?.setAttribute("style", "font-size: 13px");
+    restoreQuotedRemoteContent(root);
+    expect(root.querySelector("p")?.getAttribute("style")).toBe("color:red;background:url(https://img.example.test/1); font-size: 13px");
+  });
+
+  it("names a picture that only has a srcset", () => {
+    const root = content('<blockquote><img srcset="https://img.example.test/1 1x"></blockquote>');
+    parkQuotedRemoteContent(root);
+    expect(hasParkedImages(root)).toBe(true);
+  });
+
   it("does not touch what the writer added outside the quote", () => {
     const own = '<div><img src="https://me.example.test/logo.png"></div>';
     const root = content(own);
