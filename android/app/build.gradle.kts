@@ -61,11 +61,11 @@ kotlin {
 
 dependencies {
     implementation("androidx.activity:activity:1.10.1")
-    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.core:core-ktx:1.20.0")
     implementation("androidx.core:core-remoteviews:1.1.0")
     implementation("androidx.webkit:webkit:1.12.1")
-    implementation("androidx.work:work-runtime:2.11.2")
-    implementation("org.unifiedpush.android:connector:3.3.3")
+    implementation("androidx.work:work-runtime:2.12.0")
+    implementation("org.unifiedpush.android:connector:3.3.6")
     implementation("org.unifiedpush.android:embedded-fcm-distributor:3.1.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
