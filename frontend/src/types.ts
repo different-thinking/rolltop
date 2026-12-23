@@ -316,9 +316,9 @@ export type ThreadMessage = {
   has_autocrypt_header: boolean;
   /**
    * copy_ids names every physical message row this drawn message stands for,
-   * itself included. It is absent unless a mirrored label view (Gmail's All
-   * Mail) held a second copy that the thread hid behind this one, and read-state
-   * changes have to reach all of them.
+   * itself included. It is absent unless the thread hid a second copy of the same
+   * mail behind this one - a mirrored label view's (Gmail's All Mail), or the one
+   * the sender's account kept - and read-state changes have to reach all of them.
    */
   copy_ids?: number[];
   /**

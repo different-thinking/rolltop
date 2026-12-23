@@ -334,7 +334,7 @@ type apiThreadMessage struct {
 	// when it is set, instead of doing so for every message on every open.
 	HasAutocryptHeader bool `json:"has_autocrypt_header"`
 	// CopyIDs names every physical row this drawn message stands for, itself
-	// included. It is absent unless a mirrored label view's copy was hidden
+	// included. It is absent unless another copy of the same mail was hidden
 	// behind it, and marking the message unread has to reach all of them.
 	CopyIDs []int64 `json:"copy_ids,omitempty"`
 	// HasCalendar says the message carries a calendar object, such as an

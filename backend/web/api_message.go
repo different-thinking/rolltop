@@ -1167,18 +1167,18 @@ func (s *Server) apiSetMessageStarred(w http.ResponseWriter, r *http.Request, id
 		s.serverError(w, r, err)
 		return
 	}
-	// A mirrored label view holds the same Gmail message a second time, and a
-	// thread draws the two as one row. \Flagged belongs to the message rather
-	// than to one of its labels, so the star has to reach the copy the reader
-	// cannot see: left behind, it keeps the conversation starred in the lists,
-	// which OR the flag across the copies, with no row left to clear it from.
+	// A mirrored label view holds the same Gmail message a second time, and so
+	// does the Sent folder of mail the reader wrote to themselves; a thread draws
+	// the copies as one row. The star has to reach the copy the reader cannot
+	// see: left behind, it keeps the conversation starred in the lists, which OR
+	// the flag across the copies, with no row left to clear it from.
 	starIDs := []int64{msg.ID}
-	if copies, copyErr := s.store.LabelViewCopyIDsForMessage(r.Context(), cu.User.ID, msg.ID); copyErr != nil {
-		log.Printf("label view copies user_id=%d message_id=%d: %v", cu.User.ID, msg.ID, copyErr)
+	if copies, copyErr := s.store.ThreadCopyIDsForMessage(r.Context(), cu.User.ID, msg.ID); copyErr != nil {
+		log.Printf("thread copies user_id=%d message_id=%d: %v", cu.User.ID, msg.ID, copyErr)
 	} else {
 		for _, copyID := range copies {
 			if _, starErr := s.syncer.SetStarredForMessage(r.Context(), cu.User.ID, copyID, in.Starred); starErr != nil {
-				log.Printf("star label view copy user_id=%d message_id=%d: %v", cu.User.ID, copyID, starErr)
+				log.Printf("star thread copy user_id=%d message_id=%d: %v", cu.User.ID, copyID, starErr)
 				continue
 			}
 			starIDs = append(starIDs, copyID)
@@ -1396,13 +1396,13 @@ func (s *Server) threadViewsForMessagePeek(ctx context.Context, cu currentUser, 
 		}
 		stop()
 	}
-	// Every physical row is read above before any of them is hidden: a label
-	// view's copy is the same Gmail message, and leaving its \Seen behind would
+	// Every physical row is read above before any of them is hidden: a hidden
+	// copy is the same mail, and leaving its \Seen behind would
 	// keep the conversation unread in the list the reader just read it from.
 	if timing != nil {
 		stop = timing.measure(&timing.thread)
 	}
-	collapse, err := s.store.CollapseLabelViewCopies(ctx, cu.User.ID, threadMessages)
+	collapse, err := s.store.CollapseThreadCopies(ctx, cu.User.ID, msg.ID, threadMessages)
 	stop()
 	if err != nil {
 		return nil, msg, err

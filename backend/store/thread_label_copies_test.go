@@ -97,7 +97,7 @@ func (f *labelViewFixture) collapseThread(t *testing.T, msg MessageRecord) Threa
 	if err != nil {
 		t.Fatal(err)
 	}
-	collapse, err := f.db.CollapseLabelViewCopies(f.ctx, f.userID, thread)
+	collapse, err := f.db.CollapseThreadCopies(f.ctx, f.userID, msg.ID, thread)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestCollapseMergesReadAndStarStateOntoTheDrawnRow(t *testing.T) {
 
 // Starring a drawn message has to reach the copy behind it, so the lookup the
 // star handler uses names the view's row and nothing else.
-func TestLabelViewCopyIDsNamesTheViewCopy(t *testing.T) {
+func TestThreadCopyIDsNamesTheViewCopy(t *testing.T) {
 	f := newLabelViewFixture(t)
 	label := f.mailbox(t, "Rechnungen", "")
 	sent := time.Now().UTC().Truncate(time.Second)
@@ -274,7 +274,7 @@ func TestLabelViewCopyIDsNamesTheViewCopy(t *testing.T) {
 	f.storeCopy(t, label, "<invoice@crowdfarming.test>", "msgid:invoice", sent)
 	view := f.storeCopy(t, f.allMail, "<invoice@crowdfarming.test>", "msgid:invoice", sent)
 
-	copies, err := f.db.LabelViewCopyIDsForMessage(f.ctx, f.userID, inbox.ID)
+	copies, err := f.db.ThreadCopyIDsForMessage(f.ctx, f.userID, inbox.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +290,7 @@ func TestCollapseLeavesMessagesWithoutAMessageIDAlone(t *testing.T) {
 		{ID: 1, AccountID: 7, MailboxID: 100},
 		{ID: 2, AccountID: 7, MailboxID: 200},
 	}
-	collapse := collapseLabelViewCopies(messages, threadCopyGroups(messages), map[int64]bool{200: true})
+	collapse := collapseThreadCopies(messages, threadCopyGroups(messages), map[int64]threadCopyPlace{200: {LabelView: true}}, nil, 0)
 	if len(collapse.Messages) != 2 {
 		t.Fatalf("drawn = %v, want both rows", threadIDs(collapse.Messages))
 	}
@@ -304,7 +304,7 @@ func TestCollapseLeavesCopiesOfTwoAccountsAlone(t *testing.T) {
 		{ID: 1, AccountID: 7, MailboxID: 100, MessageIDHeader: "<x@test>"},
 		{ID: 2, AccountID: 8, MailboxID: 200, MessageIDHeader: "<x@test>"},
 	}
-	collapse := collapseLabelViewCopies(messages, threadCopyGroups(messages), map[int64]bool{200: true})
+	collapse := collapseThreadCopies(messages, threadCopyGroups(messages), map[int64]threadCopyPlace{200: {LabelView: true}}, nil, 0)
 	if len(collapse.Messages) != 2 {
 		t.Fatalf("drawn = %v, want both accounts' rows", threadIDs(collapse.Messages))
 	}

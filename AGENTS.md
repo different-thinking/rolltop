@@ -1336,15 +1336,28 @@ site and in review.
   thread showed both. `ListThreadMessagesForUser` keeps returning every physical
   row - read state, star state, mailbox filters in search, and conversation-level
   moves are all decided from it, and collapsing there took rows away from callers
-  that have to reach them. `Store.CollapseLabelViewCopies` runs in
+  that have to reach them. `Store.CollapseThreadCopies` runs in
   `threadViewsForMessageTimed` instead, *after* every row has been marked read,
   and only it decides what is drawn. The narrow rule: a row is hidden only
   because it sits in a view over a row the thread already draws. Real folders
   always survive - two of them are two places the reader filed the message - and
   a group that is nothing but views still draws one, because archived Gmail mail
   carries no label at all and hiding the last copy of a message is never right.
-  Copies two accounts hold are two deliveries and stay with the detection in
+  Copies two accounts received are two deliveries and stay with the detection in
   `message_duplicates.go` that judges who was addressed.
+- **The copy the sender kept is not a second delivery, so a thread folds it into
+  the one that arrived** (`foldSenderCopies`). Mail the reader sends from one of
+  their accounts to another, or to themselves, is in Sent and in an Inbox under
+  one Message-ID, and the thread drew it twice while the list counted it once.
+  Detection cannot answer this: it never hides mail in Sent, and must not, or it
+  leaves the Sent list too. Four properties keep the fold honest. Only a row in
+  Sent, or in a label view and from one of that account's own addresses, is a
+  sender's copy. It folds with exactly **one** delivery, so two folders the
+  receiver filed the mail in both stay. The delivery has to name the same sender,
+  because a Message-ID is the sender's to choose. And the row the reader
+  **opened** is the one drawn, whichever end it is: Delete and Archive act on the
+  drawn row's folder, and deleting a mail opened from Sent must not take it out
+  of another account's Inbox.
 - **A drawn message has to name the rows it stands for.**
   `ThreadCopyCollapse.CopyIDs` reaches the client as `copy_ids`, and
   `markThreadUnread` marks all of them: the rows are one Gmail message, and
@@ -1358,8 +1371,7 @@ site and in review.
   hidden rows' state merged the way `dedupeConversationMessages` merges it - read
   only when every copy is read, starred when any of them is - or the thread would
   contradict the conversation row that was clicked to reach it. A star set on a
-  drawn message fans out to the hidden copies (`LabelViewCopyIDsForMessage`):
-  `\Flagged` belongs to the Gmail message rather than to one of its labels, and a
+  drawn message fans out to the hidden copies (`ThreadCopyIDsForMessage`): a
   star left on a row nothing draws is one the lists keep showing and the reader
   cannot clear.
 - **Do not collapse copies on the conversation path.** `summarizeConversation`
