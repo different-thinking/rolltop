@@ -52,6 +52,9 @@ const pendingRequests = new Map<string, { resolve: (value: unknown) => void; rej
 const shareLoads = new Map<string, Promise<File[]>>();
 const MAX_SHARED_FILE_COUNT = 32;
 const MAX_SHARED_UPLOAD_BYTES = 80 * 1024 * 1024;
+
+/** SharedFileTooLargeError says the app's files exceed what the caller takes. */
+export class SharedFileTooLargeError extends Error {}
 const MAX_NATIVE_CONTACT_RESULTS = 8;
 const MAX_NATIVE_CONTACT_QUERY_CHARS = 100;
 let attachedPort: AndroidMessagePort | null = null;
@@ -165,12 +168,15 @@ export async function unregisterAndroidPush(): Promise<void> {
   await nativeRequest("unregisterPush", {});
 }
 
-export function loadAndroidSharedFiles(shareId: string): Promise<File[]> {
+/** loadAndroidSharedFiles reads what the app holds under an id, once. `maxBytes`
+ * bounds all of it together, and is enforced while reading: a provider need not
+ * say how large its file is. */
+export function loadAndroidSharedFiles(shareId: string, maxBytes = MAX_SHARED_UPLOAD_BYTES): Promise<File[]> {
   const normalized = shareId.trim();
   if (!normalized || !androidNativeAvailable()) return Promise.resolve([]);
   const existing = shareLoads.get(normalized);
   if (existing) return existing;
-  const load = loadSharedFiles(normalized);
+  const load = loadSharedFiles(normalized, maxBytes);
   shareLoads.set(normalized, load);
   void load.then(
     () => shareLoads.delete(normalized),
@@ -179,7 +185,7 @@ export function loadAndroidSharedFiles(shareId: string): Promise<File[]> {
   return load;
 }
 
-async function loadSharedFiles(shareId: string): Promise<File[]> {
+async function loadSharedFiles(shareId: string, maxBytes: number): Promise<File[]> {
   try {
     const result = await nativeRequest("sharedFiles", { shareId });
     const manifest = result as Partial<NativeShareManifest> | null;
@@ -192,8 +198,10 @@ async function loadSharedFiles(shareId: string): Promise<File[]> {
     let loadedBytes = 0;
     for (const item of manifest.files) {
       if (!validSharedFile(item, shareId)) throw new Error("Android returned an invalid shared file.");
-      const remainingBytes = MAX_SHARED_UPLOAD_BYTES - loadedBytes;
-      if (item.size > remainingBytes) throw new Error("The shared files exceed Rolltop's 80 MB upload limit.");
+      const remainingBytes = maxBytes - loadedBytes;
+      if (item.size > remainingBytes) {
+        throw new SharedFileTooLargeError(`The shared files exceed Rolltop's ${maxBytes / (1024 * 1024)} MB upload limit.`);
+      }
       let response: Response;
       try {
         response = await fetch(item.url, { cache: "no-store", credentials: "omit" });
@@ -279,11 +287,11 @@ function parseContactSuggestionResult(result: unknown): AndroidContactSuggestion
 async function readBoundedBlob(response: Response, maxBytes: number, name: string): Promise<Blob> {
   const declaredLength = Number(response.headers.get("Content-Length"));
   if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-    throw new Error(`The shared file ${name} exceeds Rolltop's upload limit.`);
+    throw new SharedFileTooLargeError(`The shared file ${name} exceeds Rolltop's upload limit.`);
   }
   if (!response.body) {
     const blob = await response.blob();
-    if (blob.size > maxBytes) throw new Error(`The shared file ${name} exceeds Rolltop's upload limit.`);
+    if (blob.size > maxBytes) throw new SharedFileTooLargeError(`The shared file ${name} exceeds Rolltop's upload limit.`);
     return blob;
   }
 
@@ -298,7 +306,7 @@ async function readBoundedBlob(response: Response, maxBytes: number, name: strin
       size += value.byteLength;
       if (size > maxBytes) {
         await reader.cancel();
-        throw new Error(`The shared file ${name} exceeds Rolltop's upload limit.`);
+        throw new SharedFileTooLargeError(`The shared file ${name} exceeds Rolltop's upload limit.`);
       }
       const chunk = new Uint8Array(value.byteLength);
       chunk.set(value);

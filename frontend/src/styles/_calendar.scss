@@ -1492,6 +1492,31 @@ $calendar-day-columns: var(--calendar-day-columns, repeat(7, minmax(0, 1fr)));
   background: var(--surface);
 }
 
+// A calendar file the reader opened (`CalendarFileView.tsx`).
+.calendar-file {
+  display: grid;
+  gap: 12px;
+
+  p {
+    margin: 0;
+  }
+
+  .message-calendar {
+    margin: 0;
+  }
+}
+
+.calendar-file-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.calendar-file-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 // The calendar on a phone (`mobileModel.ts`, `MobileCalendarViews.tsx`). Seven
 // columns do not fit its width, so it draws a day, three days, an agenda or
 // the week as a list; the day and three-day views reuse the grid above with a

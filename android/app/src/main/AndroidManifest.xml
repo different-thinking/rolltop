@@ -1,4 +1,5 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
@@ -52,6 +53,38 @@
                 <action android:name="android.intent.action.SENDTO" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="mailto" />
+            </intent-filter>
+
+            <!-- Calendar files: an .ics tapped in a file manager, a messenger or
+                 the browser's downloads. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:mimeType="text/calendar" />
+                <data android:mimeType="application/ics" />
+                <data android:mimeType="application/x-ics" />
+            </intent-filter>
+
+            <!-- The same file from an app that names no calendar type for it,
+                 recognised by its name, in either spelling. Android 12 matches
+                 the end of the path; before it only patterns exist, and one stops
+                 at the first dot it can, so names with further dots need patterns
+                 of their own. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.ics" />
+                <data android:pathPattern=".*\\..*\\.ics" />
+                <data android:pathPattern=".*\\..*\\..*\\.ics" />
+                <data android:pathPattern=".*\\.ICS" />
+                <data android:pathPattern=".*\\..*\\.ICS" />
+                <data android:pathPattern=".*\\..*\\..*\\.ICS" />
+                <data android:pathSuffix=".ics" tools:targetApi="31" />
+                <data android:pathSuffix=".ICS" tools:targetApi="31" />
             </intent-filter>
 
             <intent-filter>

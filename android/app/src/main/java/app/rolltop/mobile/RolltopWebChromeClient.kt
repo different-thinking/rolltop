@@ -26,8 +26,13 @@ class RolltopWebChromeClient(
     ): Boolean {
         pendingFiles?.onReceiveValue(null)
         pendingFiles = filePathCallback
+        val picker = fileChooserParams.createIntent()
+        if (FileChooserPolicy.asksForAnyFile(fileChooserParams.acceptTypes)) {
+            picker.type = "*/*"
+            picker.removeExtra(Intent.EXTRA_MIME_TYPES)
+        }
         return try {
-            activity.startActivityForResult(fileChooserParams.createIntent(), FILE_CHOOSER_REQUEST)
+            activity.startActivityForResult(picker, FILE_CHOOSER_REQUEST)
             true
         } catch (_: ActivityNotFoundException) {
             pendingFiles = null

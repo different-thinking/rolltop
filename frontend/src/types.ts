@@ -371,6 +371,8 @@ export type MessageCalendarMatch = {
 
 /** MessageCalendarEvent is one event of a calendar object carried by a message. */
 export type MessageCalendarEvent = {
+  /** method is the event's own iTIP method; without one the calendar's applies. */
+  method?: string;
   uid?: string;
   summary: string;
   description?: string;
@@ -410,6 +412,8 @@ export type MessageCalendar = {
   events: MessageCalendarEvent[];
   /** can_add says the reader has a calendar a new event could be entered in. */
   can_add: boolean;
+  /** more says there are further events that were not read. */
+  more?: boolean;
 };
 
 

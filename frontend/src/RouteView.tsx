@@ -11,11 +11,12 @@ import { ContactsView } from "./features/contacts/ContactsView";
 import { DeliveriesView } from "./features/deliveries/DeliveriesView";
 import { TripsView } from "./features/trips/TripsView";
 import { InvoicesView } from "./features/invoices/InvoicesView";
+import { CalendarFileView } from "./features/calendar/CalendarFileView";
 import { CalendarView } from "./features/calendar/CalendarView";
 import { SettingsView, AdminUsersView, SyncRunView } from "./features/settings/SettingsViews";
 import { ActivityView } from "./features/activity/ActivityView";
 import { AdminDatabaseView } from "./features/settings/admin/DatabasePanel";
-import { appViewRoute, mailRouteView, organizerRoute } from "./lib/routes";
+import { appViewRoute, calendarFilePath, mailRouteView, organizerRoute } from "./lib/routes";
 import { filedMessageDestination, subscribeFiledMessages } from "./lib/filedMessages";
 import { matchAppView, type RuntimeAppView, type RuntimeAppViewContext, type RuntimePlugins } from "./plugins/runtime";
 import { securityUnlockPlugin } from "./plugins/securityUnlock";
@@ -121,6 +122,9 @@ export function RouteView({
   if (!mailRouteView(location.path, Boolean(user.is_admin))) {
     if (location.path === "/compose") {
       return <ComposePage userID={user.id} csrf={csrf} location={location} navigate={navigate} securityEnabled={securityEnabled} securityPlugins={runtimePlugins.all} securityUnlock={securityUnlock} openSecurityUnlock={openSecurityUnlock} addToast={addToast} />;
+    }
+    if (location.path === calendarFilePath) {
+      return <CalendarFileView csrf={csrf} datePrefs={user} search={location.search} navigate={navigate} addToast={addToast} />;
     }
     if (organizerRoute(location.path, "calendar")) {
       return (

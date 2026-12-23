@@ -76,7 +76,7 @@ object RolltopPrefs {
         val path = internalLocation(serverUrl(context), value.orEmpty()) ?: return
         context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY_LAST_LOCATION, path)
+            .putString(KEY_LAST_LOCATION, NativeSharePolicy.locationToRemember(path))
             .apply()
     }
 

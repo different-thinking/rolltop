@@ -16,5 +16,14 @@ internal object NativeSharePolicy {
         }
     }
 
+    /** The page that shows an opened calendar file (calendarFilePath in
+     * frontend/src/lib/routes.ts). */
+    const val CALENDAR_FILE_PATH = "/calendar/file"
+
+    /** locationToRemember is where the app comes back to. The page of an opened
+     * file is empty once the file is gone, so the calendar stands in for it. */
+    fun locationToRemember(location: String): String =
+        if (location.substringBefore('?').substringBefore('#') == CALENDAR_FILE_PATH) "/calendar" else location
+
     private const val SHARE_PATH = "/rolltop-native-share/"
 }

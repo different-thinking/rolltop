@@ -16,7 +16,7 @@ import { messageCountLabel } from "../../lib/format";
 import { shouldIgnoreMailShortcut } from "../../lib/keyboard";
 import { promptInstall, useInstallMenu, useInstallOffer } from "../../lib/installPrompt";
 import { useServerReachable } from "../../lib/offline";
-import { mailRoute, mailRouteView, mailURL, organizerRoute, organizerURL, searchRoute, searchURL, currentLocation } from "../../lib/routes";
+import { calendarFilePath, mailRoute, mailRouteView, mailURL, organizerRoute, organizerURL, searchRoute, searchURL, currentLocation } from "../../lib/routes";
 import type { OrganizerRoute } from "../../lib/routes";
 import { maxSidebarShortcuts, useSidebarShortcuts } from "../../lib/sidebarShortcuts";
 import { loadCollapsedAccounts, loadSidebarHidden, saveCollapsedAccounts, saveSidebarHidden } from "../../lib/sidebarLocal";
@@ -426,7 +426,8 @@ export function AppShell({
   // sidebar is not on the page - the phone drawer, and a desktop that hid it.
   // In the calendar the thing to make is an event, not a message, so there the
   // same button asks the calendar for a new event, as its own button does.
-  const fabMakesEvent = organizerRoute(location.path, "calendar");
+  // An opened calendar file has no calendar on screen to answer it.
+  const fabMakesEvent = organizerRoute(location.path, "calendar") && location.path !== calendarFilePath;
   function composeFromFab() {
     closeMobileSidebar();
     if (fabMakesEvent) {

@@ -22,9 +22,17 @@ class NativeShareStore(private val context: Context) {
         }
         IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let(uris::add)
         IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let(uris::addAll)
-        if (uris.isEmpty()) return null
+        return store(uris, intent.type)
+    }
 
-        val items = uris.mapNotNull { uri -> itemFor(uri, intent.type) }
+    /** captureOpenedFile holds the one file an ACTION_VIEW names. */
+    fun captureOpenedFile(intent: Intent): String? {
+        if (intent.action != Intent.ACTION_VIEW) return null
+        return store(listOfNotNull(intent.data), intent.type)
+    }
+
+    private fun store(uris: Collection<Uri>, mimeType: String?): String? {
+        val items = uris.mapNotNull { uri -> itemFor(uri, mimeType) }
         if (items.isEmpty()) return null
         val sessionID = UUID.randomUUID().toString()
         synchronized(sessions) {

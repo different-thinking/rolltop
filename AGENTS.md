@@ -1310,7 +1310,25 @@ site and in review.
   because asking IMAP for every drawn message to find out would cost a fetch
   per message. And "already in your calendar" is the provider's `iCalUID`
   matched against `calendar_events.ical_uid`, never a guess from title and
-  time.
+  time -- and only in a listed calendar: a hidden one keeps its rows but is no
+  longer synced or drawn, so an event it holds may still be added.
+- **An opened calendar file gets the message card, and is not kept.** The
+  Android app offers itself for `.ics` files and hands them to `/calendar/file`
+  (`CalendarFileView`) over the shared-file bridge; `POST /api/calendar/file`
+  parses the body and answers with the payload a message's calendar has
+  (`writeCalendarCard`), storing nothing. It draws `CalendarCard`, so adding is
+  the dialog's Save without the guests there too. An answer by mail is never
+  offered for a file: without the message there is no account it arrived
+  through to answer from. An invitation a connected calendar holds is still
+  answered there. The app does not come back to that page on its next start
+  (`NativeSharePolicy.locationToRemember`), because the file is gone by then --
+  and Android hands a recreated activity the intent it was first started with,
+  so whether that was followed is kept in its saved state
+  (`NavigationIntentPolicy`). The file itself is known by `android_share` in the
+  address alone, so a signed-out reader's address is kept past the sign-in
+  (`lib/signInLanding.ts`). A file may hold one VCALENDAR per event, and the
+  cards read all of them (`icalendar.ParseFile`); `Parse` stays with the first,
+  which is what the ticket reader's rules were written for.
 - **An invitation is answered where the event lives.** When a connected
   calendar holds the event with the reader as a guest (`my_response` on the
   match), the card answers through `/api/calendar/events/:id/respond`, so the

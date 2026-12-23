@@ -1,6 +1,7 @@
 package icalendar
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -315,5 +316,51 @@ func TestParseReadsPrefixedZonesAndSkipsUnclosedComponents(t *testing.T) {
 	}
 	if got := cal.Events[0].TimeZone; got != "America/Argentina/Buenos_Aires" {
 		t.Errorf("zone = %q", got)
+	}
+}
+
+func TestParseFileReadsEveryObject(t *testing.T) {
+	object := func(method string, uids ...string) string {
+		var b strings.Builder
+		b.WriteString("BEGIN:VCALENDAR\r\n")
+		if method != "" {
+			b.WriteString("METHOD:" + method + "\r\n")
+		}
+		for _, uid := range uids {
+			b.WriteString("BEGIN:VEVENT\r\nUID:" + uid + "\r\nDTSTART:20261124T080000Z\r\nEND:VEVENT\r\n")
+		}
+		b.WriteString("END:VCALENDAR\r\n")
+		return b.String()
+	}
+	many := make([]string, maxEvents)
+	for i := range many {
+		many[i] = "many"
+	}
+	for name, tc := range map[string]struct {
+		file   string
+		method string
+		events int
+		more   bool
+	}{
+		"one object per event":   {object("PUBLISH", "a") + object("PUBLISH", "b") + object("PUBLISH", "c"), "PUBLISH", 3, false},
+		"an empty object first":  {object("") + object("REQUEST", "a"), "REQUEST", 1, false},
+		"different methods":      {object("REQUEST", "a") + object("CANCEL", "b"), "", 2, false},
+		"a full object and more": {object("", many...) + object("", "a"), "", maxEvents, true},
+		"a full object alone":    {object("", many...) + object(""), "", maxEvents, false},
+	} {
+		cal, err := ParseFile([]byte(tc.file))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if cal.Method != tc.method || len(cal.Events) != tc.events || cal.More != tc.more {
+			t.Errorf("%s: method=%q events=%d more=%v", name, cal.Method, len(cal.Events), cal.More)
+		}
+	}
+	cal, err := ParseFile([]byte(object("REQUEST", "a") + object("CANCEL", "b")))
+	if err != nil || cal.Events[0].Method != "REQUEST" || cal.Events[1].Method != "CANCEL" {
+		t.Fatalf("the events' own methods = %+v, %v", cal.Events, err)
+	}
+	if _, err := ParseFile([]byte("%PDF-1.7")); !errors.Is(err, ErrNoCalendar) {
+		t.Fatalf("not a calendar: %v", err)
 	}
 }

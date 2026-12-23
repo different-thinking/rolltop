@@ -50,6 +50,17 @@ class MainActivity : ComponentActivity() {
     private var loadingRevealGate: LoadingRevealGate? = null
     private val nativeShareStore by lazy { NativeShareStore(applicationContext) }
     private var updatePromptPolicy = UpdatePromptPolicy()
+
+    /** Whether the page an intent asked for has been opened. Android hands a
+     * recreated activity the intent it was first started with, however long ago
+     * that was followed, so this outlives the activity in its saved state. A
+     * later intent does not clear it: the first one is still what comes back. */
+    private var navigationIntentConsumed = false
+
+    /** The page an intent asked for, until the server has answered with it. It
+     * is what "Try again" opens, since the intent itself is used up by then, and
+     * it survives a rotation for the same reason. */
+    private var unfinishedTarget: String? = null
     private val contactPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         androidWebBridge?.handleContactPermissionResult(granted)
     }
@@ -60,6 +71,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         updatePromptPolicy = UpdatePromptPolicy(savedInstanceState?.getInt(STATE_PROMPTED_UPDATE_CODE) ?: 0)
+        val followedBefore = NavigationIntentPolicy.followedBefore(
+            savedInstanceState?.getBoolean(STATE_NAVIGATION_INTENT_CONSUMED),
+            intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        )
+        if (followedBefore) consumeNavigationIntent()
+        unfinishedTarget = savedInstanceState?.getString(STATE_UNFINISHED_TARGET)
         installBackNavigation()
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).apply {
@@ -95,10 +112,12 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         dismissNotificationNamedBy(intent)
         setIntent(intent)
+        unfinishedTarget = null
         if (webView == null) {
             if (RolltopPrefs.serverUrl(this).isBlank()) showSetup() else showWeb(intent)
         } else {
             explicitUrlForIntent(intent)?.let { target ->
+                unfinishedTarget = target
                 webView?.loadUrl(target)
                 consumeNavigationIntent()
             }
@@ -121,6 +140,8 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         rememberCurrentLocation()
         outState.putInt(STATE_PROMPTED_UPDATE_CODE, updatePromptPolicy.lastPromptedVersionCode)
+        outState.putBoolean(STATE_NAVIGATION_INTENT_CONSUMED, navigationIntentConsumed)
+        outState.putString(STATE_UNFINISHED_TARGET, unfinishedTarget)
         outState.putLong(
             STATE_LOADING_ANIMATION_ELAPSED_MS,
             loadingAnimationView?.elapsedMs ?: RolltopLoadingView.DURATION_MS
@@ -347,6 +368,7 @@ class MainActivity : ComponentActivity() {
 
             override fun onPageCommitVisible(view: WebView, url: String) {
                 mainFrameCommitted = true
+                if (!failureHandled) unfinishedTarget = null
                 rememberServedLocation(url)
             }
 
@@ -466,6 +488,8 @@ class MainActivity : ComponentActivity() {
         if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) checkForServerUpdate()
 
         val explicitTarget = explicitUrlForIntent(sourceIntent)
+            ?: unfinishedTarget?.takeIf { RolltopPrefs.internalLocation(serverOrigin, it) != null }
+        unfinishedTarget = explicitTarget
         val restored = explicitTarget == null && restoredState != null && view.restoreState(restoredState) != null
         if (restored) view.reload() else view.loadUrl(explicitTarget ?: urlForIntent(sourceIntent))
         loadingAnimation.start(restoredLoadingElapsedMs)
@@ -507,7 +531,12 @@ class MainActivity : ComponentActivity() {
         return when (sourceIntent?.action) {
             Intent.ACTION_SENDTO, Intent.ACTION_VIEW -> {
                 val data = sourceIntent.data
-                if (data?.scheme == "mailto") composeUrlFromMailto(data) else null
+                when {
+                    data?.scheme == "mailto" -> composeUrlFromMailto(data)
+                    sourceIntent.action == Intent.ACTION_VIEW && NativeSharePolicy.acceptsScheme(data?.scheme) ->
+                        calendarFileUrl(sourceIntent)
+                    else -> null
+                }
             }
             Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE -> composeUrlFromShare(sourceIntent)
             else -> null
@@ -659,6 +688,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun consumeNavigationIntent() {
+        navigationIntentConsumed = true
         setIntent(Intent(this, MainActivity::class.java).setAction(Intent.ACTION_MAIN))
     }
 
@@ -698,6 +728,15 @@ class MainActivity : ComponentActivity() {
         return composeUrl(subject = subject, body = text, nativeShareID = nativeShareStore.capture(intent).orEmpty())
     }
 
+    /** The manifest offers this app for calendar files only, so a file it is
+     * asked to open is one. A file that cannot be held still opens the page,
+     * which says so. */
+    private fun calendarFileUrl(intent: Intent): String =
+        Uri.parse(RolltopPrefs.buildUrl(this, NativeSharePolicy.CALENDAR_FILE_PATH)).buildUpon()
+            .appendQueryParameter("android_share", nativeShareStore.captureOpenedFile(intent) ?: "unavailable")
+            .build()
+            .toString()
+
     private fun composeUrl(
         to: String = "",
         subject: String = "",
@@ -724,6 +763,8 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val STATE_WEB_VIEW = "rolltop.web_view_state"
         private const val STATE_PROMPTED_UPDATE_CODE = "rolltop.prompted_update_code"
+        private const val STATE_NAVIGATION_INTENT_CONSUMED = "rolltop.navigation_intent_consumed"
+        private const val STATE_UNFINISHED_TARGET = "rolltop.unfinished_target"
         private const val STATE_LOADING_ANIMATION_ELAPSED_MS = "rolltop.loading_animation_elapsed_ms"
         private const val LOADING_CROSSFADE_MS = 160L
         // Mirrors R.color.shell_background and theme.LightChrome / the --chrome

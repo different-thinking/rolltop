@@ -103,10 +103,11 @@ export function LoginPage({
     setBusy(true);
     setError("");
     try {
-      const { second_factor: secondFactor } = await api.login(csrf, { email, password });
+      await api.login(csrf, { email, password });
       setPassword("");
+      // App leaves the sign-in page itself once its state names a user, and
+      // knows which page the reader was on their way to.
       await onReady();
-      if (!secondFactor) navigate(defaultMailURL);
     } catch (err) {
       setError(messageFromError(err));
     } finally {
@@ -115,7 +116,7 @@ export function LoginPage({
   }
 
   if (secondFactorPending) {
-    return <SecondFactorForm csrf={csrf} onReady={onReady} onExpired={setError} navigate={navigate} />;
+    return <SecondFactorForm csrf={csrf} onReady={onReady} onExpired={setError} />;
   }
 
   return (
@@ -150,12 +151,11 @@ export function LoginPage({
   );
 }
 
-function SecondFactorForm({ csrf, onReady, onExpired, navigate }: {
+function SecondFactorForm({ csrf, onReady, onExpired }: {
   csrf: string;
   onReady: () => Promise<Bootstrap | null>;
   /** Takes the reason to the password form, which replaces this one. */
   onExpired: (message: string) => void;
-  navigate: (url: string) => void;
 }) {
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
@@ -168,7 +168,6 @@ function SecondFactorForm({ csrf, onReady, onExpired, navigate }: {
     try {
       await api.loginSecondFactor(csrf, code.trim());
       await onReady();
-      navigate(defaultMailURL);
     } catch (err) {
       setError(messageFromError(err));
       setCode("");

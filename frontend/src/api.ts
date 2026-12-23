@@ -925,6 +925,15 @@ export const api = {
     }>(`/api/messages/${id}/load-status`),
   messageOriginal: (id: number) => getJSON<MessageOriginalSource>(`/api/messages/${id}/original`),
   messageCalendar: (id: number) => getJSON<MessageCalendar>(`/api/messages/${id}/calendar`),
+  /** readCalendarFile reads an .ics of the reader's own; nothing is stored. */
+  readCalendarFile: async (csrf: string, file: Blob) =>
+    parse<MessageCalendar>(
+      await trackedFetch("/api/calendar/file", {
+        method: "POST",
+        headers: { Accept: "application/json", "Content-Type": "text/calendar", "X-CSRF-Token": csrf },
+        body: file
+      })
+    ),
   messageCalendarReply: (csrf: string, id: number, answer: { event_index: number; uid: string; response: string }) =>
     postJSON<MessageCalendarReplyResult>(`/api/messages/${id}/calendar/reply`, csrf, answer),
   searchExplanation: (id: number, query: string, hitID = 0) => {
