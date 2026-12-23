@@ -10,6 +10,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"rolltop/backend/mailparse"
 )
 
 type contactAutocompleteCandidate struct {
@@ -21,7 +24,7 @@ type contactAutocompleteCandidate struct {
 
 // NormalizeContactEmail canonicalizes email addresses for contact matching and Me identity lookup.
 func NormalizeContactEmail(value string) string {
-	value = strings.TrimSpace(value)
+	value = strings.TrimSpace(mailparse.SanitizeText(value))
 	if value == "" {
 		return ""
 	}
@@ -1216,6 +1219,7 @@ func normalizeContactForSave(userID int64, c Contact) Contact {
 	// two answers where the question has one. Google is allowed to hold the
 	// pair; Rolltop stores it once.
 	c.Emails = dedupeContactEmails(c.Emails)
+	clipContactDetails(&c)
 	keepSinglePrimary(c.Emails, func(item *ContactEmail) *bool { return &item.IsPrimary })
 	keepSinglePrimary(c.Phones, func(item *ContactPhone) *bool { return &item.IsPrimary })
 	keepSinglePrimary(c.Addresses, func(item *ContactAddress) *bool { return &item.IsPrimary })
@@ -1226,6 +1230,38 @@ func normalizeContactForSave(userID int64, c Contact) Contact {
 		c.RemoteUpdatedAt = time.Time{}
 	}
 	return c
+}
+
+// maxContactLabelBytes and maxContactDetailBytes bound one detail row. They are
+// far above anything a person enters; what they stop is a card that is not one.
+const (
+	maxContactLabelBytes  = 200
+	maxContactDetailBytes = 2000
+)
+
+// clipContactDetails makes every detail row text the database stores.
+func clipContactDetails(c *Contact) {
+	label := func(value *string) { *value = trimLimit(*value, maxContactLabelBytes) }
+	detail := func(value *string) { *value = trimLimit(*value, maxContactDetailBytes) }
+	for i := range c.Emails {
+		label(&c.Emails[i].Label)
+		detail(&c.Emails[i].Email)
+	}
+	for i := range c.Phones {
+		label(&c.Phones[i].Label)
+		detail(&c.Phones[i].Number)
+	}
+	for i := range c.Addresses {
+		address := &c.Addresses[i]
+		label(&address.Label)
+		for _, field := range []*string{&address.Street, &address.Locality, &address.Region, &address.PostalCode, &address.Country} {
+			detail(field)
+		}
+	}
+	for i := range c.URLs {
+		label(&c.URLs[i].Label)
+		detail(&c.URLs[i].URL)
+	}
 }
 
 // dedupeContactEmails keeps one entry per normalized address, the first, and
@@ -1284,11 +1320,22 @@ func contactName(display, given, family string) string {
 }
 
 func trimLimit(value string, limit int) string {
-	value = strings.TrimSpace(value)
-	if limit > 0 && len(value) > limit {
-		value = value[:limit]
+	return clipText(strings.TrimSpace(value), limit)
+}
+
+// clipText bounds a value in bytes and leaves it as text PostgreSQL stores. A
+// cut inside a character, or a NUL a provider passed through, is refused by
+// the database, and one refused row used to stop the whole sync it came with.
+func clipText(value string, limit int) string {
+	value = mailparse.SanitizeText(value)
+	if limit <= 0 || len(value) <= limit {
+		return value
 	}
-	return value
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(value[cut]) {
+		cut--
+	}
+	return value[:cut]
 }
 
 func (s *Store) ensurePrimaryMeContact(ctx context.Context, userID int64) error {

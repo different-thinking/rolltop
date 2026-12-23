@@ -11,6 +11,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -155,5 +156,52 @@ func TestFetchPhotoOnlyFetchesFromGoogleOverHTTPS(t *testing.T) {
 		if !isGooglePhotoHost(host) {
 			t.Fatalf("host %q was rejected, want it allowed", host)
 		}
+	}
+}
+
+// A create that failed may still have landed; sending it again adds the person
+// twice.
+func TestCreateContactIsNotSentTwice(t *testing.T) {
+	for name, fail := range map[string]func(http.ResponseWriter){
+		"lost connection": func(w http.ResponseWriter) {
+			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				conn.Close()
+			}
+		},
+		"server error": func(w http.ResponseWriter) { writeGoogleError(w, http.StatusInternalServerError, "INTERNAL") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var calls atomic.Int32
+			client := clientAgainst(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				fail(w)
+			})
+			if _, err := client.CreateContact(context.Background(), "token", Person{}); !errors.Is(err, ErrUpstream) {
+				t.Fatalf("error = %v, want ErrUpstream", err)
+			}
+			if got := calls.Load(); got != 1 {
+				t.Fatalf("sent %d times, want once", got)
+			}
+		})
+	}
+}
+
+// The host check has to hold for where a redirect leads as well.
+func TestFetchPhotoRefusesARedirectToAnotherHost(t *testing.T) {
+	var reached atomic.Bool
+	other := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reached.Store(true) }))
+	defer other.Close()
+	first := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/photo.jpg", http.StatusFound)
+	}))
+	defer first.Close()
+	client := NewClient()
+	client.HTTPClient = first.Client()
+	client.PhotoHostAllowed = func(host string) bool { return "https://"+host == first.URL }
+	if _, err := client.FetchPhoto(context.Background(), first.URL+"/photo.jpg"); err == nil {
+		t.Fatal("the redirect was followed")
+	}
+	if reached.Load() {
+		t.Fatal("the other host was asked")
 	}
 }

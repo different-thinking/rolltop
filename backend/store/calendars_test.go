@@ -6,8 +6,10 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func openCalendarStore(t *testing.T) (*Store, context.Context) {
@@ -647,5 +649,111 @@ func TestListCalendarEventTravelMatchesKeyAndTouch(t *testing.T) {
 	})
 	if plain.LinkTravel != "" {
 		t.Fatalf("unlinked row stored travel role %q", plain.LinkTravel)
+	}
+}
+
+// A provider's text is whatever somebody typed into an invitation. Cutting it
+// inside a character, or passing a NUL on, made PostgreSQL refuse the row and
+// the sync behind it stop.
+func TestUpsertCalendarEventStoresAnyText(t *testing.T) {
+	db, ctx := openCalendarStore(t)
+	userID := mustUser(t, db, ctx, "text@example.test")
+	calendar := mustCalendar(t, db, ctx, userID, 1, "primary")
+	start := time.Date(2026, 8, 17, 9, 0, 0, 0, time.UTC)
+	for name, text := range map[string]string{
+		"umlauts across every limit": "x" + strings.Repeat("ü", 20000),
+		"emoji across every limit":   "xy" + strings.Repeat("😀", 10000),
+		"nul":                        "a\x00b",
+		"broken bytes":               "gr\xfc\xdfe",
+	} {
+		t.Run(name, func(t *testing.T) {
+			stored := mustEvent(t, db, ctx, userID, CalendarEvent{
+				CalendarID: calendar.ID, ExternalID: "event-" + name, ICalUID: text, ETag: text,
+				Status: "confirmed", Summary: text, Description: text, Location: text,
+				OrganizerEmail: text, OrganizerName: text, StartAt: start, EndAt: start.Add(time.Hour),
+				Attendees: []CalendarAttendee{{Email: "guest@example.test", Name: text}},
+			})
+			for field, value := range map[string]string{"summary": stored.Summary, "description": stored.Description, "location": stored.Location} {
+				if value == "" || !utf8.ValidString(value) || strings.Contains(value, "\x00") {
+					t.Fatalf("%s = %q", field, value[:min(len(value), 20)])
+				}
+			}
+		})
+	}
+}
+
+// The notes are written back whole when an event is edited, so the longest
+// notes Google keeps have to come out of the mirror unshortened.
+func TestUpsertCalendarEventKeepsTheLongestNotesGoogleAllows(t *testing.T) {
+	db, ctx := openCalendarStore(t)
+	userID := mustUser(t, db, ctx, "notes@example.test")
+	calendar := mustCalendar(t, db, ctx, userID, 1, "primary")
+	notes := strings.Repeat("€", 8192)
+	stored := mustEvent(t, db, ctx, userID, CalendarEvent{
+		CalendarID: calendar.ID, ExternalID: "long", Status: "confirmed", Description: notes,
+		StartAt: time.Unix(1000, 0), EndAt: time.Unix(2000, 0),
+	})
+	if stored.Description != notes {
+		t.Fatalf("notes shortened to %d bytes, want %d", len(stored.Description), len(notes))
+	}
+}
+
+// Google ids go up to 1024 characters. A row stored under a shortened one is
+// never found again under the id Google uses for it.
+func TestLongProviderIDsAreFoundAgain(t *testing.T) {
+	db, ctx := openCalendarStore(t)
+	userID := mustUser(t, db, ctx, "ids@example.test")
+	calendar := mustCalendar(t, db, ctx, userID, 1, strings.Repeat("c", 700))
+	id := strings.Repeat("e", 900)
+	mustEvent(t, db, ctx, userID, CalendarEvent{
+		CalendarID: calendar.ID, ExternalID: id, ICalUID: id, Status: "confirmed",
+		StartAt: time.Unix(1000, 0), EndAt: time.Unix(2000, 0),
+	})
+	if _, err := db.CalendarEventByExternalID(ctx, userID, calendar.ID, id); err != nil {
+		t.Fatalf("event by its id: %v", err)
+	}
+	if events, err := db.ListCalendarEventsByICalUID(ctx, userID, []string{id}); err != nil || len(events) != 1 {
+		t.Fatalf("events by uid = %d, err = %v", len(events), err)
+	}
+	if removed, err := db.DeleteCalendarEventByExternalID(ctx, userID, calendar.ID, id); err != nil || !removed {
+		t.Fatalf("removed = %v, err = %v", removed, err)
+	}
+}
+
+func TestCreateContactStoresAnyText(t *testing.T) {
+	db, ctx := openCalendarStore(t)
+	userID := mustUser(t, db, ctx, "contact@example.test")
+	for i, text := range []string{"x" + strings.Repeat("ü", 9000), "a\x00b", "gr\xfc\xdfe"} {
+		contact, err := db.CreateContact(ctx, userID, Contact{
+			DisplayName: text, Notes: text,
+			Emails:    []ContactEmail{{Label: text, Email: "a@example.test"}, {Label: "x", Email: text + "@example.test"}},
+			Phones:    []ContactPhone{{Label: text, Number: text}},
+			Addresses: []ContactAddress{{Label: text, Street: text, Locality: text}},
+			URLs:      []ContactURL{{Label: text, URL: text}},
+		})
+		if err != nil {
+			t.Fatalf("case %d: %v", i, err)
+		}
+		if !utf8.ValidString(contact.DisplayName) || len(contact.Phones) != 1 {
+			t.Fatalf("case %d: contact = %+v", i, contact)
+		}
+	}
+}
+
+func TestFinishSyncRunStoresAnyErrorText(t *testing.T) {
+	db, ctx := openCalendarStore(t)
+	userID := mustUser(t, db, ctx, "run@example.test")
+	account, err := db.CreateMailAccount(ctx, MailAccount{UserID: userID, Email: "run@example.test", Host: "imap.example.test", Port: 993, Username: "run", EncryptedPassword: "x", UseTLS: true, Mailbox: "INBOX"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"x" + strings.Repeat("ü", 900), "Ung\xfcltig\x00"} {
+		run, err := db.CreateSyncRun(ctx, userID, account.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.FinishSyncRun(ctx, userID, run.ID, "failed", SyncProgress{}, text); err != nil {
+			t.Fatalf("finish: %v", err)
+		}
 	}
 }

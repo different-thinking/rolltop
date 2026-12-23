@@ -369,33 +369,50 @@ func (c *Client) do(ctx context.Context, accessToken string, build func() (*http
 	return nil, fmt.Errorf("%w after %d attempts: %w", ErrUpstream, defaultMaxAttempts, lastErr)
 }
 
+// transportError drops the address from a failed call. It names the calendar,
+// which is a mail address, and this error reaches the log.
+func transportError(err error) error {
+	var failed *url.Error
+	if errors.As(err, &failed) {
+		return failed.Err
+	}
+	return err
+}
+
 func (c *Client) attempt(accessToken string, build func() (*http.Request, error)) (body []byte, retryable bool, err error) {
 	req, err := build()
 	if err != nil {
 		return nil, false, err
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
+	// A POST creates an event and mails its invitations, so it is only sent
+	// again when Google said it did not process it. A lost connection or a
+	// server error may have let the first one land.
+	idempotent := req.Method != http.MethodPost
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return nil, true, fmt.Errorf("%w: %v", ErrUpstream, err)
+		if ctxErr := req.Context().Err(); ctxErr != nil {
+			return nil, false, ctxErr
+		}
+		return nil, idempotent, fmt.Errorf("%w: %v", ErrUpstream, transportError(err))
 	}
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	_ = resp.Body.Close()
 	if readErr != nil {
-		return nil, true, fmt.Errorf("%w: %v", ErrUpstream, readErr)
+		return nil, idempotent, fmt.Errorf("%w: %v", ErrUpstream, readErr)
 	}
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return body, false, nil
 	}
 	reason := errorReason(body)
-	return nil, retryableStatus(resp.StatusCode, reason), statusError(resp.StatusCode, reason)
+	return nil, retryableStatus(resp.StatusCode, reason, idempotent), statusError(resp.StatusCode, reason)
 }
 
 // retryableStatus decides whether waiting could help. Calendar answers a quota
 // problem with 403 and the same status it uses for "you may not do this at
 // all", so the reason has to separate them: retrying an insufficient permission
 // would burn three more requests to reach the same answer.
-func retryableStatus(status int, reason string) bool {
+func retryableStatus(status int, reason string, idempotent bool) bool {
 	switch status {
 	case http.StatusTooManyRequests:
 		return true
@@ -405,8 +422,10 @@ func retryableStatus(status int, reason string) bool {
 			return true
 		}
 		return false
+	case http.StatusServiceUnavailable:
+		return true
 	}
-	return status >= http.StatusInternalServerError
+	return idempotent && status >= http.StatusInternalServerError
 }
 
 // statusError classifies a failed response. Only the reason is kept: an error

@@ -310,6 +310,16 @@ func (c *Client) do(ctx context.Context, accessToken, method, target, etag strin
 	return nil, fmt.Errorf("%w after %d attempts: %w", ErrUpstream, defaultMaxAttempts, lastErr)
 }
 
+// transportError drops the address from a failed call: it names the calendar or
+// the event, and this error reaches the log.
+func transportError(err error) error {
+	var failed *url.Error
+	if errors.As(err, &failed) {
+		return failed.Err
+	}
+	return err
+}
+
 func (c *Client) attempt(ctx context.Context, accessToken, method, target, etag string, encoded []byte) ([]byte, time.Duration, bool, error) {
 	var reader io.Reader
 	if encoded != nil {
@@ -338,7 +348,7 @@ func (c *Client) attempt(ctx context.Context, accessToken, method, target, etag 
 		if ctx.Err() != nil {
 			return nil, 0, false, ctx.Err()
 		}
-		return nil, 0, idempotent, fmt.Errorf("%w: %v", ErrUpstream, err)
+		return nil, 0, idempotent, fmt.Errorf("%w: %v", ErrUpstream, transportError(err))
 	}
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	_ = resp.Body.Close()

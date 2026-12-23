@@ -88,9 +88,9 @@ func (s *Store) UpdateSyncRunProgress(ctx context.Context, userID, id int64, p S
 
 // FinishSyncRun finalizes a sync run with status, progress, and optional error text.
 func (s *Store) FinishSyncRun(ctx context.Context, userID, id int64, status string, p SyncProgress, errText string) error {
-	if len(errText) > 1000 {
-		errText = errText[:1000]
-	}
+	// A mail server's own words are in here, in whatever encoding it used. A
+	// text the database refused would leave the run listed as running.
+	errText = clipText(errText, 1000)
 	now := nowUnix()
 	_, err := s.mustDataDB(ctx, userID).ExecContext(ctx, `UPDATE sync_runs
 		SET status = ?, finished_at = ?, updated_at = ?, messages_seen = ?, messages_stored = ?, messages_skipped = ?,
@@ -118,9 +118,7 @@ func (s *Store) InterruptSyncRunForUser(ctx context.Context, userID, id int64, r
 	if strings.TrimSpace(reason) == "" {
 		reason = "Cancelled by user."
 	}
-	if len(reason) > 1000 {
-		reason = reason[:1000]
-	}
+	reason = clipText(reason, 1000)
 	now := nowUnix()
 	_, err := s.mustDataDB(ctx, userID).ExecContext(ctx, `UPDATE sync_runs
 		SET status = 'interrupted', finished_at = ?, updated_at = ?, error = ?

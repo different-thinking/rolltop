@@ -476,5 +476,6 @@ func trimLimit(value string, limit int) string {
 	if len(value) <= limit {
 		return value
 	}
-	return value[:limit]
+	// A cut inside a character is text the database refuses.
+	return strings.ToValidUTF8(value[:limit], "")
 }

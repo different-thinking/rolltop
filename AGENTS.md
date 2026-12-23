@@ -698,6 +698,16 @@ site and in review.
   primary inbox, which a rule may be watching, so it carries
   `plugins.UserNoticeHeader` and the relay never sends one on: it names the
   subjects, senders and errors of what failed.
+- **Text a provider hands over is stored through `trimLimit` or `clipText`, and
+  its ids through `providerID`** (`backend/store`). An event's notes are written
+  by whoever sent the invitation; a cut inside a character or a NUL is refused
+  by PostgreSQL, and one refused event kept its calendar from ever storing a
+  cursor again. An id is looked up by the spelling it was stored under, and the
+  notes hold what Google allows, because an edit writes them back whole.
+- **A create sent to Google or Microsoft is not repeated after a lost connection
+  or a server error**: the first one may have landed, with its invitations. Only
+  an answer that says it was not processed (429, 503, a rate limit) is tried
+  again.
 - Keep IMAP credentials, OAuth tokens and two-factor secrets encrypted with
   `ROLLTOP_MASTER_KEY`.
 - **The compose editor renders line breaks that are not in the markup, so the

@@ -665,3 +665,30 @@ func TestSyncKeepsGoingWhenOneCalendarFails(t *testing.T) {
 		t.Fatalf("calendar states = %+v, want one failed and one ok", calendars)
 	}
 }
+
+// One event nobody can store must not be the end of its calendar: the notes of
+// an invitation are written by whoever sent it.
+func TestSyncStoresAnEventWithAwkwardText(t *testing.T) {
+	start := fixedNow.Add(24 * time.Hour)
+	awkward := timedEvent("e1", "etag-1", "Einladung", start)
+	awkward.Description = "x" + strings.Repeat("ü", 8191) + "\x00"
+	awkward.Location = strings.Repeat("😀", 1500)
+	fake := &fakeCalendar{
+		calendarPages: []CalendarListPage{{Items: []CalendarListEntry{ownedCalendar("primary", "Work")}, NextSyncToken: "list-1"}},
+		eventPages: []EventsPage{{
+			Items:         []Event{awkward, timedEvent("e2", "etag-2", "Danach", start.Add(2*time.Hour))},
+			NextSyncToken: "events-1",
+		}},
+	}
+	syncer, db, user := newSyncFixture(t, fake)
+	if _, err := syncer.SyncConnection(context.Background(), user.ID, fixtureConnectionID); err != nil {
+		t.Fatal(err)
+	}
+	calendar := onlyCalendar(t, db, user.ID)
+	if events := eventsOf(t, db, user.ID, calendar); len(events) != 2 {
+		t.Fatalf("events = %d, want both", len(events))
+	}
+	if calendar.SyncToken != "events-1" {
+		t.Fatalf("cursor = %q, want it stored", calendar.SyncToken)
+	}
+}

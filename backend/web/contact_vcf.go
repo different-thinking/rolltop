@@ -52,15 +52,27 @@ func unfoldVCardLines(value string) []string {
 	value = strings.ReplaceAll(value, "\r", "\n")
 	raw := strings.Split(value, "\n")
 	out := make([]string, 0, len(raw))
-	for _, line := range raw {
-		if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
-			if len(out) > 0 {
-				out[len(out)-1] += strings.TrimLeft(line, " \t")
+	// The parts of a folded line are joined once at its end: appending to a
+	// string copies it, and a card may be folded after every character. Only
+	// the one character that marks the fold is dropped, a space behind it
+	// belongs to the value.
+	var line []string
+	flush := func() {
+		if len(line) > 0 {
+			out = append(out, strings.Join(line, ""))
+		}
+	}
+	for _, part := range raw {
+		if strings.HasPrefix(part, " ") || strings.HasPrefix(part, "\t") {
+			if len(line) > 0 {
+				line = append(line, part[1:])
 			}
 			continue
 		}
-		out = append(out, line)
+		flush()
+		line = append(line[:0], part)
 	}
+	flush()
 	return out
 }
 
@@ -268,6 +280,8 @@ func unescapeVCard(value string) string {
 
 func escapeVCard(value string) string {
 	value = strings.ReplaceAll(value, `\`, `\\`)
+	value = strings.ReplaceAll(value, "\r\n", "\n")
+	value = strings.ReplaceAll(value, "\r", "\n")
 	value = strings.ReplaceAll(value, "\n", `\n`)
 	value = strings.ReplaceAll(value, ";", `\;`)
 	value = strings.ReplaceAll(value, ",", `\,`)
@@ -314,10 +328,7 @@ func writeVCardRaw(b *bytes.Buffer, name, escapedValue string) {
 }
 
 func escapeVCardType(value string) string {
-	value = strings.ReplaceAll(value, ";", "")
-	value = strings.ReplaceAll(value, ":", "")
-	value = strings.ReplaceAll(value, ",", "")
-	return strings.TrimSpace(value)
+	return strings.TrimSpace(strings.NewReplacer(";", "", ":", "", ",", "", "\r", "", "\n", " ").Replace(value))
 }
 
 func vCardLabel(line vcardLine) string {

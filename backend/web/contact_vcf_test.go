@@ -5,6 +5,9 @@ package web
 import (
 	"strings"
 	"testing"
+	"time"
+
+	"rolltop/backend/store"
 )
 
 func TestParseVCardsSupportsMultipleContacts(t *testing.T) {
@@ -42,5 +45,44 @@ func TestWriteVCardsEscapesAndIncludesMultipleContacts(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Fatalf("vcf missing %q: %s", want, out)
 		}
+	}
+}
+
+// Only the character that marks a fold belongs to it; a space behind it is the
+// writer's.
+func TestVCardFoldsKeepTheirSpaces(t *testing.T) {
+	note := strings.Repeat("word ", 60)
+	card := []byte("BEGIN:VCARD\r\nFN:Fold\r\nNOTE:" + strings.TrimSpace(note) + "\r\nEND:VCARD\r\n")
+	contacts, err := parseVCards(card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := parseVCards(writeVCards(contacts))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again[0].Notes != strings.TrimSpace(note) {
+		t.Fatalf("notes after a round trip = %q", again[0].Notes)
+	}
+}
+
+func TestVCardFoldedAfterEveryCharacterIsReadInTime(t *testing.T) {
+	started := time.Now()
+	lines := unfoldVCardLines("NOTE:" + strings.Repeat("\n x", 1_000_000))
+	if len(lines) != 1 || len(lines[0]) != len("NOTE:")+1_000_000 {
+		t.Fatalf("lines = %d", len(lines))
+	}
+	if took := time.Since(started); took > 5*time.Second {
+		t.Fatalf("unfolding took %s", took)
+	}
+}
+
+func TestWriteVCardsKeepsALabelOnItsLine(t *testing.T) {
+	out := string(writeVCards([]store.Contact{{
+		DisplayName: "Label", Notes: "one\rtwo",
+		Emails: []store.ContactEmail{{Label: "home\r\nEND:VCARD", Email: "a@example.test"}},
+	}}))
+	if strings.Count(out, "\nEND:VCARD") != 1 || strings.Contains(out, "one\rtwo") {
+		t.Fatalf("vcf = %q", out)
 	}
 }
