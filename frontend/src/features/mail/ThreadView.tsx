@@ -10,6 +10,7 @@ import type { AccountMailboxChoice, Attachment, AuthenticationResult, Bootstrap,
 import { Icon } from "../../components/Icon";
 import { androidNativeAvailable } from "../../lib/androidNative";
 import { messageFromError } from "../../lib/errors";
+import { reportFilingFailure } from "../../lib/filingFailures";
 import { recordFiledMessages, releaseFiledMessages } from "../../lib/filedMessages";
 import { applyEmailDocumentTheme, themedEmailDocument } from "../../lib/emailDocumentTheme";
 import { displayDateTime, displaySnoozeUntil, displayTime, formatBytes, messageCountLabel } from "../../lib/format";
@@ -1632,11 +1633,7 @@ export function ThreadView({
       await refreshChrome();
       navigate(backURL);
     } catch (err) {
-      addToast(`Move to trash failed: ${messageFromError(err)}. It stays hidden until you show it again.`, "error", {
-        label: "Show again",
-        onUndo: () => releaseFiledMessages(ids),
-        onCommit: () => undefined
-      });
+      reportFilingFailure(addToast, `Move to trash failed: ${messageFromError(err)}.`, ids, () => releaseFiledMessages(ids));
     }
   }
 
@@ -1951,13 +1948,9 @@ export function ThreadView({
       // its own is what they reported as mail coming back. The toast carries the
       // way back onto the screen, and the filing ages out on its own.
       api.clearMailCache(userID);
-      addToast(`${headerMoveFailureLabel(action)} failed: ${messageFromError(err)}. It stays hidden until you show it again.`, "error", {
-        label: "Show again",
-        onUndo: () => {
-          releaseFiledMessages(ids);
-          setMessagesHidden(ids, false);
-        },
-        onCommit: () => undefined
+      reportFilingFailure(addToast, `${headerMoveFailureLabel(action)} failed: ${messageFromError(err)}.`, ids, () => {
+        releaseFiledMessages(ids);
+        setMessagesHidden(ids, false);
       });
       if (!keepalive) void refreshChrome().catch(() => undefined);
       return;

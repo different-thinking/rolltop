@@ -56,6 +56,7 @@ import { clearOtherMailSortOrders, defaultMailSortOrder, defaultSearchSortOrder 
 import type { MailSortOrder, SearchSortOrder } from "./lib/mailSort";
 import type { MailView } from "./lib/routes";
 import { clearOtherSidebarState } from "./lib/sidebarLocal";
+import { createMoveBatcher, deliverRequest } from "./lib/deliver";
 import { forgetOfflineShell, isNetworkError, reportRequestOutcome, serverReachable } from "./lib/offline";
 import {
   clearOfflineUser,
@@ -336,6 +337,40 @@ function chunkMessageIDs(ids: number[]): number[][] {
   }
   return chunks;
 }
+
+// deliverMutation is `deliverRequest` for a mutation that may be a background
+// commit. Keepalive belongs to the first attempt alone: a later one is made with
+// the app on screen, where the browser's keepalive quota is only a second reason
+// to be refused.
+function deliverMutation<T>(options: MutationRequestOptions | undefined, send: (options: MutationRequestOptions) => Promise<T>): Promise<T> {
+  return deliverRequest((first) => send({ keepalive: Boolean(options?.keepalive) && first }));
+}
+
+type BulkMoveResult = { ok: boolean; queued: boolean; moved?: number; run_id?: number; run_ids: number[]; mailbox: string };
+
+async function sendBulkMove(csrf: string, ids: number[], mailboxID: number, options?: MutationRequestOptions): Promise<BulkMoveResult> {
+  const results = await Promise.all(chunkMessageIDs(ids).map((chunk) =>
+    deliverMutation(options, (sending) =>
+      postJSON<{ ok: boolean; queued: boolean; moved?: number; run_id?: number; mailbox: string }>("/api/messages/bulk-move", csrf, {
+        message_ids: chunk,
+        mailbox_id: mailboxID
+      }, sending))));
+  // run_ids collects every background run this move started, so a caller that
+  // hides the moved rows can wait for all of them, not just the last answer.
+  return results.reduce<BulkMoveResult>((merged, data) => ({
+    ok: merged.ok && data.ok,
+    queued: merged.queued || data.queued,
+    moved: (merged.moved || 0) + (data.moved || 0),
+    run_id: data.run_id ?? merged.run_id,
+    run_ids: data.run_id ? [...merged.run_ids, data.run_id] : merged.run_ids,
+    mailbox: data.mailbox || merged.mailbox
+  }), { ok: true, queued: false, moved: 0, run_ids: [], mailbox: "" });
+}
+
+const moveInBackground = createMoveBatcher(
+  (csrf, ids, mailboxID) => sendBulkMove(csrf, ids, mailboxID, { keepalive: true }),
+  bulkMessageIDLimit
+);
 
 /** DELETE JSON with a request body for endpoints keyed by payload rather than path. */
 export async function deleteJSONBody<T>(url: string, csrf: string, body: unknown = {}): Promise<T> {
@@ -778,9 +813,11 @@ export const api = {
   snoozes: (page: number) => getJSON<SnoozeListResponse>(`/api/snoozes?${new URLSearchParams({ page: String(page) })}`)
     .then(answeredFiledConversations),
   snoozeMessage: (csrf: string, id: number, until: Date, options?: MutationRequestOptions) =>
-    putJSON<{ ok: boolean; snoozed: boolean; snooze: MessageSnooze }>(`/api/messages/${id}/snooze`, csrf, { until: until.toISOString() }, options),
+    deliverMutation(options, (sending) =>
+      putJSON<{ ok: boolean; snoozed: boolean; snooze: MessageSnooze }>(`/api/messages/${id}/snooze`, csrf, { until: until.toISOString() }, sending)),
   unsnoozeMessage: (csrf: string, id: number, options?: MutationRequestOptions) =>
-    deleteJSON<{ ok: boolean; snoozed: boolean }>(`/api/messages/${id}/snooze`, csrf, options),
+    deliverMutation(options, (sending) =>
+      deleteJSON<{ ok: boolean; snoozed: boolean }>(`/api/messages/${id}/snooze`, csrf, sending)),
   search: (query: string, page: number, order: SearchSortOrder = defaultSearchSortOrder) =>
     getJSON<SearchListResponse>(searchListURL(query, page, order))
       .then(answeredFiledConversations),
@@ -820,24 +857,12 @@ export const api = {
   setStarred: (csrf: string, id: number, starred: boolean) =>
     postJSON<{ ok: boolean; message: { id: number; is_starred: boolean } }>(`/api/messages/${id}/star`, csrf, { starred }),
   moveMessage: (csrf: string, id: number, mailboxID: number, options?: MutationRequestOptions) =>
-    postJSON<{ ok: boolean; mailbox: string }>(`/api/messages/${id}/move`, csrf, { mailbox_id: mailboxID }, options),
-  bulkMoveMessages: async (csrf: string, ids: number[], mailboxID: number, options?: MutationRequestOptions) => {
-    const results = await Promise.all(chunkMessageIDs(ids).map((chunk) =>
-      postJSON<{ ok: boolean; queued: boolean; moved?: number; run_id?: number; mailbox: string }>("/api/messages/bulk-move", csrf, {
-        message_ids: chunk,
-        mailbox_id: mailboxID
-      }, options)));
-    // run_ids collects every background run this move started, so a caller that
-    // hides the moved rows can wait for all of them, not just the last answer.
-    return results.reduce<{ ok: boolean; queued: boolean; moved?: number; run_id?: number; run_ids: number[]; mailbox: string }>((merged, data) => ({
-      ok: merged.ok && data.ok,
-      queued: merged.queued || data.queued,
-      moved: (merged.moved || 0) + (data.moved || 0),
-      run_id: data.run_id ?? merged.run_id,
-      run_ids: data.run_id ? [...merged.run_ids, data.run_id] : merged.run_ids,
-      mailbox: data.mailbox || merged.mailbox
-    }), { ok: true, queued: false, moved: 0, run_ids: [], mailbox: "" });
-  },
+    deliverMutation(options, (sending) =>
+      postJSON<{ ok: boolean; mailbox: string }>(`/api/messages/${id}/move`, csrf, { mailbox_id: mailboxID }, sending)),
+  // A background commit joins the others leaving with it, so its answer - the
+  // moved count and the runs - can cover more messages than this caller's own.
+  bulkMoveMessages: (csrf: string, ids: number[], mailboxID: number, options?: MutationRequestOptions) =>
+    options?.keepalive ? moveInBackground(csrf, ids, mailboxID) : sendBulkMove(csrf, ids, mailboxID, options),
   // The scope endpoint takes the filter rather than message IDs, so a delete is
   // not limited to the IDs one page happens to have loaded. The server resolves
   // the matches, groups them per account Trash, and answers with the runs it
@@ -886,7 +911,8 @@ export const api = {
   },
   bulkRead: async (csrf: string, ids: number[], read: boolean, options?: MutationRequestOptions) => {
     const results = await Promise.all(chunkMessageIDs(ids).map((chunk) =>
-      postJSON<{ ok: boolean; updated: number }>("/api/messages/bulk-read", csrf, { ids: chunk, read }, options)));
+      deliverMutation(options, (sending) =>
+        postJSON<{ ok: boolean; updated: number }>("/api/messages/bulk-read", csrf, { ids: chunk, read }, sending))));
     return results.reduce((merged, data) => ({ ok: merged.ok && data.ok, updated: merged.updated + data.updated }));
   },
   compose: (query: string) =>

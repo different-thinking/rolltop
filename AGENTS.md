@@ -270,7 +270,8 @@ site and in review.
   it needs the server to accept a client-chosen identity for a create. Every
   other write - a move, a reply, an edit or delete of an event the server
   holds - fails with
-  the connection named (`messageFromError`), and the banner in the shell
+  the connection named (`messageFromError`; a move only after the few
+  attempts of `lib/deliver.ts`), and the banner in the shell
   (`OfflineBanner`, `useServerReachable`) says so first. Reachability is the
   browser's flag corrected by the last request (`lib/offline.ts`), because a
   captive portal reads as online while every request fails. The Android
@@ -869,6 +870,25 @@ site and in review.
   completed: a queued move ends minutes later, and the rows return to the screen
   for the gap until the reload answers, which is the flash this whole path
   exists to prevent.
+- **Leaving the app must not turn a delete into a failure.** Hiding the page is
+  what commits every action still inside its undo window, and on a phone it is
+  also what cuts the connection, so the requests sent there are the ones whose
+  answer never arrives. Four things keep that from coming back as a stack of red
+  bars, and as mail that was never deleted. A move runs under
+  `moveRequestContext`, not under the request: a dropped connection used to
+  cancel it while it waited its turn. The browser sends a request it could not
+  deliver again (`lib/deliver.ts`), once the reader is back, where attempts the
+  app was in the background for do not count and those made on screen are
+  bounded; only then is the connection named. This is a retry held in memory and
+  not a queue - it is not kept across a reload, and reloading for a new build
+  waits for it (`whenDeliveriesSettle`). It is only for requests that mean the
+  same thing twice (move, read state, snooze), never for a copy or a send.
+  The moves one commit hands over travel as one request per destination
+  (`createMoveBatcher`), sent in a microtask so it leaves before the page is
+  frozen, and asked about separately when the server refuses it, so one bad
+  message does not fail its neighbours. And failures that share a reason share
+  one toast (`lib/filingFailures.ts`). The queued-move watch likewise spends its
+  limit only while it is watching, never on time the page was suspended.
 - **A move of a message the server no longer has is done, not failed.**
   `apiBulkMoveMessages` has answered ids that resolve to nothing with
   `ok, moved: 0` for a while, and `apiMoveMessage` - the path a single delete

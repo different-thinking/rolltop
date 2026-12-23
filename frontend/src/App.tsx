@@ -12,6 +12,7 @@ import { SetupPage, LoginPage, PasswordResetPage } from "./features/auth/AuthPag
 import { AppShell } from "./features/layout/AppShell";
 import { ComposeOverlay } from "./features/compose/ComposeViews";
 import { RouteView } from "./RouteView";
+import { whenDeliveriesSettle } from "./lib/deliver";
 import { messageFromError } from "./lib/errors";
 import { recordFiledMessages, releaseFiledMessages } from "./lib/filedMessages";
 import { messageCountLabel } from "./lib/format";
@@ -75,6 +76,8 @@ const calendarNotificationIconURL = appIconURL("calendar");
 const notificationBadgeURL = "/icon.svg?v=transparent-logo-v2";
 const toastDurationMS = 4200;
 const undoToastDurationMS = 6000;
+// How long adopting a new build waits for moves that are being sent again.
+const freshShellDeliveryWaitMS = 15 * 1000;
 let inMemoryPushSubscriptionOwner = 0;
 
 function themeChoices(themes: ThemeDefinition[] | undefined): ThemeDefinition[] {
@@ -307,7 +310,9 @@ export default function App() {
   const reloadForFreshShell = useCallback(() => {
     if (shellReloadingRef.current) return;
     shellReloadingRef.current = true;
-    window.location.reload();
+    // Returning to the app is both when a new build is noticed and when moves
+    // the phone interrupted are sent again; reloading first would drop them.
+    void whenDeliveriesSettle(freshShellDeliveryWaitMS).then(() => window.location.reload());
   }, []);
 
   // Navigation is intentionally tiny and local: Go serves every SPA route, so

@@ -10,7 +10,10 @@ import type { AccountMailboxChoice, Bootstrap, Conversation, MailCategorySummary
 import { Icon } from "../../components/Icon";
 import { ListHeader } from "../../components/common";
 import { androidNativeAvailable } from "../../lib/androidNative";
+import { whenPageVisible } from "../../lib/deliver";
 import { messageFromError } from "../../lib/errors";
+import { reportFilingFailure as reportFilingFailureToast } from "../../lib/filingFailures";
+import { isNetworkError } from "../../lib/offline";
 import { filterFiledConversations, recordFiledMessages, releaseAnsweredFilings, releaseFiledMessages, subscribeFiledMessages } from "../../lib/filedMessages";
 import type { FiledMessage } from "../../lib/filedMessages";
 import { dateGroupLabel, displaySnoozeUntil, displayTime, localDayKey, messageCountLabel } from "../../lib/format";
@@ -2349,9 +2352,9 @@ function MessageList({
     // The rows are gone from this page; reload it so the following messages move
     // up instead of leaving the page short, or empty after a full-page delete.
     if (movedMessageIDs.length > 0) onListChanged?.();
-    if (!keepalive && queuedGroups.length > 0) {
-      void watchQueuedMove(queuedGroups, destLabel);
-    }
+    // Also after a background commit: leaving the app on a phone hides the page
+    // far more often than it ends it, and the watch waits for the reader.
+    if (queuedGroups.length > 0) void watchQueuedMove(queuedGroups, destLabel);
   }
 
   // executeMailboxMove pushes messageIDs into the target mailbox and reports
@@ -2412,6 +2415,9 @@ function MessageList({
         // app that answers instead - reporting those as moved would file mail
         // away on a request that never touched it.
         if (error === undefined) error = err;
+        // The request was already sent again several times. The messages behind
+        // it would each wait that out in turn for the same answer.
+        if (isNetworkError(err)) break;
       }
     }
     return { movedIDs, queuedIDs: [], queuedGroups: [], queuedCount: 0, skippedIDs: [], error };
@@ -2446,17 +2452,9 @@ function MessageList({
    */
   function reportFilingFailure(message: string, ids: number[]) {
     const stuck = uniquePositiveIDs(ids);
-    if (stuck.length === 0) {
-      addToast(message, "error");
-      return;
-    }
-    addToast(`${message} It stays hidden here until you show it again.`, "error", {
-      label: "Show again",
-      onUndo: () => {
-        unfileMessages(stuck);
-        onListChanged?.();
-      },
-      onCommit: () => undefined
+    reportFilingFailureToast(addToast, message, stuck, () => {
+      unfileMessages(stuck);
+      onListChanged?.();
     });
   }
 
@@ -2551,13 +2549,20 @@ function MessageList({
       removePendingSwipeMoveIDs(ids);
       return;
     }
-    const deadline = Date.now() + queuedMoveWatchLimitMS;
-    while (Date.now() < deadline) {
+    // Spent by watching, not by the clock on the wall: a phone that suspended the
+    // page for an hour would otherwise use up the whole limit in one step, and
+    // the first status request after waking up - the one most likely to fail -
+    // would report a move that finished long ago as taking too long.
+    let watchedMS = 0;
+    while (watchedMS < queuedMoveWatchLimitMS) {
+      await whenPageVisible();
+      const waitStarted = Date.now();
       // A finished run announces itself on the event stream, so that is what
       // ends the wait; the interval is only the fallback for the announcement
       // that never arrives. Sleeping the interval regardless left rows hidden
       // for seconds after the move they were hidden for had already finished.
       await waitForChromeEvent(queuedMoveWatchIntervalMS, queuedMoveWatchFloorMS);
+      watchedMS += Math.min(Date.now() - waitStarted, queuedMoveWatchIntervalMS);
       if (unmounted.current) return;
       let runs: SyncRun[];
       try {
@@ -2896,9 +2901,7 @@ function MessageList({
         const error = results.find((result) => result.error !== undefined)?.error;
         const queued = new Set(queuedIDs);
         removePendingSwipeMoveIDs(dismissedIDs.filter((id) => !queued.has(id)));
-        if (!keepalive && queuedGroups.length > 0) {
-          void watchQueuedMove(queuedGroups, destLabel);
-        }
+        if (queuedGroups.length > 0) void watchQueuedMove(queuedGroups, destLabel);
         // The reminder belongs to this row's own message, so a partial move that
         // relocated only sibling thread messages must leave it in place.
         if (unsnooze && !keepalive && movedIDs.includes(conversation.message.id)) void api.unsnoozeMessage(csrf, conversation.message.id).catch(() => undefined);

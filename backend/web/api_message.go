@@ -796,7 +796,9 @@ func (s *Server) apiMoveMessage(w http.ResponseWriter, r *http.Request, id int64
 		writeAPIError(w, http.StatusServiceUnavailable, "IMAP sync is not configured")
 		return
 	}
-	dest, err := s.store.GetMailboxForUser(r.Context(), cu.User.ID, in.MailboxID)
+	ctx, cancel := moveRequestContext(r)
+	defer cancel()
+	dest, err := s.store.GetMailboxForUser(ctx, cu.User.ID, in.MailboxID)
 	if store.IsNotFound(err) {
 		http.NotFound(w, r)
 		return
@@ -805,7 +807,7 @@ func (s *Server) apiMoveMessage(w http.ResponseWriter, r *http.Request, id int64
 		s.serverError(w, r, err)
 		return
 	}
-	messages, err := s.store.ListScopeMessagesByIDsForUser(r.Context(), cu.User.ID, []int64{id})
+	messages, err := s.store.ListScopeMessagesByIDsForUser(ctx, cu.User.ID, []int64{id})
 	if err != nil {
 		s.serverError(w, r, err)
 		return
@@ -822,18 +824,18 @@ func (s *Server) apiMoveMessage(w http.ResponseWriter, r *http.Request, id int64
 		writeJSON(w, map[string]any{"ok": true, "moved": 0, "mailbox": dest.Name})
 		return
 	}
-	refreshMailboxes, err := s.moveRefreshMailboxNamesForMessages(r.Context(), cu.User.ID, messages, dest)
+	refreshMailboxes, err := s.moveRefreshMailboxNamesForMessages(ctx, cu.User.ID, messages, dest)
 	if err != nil {
 		s.serverError(w, r, err)
 		return
 	}
-	finishForeground, err := s.beginMailForegroundOperation(r.Context(), cu.User.ID)
+	finishForeground, err := s.beginMailForegroundOperation(ctx, cu.User.ID)
 	if err != nil {
 		s.apiError(w, r, http.StatusServiceUnavailable, "could not schedule message move", err)
 		return
 	}
 	defer finishForeground()
-	if err := s.syncer.MoveMessage(r.Context(), cu.User.ID, id, in.MailboxID); err != nil {
+	if err := s.syncer.MoveMessage(ctx, cu.User.ID, id, in.MailboxID); err != nil {
 		if store.IsNotFound(err) {
 			// The row went between the lookup above and the move - another tab,
 			// or reconciliation reaching the folder. Same answer, same reason.
@@ -951,6 +953,20 @@ func (s *Server) beginMailForegroundOperation(ctx context.Context, userID int64)
 	return s.syncRunner.BeginForegroundOperation(reservationCtx, userID)
 }
 
+// moveRequestTimeout bounds a move that outlived the browser that asked for it.
+const moveRequestTimeout = 10 * time.Minute
+
+// moveRequestContext is the context a move runs under: the request's values
+// without its cancellation. Leaving the app is what commits every delete still
+// inside its undo window, and a phone drops the connection in the same moment,
+// so a move tied to the connection was abandoned while it waited its turn - or
+// halfway through - for mail the reader had already been told was gone. The
+// decision was made when it arrived here; only the answer needs the connection.
+// A client that lost the answer asks again, and finds nothing left to move.
+func moveRequestContext(r *http.Request) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(r.Context()), moveRequestTimeout)
+}
+
 func (s *Server) startMoveRefresh(userID, accountID int64, mailboxes []string) {
 	if s.syncRunner == nil {
 		return
@@ -990,7 +1006,9 @@ func (s *Server) apiBulkMoveMessages(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "select messages and a destination folder")
 		return
 	}
-	dest, err := s.store.GetMailboxForUser(r.Context(), cu.User.ID, in.MailboxID)
+	ctx, cancel := moveRequestContext(r)
+	defer cancel()
+	dest, err := s.store.GetMailboxForUser(ctx, cu.User.ID, in.MailboxID)
 	if store.IsNotFound(err) {
 		http.NotFound(w, r)
 		return
@@ -999,7 +1017,7 @@ func (s *Server) apiBulkMoveMessages(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	messages, err := s.store.ListScopeMessagesByIDsForUser(r.Context(), cu.User.ID, in.MessageIDs)
+	messages, err := s.store.ListScopeMessagesByIDsForUser(ctx, cu.User.ID, in.MessageIDs)
 	if err != nil {
 		s.serverError(w, r, err)
 		return
@@ -1020,18 +1038,18 @@ func (s *Server) apiBulkMoveMessages(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	refreshMailboxes, err := s.moveRefreshMailboxNamesForMessages(r.Context(), cu.User.ID, messages, dest)
+	refreshMailboxes, err := s.moveRefreshMailboxNamesForMessages(ctx, cu.User.ID, messages, dest)
 	if err != nil {
 		s.serverError(w, r, err)
 		return
 	}
 	if len(in.MessageIDs) > 5 {
-		finishForeground, err := s.beginMailForegroundOperation(r.Context(), cu.User.ID)
+		finishForeground, err := s.beginMailForegroundOperation(ctx, cu.User.ID)
 		if err != nil {
 			s.apiError(w, r, http.StatusServiceUnavailable, "could not schedule bulk move", err)
 			return
 		}
-		run, err := s.syncer.StartMoveMessages(r.Context(), cu.User.ID, in.MessageIDs, in.MailboxID, func() {
+		run, err := s.syncer.StartMoveMessages(ctx, cu.User.ID, in.MessageIDs, in.MailboxID, func() {
 			s.startMoveRefresh(cu.User.ID, dest.AccountID, refreshMailboxes)
 			finishForeground()
 		})
@@ -1047,13 +1065,13 @@ func (s *Server) apiBulkMoveMessages(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": true, "queued": true, "run_id": run.ID, "mailbox": dest.Name})
 		return
 	}
-	finishForeground, err := s.beginMailForegroundOperation(r.Context(), cu.User.ID)
+	finishForeground, err := s.beginMailForegroundOperation(ctx, cu.User.ID)
 	if err != nil {
 		s.apiError(w, r, http.StatusServiceUnavailable, "could not schedule bulk move", err)
 		return
 	}
 	defer finishForeground()
-	moved, err := s.syncer.MoveMessages(r.Context(), cu.User.ID, in.MessageIDs, in.MailboxID)
+	moved, err := s.syncer.MoveMessages(ctx, cu.User.ID, in.MessageIDs, in.MailboxID)
 	if err != nil {
 		if store.IsNotFound(err) {
 			http.NotFound(w, r)
