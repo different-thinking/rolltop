@@ -12,7 +12,6 @@ import (
 
 	mmcrypto "rolltop/backend/crypto"
 	"rolltop/backend/plugins"
-	"rolltop/backend/remoteimages"
 	"rolltop/backend/store"
 )
 
@@ -408,13 +407,13 @@ func (s *Server) apiThreadMessagesTimed(ctx context.Context, userID int64, views
 		if view.HasHiddenQuoted {
 			fullHTML := view.Message.BodyHTML
 			if view.ImagesAllowed {
-				fullHTML = remoteimages.ReplaceCached(fullHTML, s.remoteImageURLs(ctx, userID, fullHTML, view.ImageBlockRules))
+				fullHTML = s.routeRemoteImages(ctx, userID, fullHTML, view.ImageBlockRules)
 			}
 			fullDoc = emailDocumentWithInlineAttachments(fullHTML, view.Message.BodyText, view.ImagesAllowed, view.ImageBlockRules, view.InlineAttachments)
 		}
 		bodyHTML := view.DisplayBodyHTML
 		if view.ImagesAllowed {
-			bodyHTML = remoteimages.ReplaceCached(bodyHTML, s.remoteImageURLs(ctx, userID, bodyHTML, view.ImageBlockRules))
+			bodyHTML = s.routeRemoteImages(ctx, userID, bodyHTML, view.ImageBlockRules)
 		}
 		bodyDoc := emailDocumentWithInlineAttachments(bodyHTML, view.DisplayBodyText, view.ImagesAllowed, view.ImageBlockRules, view.InlineAttachments)
 		stop()

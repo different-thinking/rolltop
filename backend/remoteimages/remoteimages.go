@@ -26,7 +26,9 @@ import (
 )
 
 const (
-	MaxImagesPerMessage = 50
+	// MaxImagesPerMessage bounds the addresses one message has remembered. None
+	// of them is fetched before the browser asks for the picture.
+	MaxImagesPerMessage = 200
 	MaxImageBytes       = 10 * 1024 * 1024
 	FetchTimeout        = 2 * time.Second
 	SuccessTTL          = 30 * 24 * time.Hour
@@ -86,6 +88,9 @@ func Extract(bodyHTML string) []Candidate {
 		out = append(out, Candidate{URL: address, Source: source})
 	}
 	htmltag.Each(bodyHTML, func(tag string) {
+		if len(out) >= MaxImagesPerMessage {
+			return
+		}
 		element := htmltag.Name(tag)
 		htmltag.EachAttr(tag, func(name, value string) {
 			switch source := imageAttrSource(element, name); source {
@@ -99,8 +104,14 @@ func Extract(bodyHTML string) []Candidate {
 			}
 		})
 	})
-	for _, match := range cssURLRE.FindAllStringSubmatch(bodyHTML, -1) {
+	for len(out) < MaxImagesPerMessage {
+		at := cssURLRE.FindStringIndex(bodyHTML)
+		if at == nil {
+			break
+		}
+		match := cssURLRE.FindStringSubmatch(bodyHTML[at[0]:at[1]])
 		add(firstNonEmpty(match[2], match[3], match[4]), "css-url")
+		bodyHTML = bodyHTML[at[1]:]
 	}
 	return out
 }
@@ -353,19 +364,25 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-// ReplaceCached points every picture the cache answers for at its route. It
-// reads the body exactly as Extract does: a reference one of them sees and the
-// other does not would be loaded from the sender.
+// ReplaceCached points every picture the cache answers for at its route.
 func ReplaceCached(bodyHTML string, cache map[string]string) string {
 	if len(cache) == 0 {
 		return bodyHTML
 	}
+	return Replace(bodyHTML, func(address string) string { return cache[Hash(address)] })
+}
+
+// Replace puts what lookup answers in place of the address of every remote
+// picture; "" leaves it as it is. It reads the body exactly as Extract does: a
+// reference one of them sees and the other does not would be loaded from the
+// sender.
+func Replace(bodyHTML string, lookup func(address string) string) string {
 	rewrite := func(raw string) (string, bool) {
 		address := Address(raw)
 		if address == "" {
 			return raw, false
 		}
-		replacement := cache[Hash(address)]
+		replacement := lookup(address)
 		return replacement, replacement != ""
 	}
 	bodyHTML = htmltag.Replace(bodyHTML, func(tag string) string {

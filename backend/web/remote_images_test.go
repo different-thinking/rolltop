@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -114,5 +115,36 @@ func TestAsksForImageWithoutFetchMetadata(t *testing.T) {
 		if got := asksForImage(req); got != tc.want {
 			t.Errorf("dest %q accept %q = %v", tc.dest, tc.accept, got)
 		}
+	}
+}
+
+// With pictures allowed, the reader's browser asks Rolltop for them, however
+// many a message names and however it spells their address.
+func TestEveryAllowedPictureStaysOffTheSendersServer(t *testing.T) {
+	ctx := t.Context()
+	f := newTwoFactorFixture(t)
+	f.server.blobs = blob.New(t.TempDir())
+	user := f.user("me@example.test", false)
+	var many, commented strings.Builder
+	for i := range remoteimages.MaxImagesPerMessage + 5 {
+		fmt.Fprintf(&many, `<img src="https://img.example.test/%d.png" srcset="https://img.example.test/%d-2x.png 2x">`, i, i)
+		fmt.Fprintf(&commented, `<!-- <img src="https://img.example.test/%d.png"> -->`, i)
+	}
+	for name, body := range map[string]string{
+		"many":      many.String() + `<p style="background:url(https://img.example.test/last.png)">x</p>`,
+		"commented": commented.String() + `<img src="https://img.example.test/seen.png">`,
+		"base":      `<base href="https://img.example.test/a/"><img src="hero.png"><p style="background:url(bg.png)">x</p>`,
+	} {
+		doc := emailDocumentWithInlineAttachments(f.server.routeRemoteImages(ctx, user.ID, body, nil), "", true, nil, nil)
+		if strings.Contains(doc, "img.example.test") {
+			t.Errorf("%s: a picture is left at the sender's address", name)
+		}
+		if !strings.Contains(doc, remoteimages.CachedURLPrefix) {
+			t.Errorf("%s: no picture leads to the image route", name)
+		}
+	}
+	seen := f.server.routeRemoteImages(ctx, user.ID, commented.String()+`<img src="https://img.example.test/seen.png">`, nil)
+	if !strings.Contains(seen, remoteimages.CachedURL(remoteimages.Hash("https://img.example.test/seen.png"))) {
+		t.Error("pictures in comments took the place of a visible one")
 	}
 }

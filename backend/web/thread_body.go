@@ -47,7 +47,7 @@ func clippedEmailBody(bodyHTML, bodyText string, previousBodies []string) (strin
 // the reader is offered to load. It asks the code that finds them for loading,
 // so a picture cannot be held back without anybody being told.
 func hasRemoteImages(bodyHTML string) bool {
-	bodyHTML = htmlCommentRE.ReplaceAllString(bodyHTML, "")
+	bodyHTML = htmlCommentRE.ReplaceAllString(resolveRefsAgainstDeclaredBase(bodyHTML), "")
 	return len(remoteimages.Extract(fontFaceRE.ReplaceAllString(bodyHTML, ""))) > 0
 }
 

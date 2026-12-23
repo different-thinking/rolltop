@@ -17,6 +17,29 @@ import (
 	"rolltop/backend/store"
 )
 
+// heldBackImage stands in for a picture that has no route: it loads nothing.
+const heldBackImage = "data:,held-back"
+
+// routeRemoteImages points the remote pictures of a body the reader allowed them
+// for at Rolltop's own image route. One that got no route, because the message
+// names more of them than are remembered, is held back rather than left at the
+// sender's address, which the reader's browser would then ask for it.
+func (s *Server) routeRemoteImages(ctx context.Context, userID int64, bodyHTML string, blockRules []string) string {
+	// The sender's relative addresses are remote once the base is applied.
+	bodyHTML = resolveRefsAgainstDeclaredBase(bodyHTML)
+	urls := s.remoteImageURLs(ctx, userID, htmlCommentRE.ReplaceAllString(bodyHTML, ""), blockRules)
+	blockers := compileRemoteImageBlockPatterns(blockRules)
+	return remoteimages.Replace(bodyHTML, func(address string) string {
+		if route := urls[remoteimages.Hash(address)]; route != "" {
+			return route
+		}
+		if remoteImageURLBlocked(blockers, address) {
+			return ""
+		}
+		return heldBackImage
+	})
+}
+
 // remoteImageURLs maps the remote images of a body onto Rolltop's own image
 // route. Nothing is fetched here: rendering a message is not looking at it, and
 // a thread is rendered for the offline copy and the prefetched neighbour too.

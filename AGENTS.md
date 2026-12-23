@@ -587,7 +587,9 @@ site and in review.
   address down; the browser asking for `/remote-images/<hash>` is what makes the
   server fetch it. Fetching on arrival told every sender that the address is
   live, about mail nobody had opened, and rendering is not opening either: the
-  offline copy and the prefetched neighbour render too. The route redirects to
+  offline copy and the prefetched neighbour render too. A picture that got no
+  route is held back (`routeRemoteImages`), never left at the sender's address.
+  The route redirects to
   the sender's address only for a request that is a picture's (`asksForImage`),
   or it would be an open redirect under Rolltop's name.
 - **A saved mail password belongs to the server it was entered for**

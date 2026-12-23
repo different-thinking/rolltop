@@ -187,6 +187,7 @@ func TestBlockedPicturesAreAlwaysOffered(t *testing.T) {
 		`<img srcset="https://img.example.test/p.png 1x">`:                       true,
 		`<table background="https://img.example.test/p.png">`:                    true,
 		`<p style="background:url(https://img.example.test/p.png)">`:             true,
+		`<base href="https://img.example.test/"><img src="p.png">`:               true,
 		`<img src="cid:logo"><a href="https://example.test/">x</a>`:              false,
 		`<style>@font-face{src:url(https://img.example.test/f.woff2)}</style>`:   false,
 		`<!--[if mso]><img src="https://img.example.test/p.png"><![endif]--><p>`: false,
