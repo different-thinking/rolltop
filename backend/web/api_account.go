@@ -6,12 +6,14 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	mmcrypto "rolltop/backend/crypto"
+	"rolltop/backend/netguard"
 	"rolltop/backend/search"
 	"rolltop/backend/store"
 	"rolltop/backend/syncer"
@@ -632,6 +634,52 @@ func (s *Server) googleConnectionForAccount(ctx context.Context, userID, connect
 	return connection, "", nil
 }
 
+// loginEndpoint is where a stored password is sent and how. A saved password
+// belongs to the endpoint it was entered for: carrying it over to another one
+// would hand it to whoever runs that server, and the person at the keyboard may
+// know nothing but an open session.
+type loginEndpoint struct {
+	host     string
+	port     int
+	username string
+	useTLS   bool
+}
+
+func (e loginEndpoint) same(other loginEndpoint) bool {
+	return strings.EqualFold(strings.TrimSpace(e.host), strings.TrimSpace(other.host)) && e.port == other.port &&
+		strings.TrimSpace(e.username) == strings.TrimSpace(other.username) && e.useTLS == other.useTLS
+}
+
+// lookupMailHost resolves a mail server's name. Tests replace it.
+var lookupMailHost = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+	return net.DefaultResolver.LookupIPAddr(ctx, host)
+}
+
+// mailHostIsLocal says whether an account without TLS may be saved. A server on
+// the local network often has a name that looks public, so a name LocalHost does
+// not know is resolved. The connection asks again, about the address it reached.
+func mailHostIsLocal(ctx context.Context, host string) bool {
+	if netguard.LocalHost(host) {
+		return true
+	}
+	host = strings.TrimSpace(host)
+	if host == "" || net.ParseIP(strings.Trim(host, "[]")) != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	addresses, err := lookupMailHost(ctx, host)
+	if err != nil || len(addresses) == 0 {
+		return false
+	}
+	for _, address := range addresses {
+		if !netguard.LocalAddress(address.IP) {
+			return false
+		}
+	}
+	return true
+}
+
 // saveMailAccountFromInput normalizes account form data, preserves encrypted
 // passwords when the user leaves password fields blank, and returns friendly
 // validation text when the current master key cannot decrypt a saved password.
@@ -706,6 +754,13 @@ func (s *Server) saveMailAccountFromInput(ctx context.Context, userID int64, in 
 			// reuse the empty password an OAuth row stores.
 			return store.MailAccount{}, "Enter an IMAP password to switch this account off Google sign-in.", store.ErrNotFound
 		}
+		if !in.UseTLS && !mailHostIsLocal(ctx, in.Host) {
+			return store.MailAccount{}, "Turn on TLS for this server (usually port 993). A password is only sent unencrypted to a server on your own network.", store.ErrNotFound
+		}
+		imapLogin := loginEndpoint{in.Host, in.Port, in.Username, in.UseTLS}
+		if in.Password == "" && existingErr == nil && !imapLogin.same(loginEndpoint{existing.Host, existing.Port, existing.Username, existing.UseTLS}) {
+			return store.MailAccount{}, "Enter the IMAP password again to change the server, port, username or encryption.", store.ErrNotFound
+		}
 		if in.Password == "" && existingErr == nil {
 			if _, err := mmcrypto.DecryptString(s.masterKey, existing.EncryptedPassword); err != nil {
 				return store.MailAccount{}, "Saved IMAP password cannot be decrypted with the current master key. Re-enter the IMAP password.", err
@@ -720,8 +775,21 @@ func (s *Server) saveMailAccountFromInput(ctx context.Context, userID int64, in 
 		} else {
 			return store.MailAccount{}, "IMAP password is required for a new account.", store.ErrNotFound
 		}
+		if in.SMTPSameAsIMAP {
+			// The mailbox's own password goes out, whatever else was submitted.
+			in.SMTPHost, in.SMTPUsername, in.SMTPUseTLS, in.SMTPPassword = in.Host, in.Username, in.UseTLS, ""
+		}
 		if in.SMTPPassword == "" && existingErr == nil {
-			encryptedSMTP = existing.EncryptedSMTPPassword
+			smtpLogin := loginEndpoint{
+				firstNonEmpty(strings.TrimSpace(in.SMTPHost), in.Host), in.SMTPPort,
+				firstNonEmpty(strings.TrimSpace(in.SMTPUsername), in.Username), in.SMTPUseTLS,
+			}
+			switch {
+			case smtpLogin.same(loginEndpoint{existing.SMTPHost, existing.SMTPPort, existing.SMTPUsername, existing.SMTPUseTLS}):
+				encryptedSMTP = existing.EncryptedSMTPPassword
+			case in.Password == "":
+				return store.MailAccount{}, "Enter the password again to change the outgoing server, port, username or encryption.", store.ErrNotFound
+			}
 		}
 		if encryptedSMTP == "" && in.SMTPPassword == "" {
 			encryptedSMTP = encrypted
@@ -734,13 +802,7 @@ func (s *Server) saveMailAccountFromInput(ctx context.Context, userID int64, in 
 			}
 		}
 		if in.SMTPSameAsIMAP {
-			in.SMTPHost = in.Host
-			in.SMTPUsername = in.Username
-			in.SMTPUseTLS = in.UseTLS
 			encryptedSMTP = encrypted
-			if in.SMTPPort <= 0 {
-				in.SMTPPort = 587
-			}
 		}
 	}
 	account := store.MailAccount{
@@ -964,6 +1026,11 @@ func (s *Server) apiSMTPAccount(w http.ResponseWriter, r *http.Request) {
 		// fails at the next send.
 		if existing.UsesGoogleOAuth() && in.Password == "" {
 			writeAPIError(w, http.StatusBadRequest, "Enter a password to switch this server off Google sign-in.")
+			return
+		}
+		if existing.EncryptedPassword != "" && in.Password == "" &&
+			!(loginEndpoint{in.Host, in.Port, in.Username, in.UseTLS}).same(loginEndpoint{existing.Host, existing.Port, existing.Username, existing.UseTLS}) {
+			writeAPIError(w, http.StatusBadRequest, "Enter the SMTP password again to change the server, port, username or encryption.")
 			return
 		}
 		encrypted = existing.EncryptedPassword

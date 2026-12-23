@@ -22,6 +22,7 @@ import (
 	"rolltop/backend/buildinfo"
 	mmcrypto "rolltop/backend/crypto"
 	"rolltop/backend/googletoken"
+	"rolltop/backend/netguard"
 	"rolltop/backend/smtplog"
 	"rolltop/backend/store"
 	"rolltop/backend/xoauth2"
@@ -288,7 +289,7 @@ func (s *Sender) dial(ctx context.Context, account store.MailAccount, trace *smt
 	}
 	addr := net.JoinHostPort(account.SMTPHost, fmt.Sprintf("%d", account.SMTPPort))
 	trace.Note("connecting to " + addr)
-	dialer := &net.Dialer{Timeout: min(timeout, smtpConnectTimeout)}
+	dialer := &net.Dialer{Timeout: min(timeout, smtpConnectTimeout), Control: netguard.MailDialControl}
 	rawConn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		trace.Note("connect failed: " + err.Error())

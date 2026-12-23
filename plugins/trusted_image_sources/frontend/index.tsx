@@ -16,6 +16,10 @@ export function TrustImageSourceAction({
   if (!pluginEnabled(plugins, pluginIDs.trustedImageSources) || !item.has_remote_images || item.images_allowed) {
     return null;
   }
+  // The server does not apply the trust to this mail, so it is not offered.
+  if (item.image_trust_refused) {
+    return <span className="muted">"Always show" does not apply here: the sender of this message could not be confirmed.</span>;
+  }
   return (
     <button className="secondary" type="button" onClick={() => void onTrustImages()}>
       Always show from this sender

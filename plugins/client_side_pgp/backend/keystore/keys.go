@@ -121,8 +121,15 @@ func SaveDiscoveredContactKey(ctx context.Context, db *store.Store, userID int64
 		if strings.TrimSpace(existing.PublicKeyArmored) != strings.TrimSpace(in.PublicKeyArmored) {
 			continue
 		}
-		if existing.IsPreferred && (in.ID == 0 || in.ID == existing.ID) {
+		confirmed := isLearnedKey(existing.SourceKind) && !isLearnedKey(in.SourceKind)
+		if existing.IsPreferred && !confirmed && (in.ID == 0 || in.ID == existing.ID) {
 			return existing, nil
+		}
+		if confirmed {
+			existing.SourceKind = in.SourceKind
+			existing.Fingerprint = firstNonEmpty(existing.Fingerprint, in.Fingerprint)
+			existing.KeyID = firstNonEmpty(existing.KeyID, in.KeyID)
+			existing.UserIDs = firstNonEmpty(existing.UserIDs, in.UserIDs)
 		}
 		existing.IsPreferred = true
 		return UpsertContactPublicKey(ctx, db, existing)
@@ -144,14 +151,10 @@ func SaveDiscoveredContactKey(ctx context.Context, db *store.Store, userID int64
 }
 
 // SaveAutocryptContactKey stores a public key discovered in an incoming
-// message's Autocrypt header. It comes from an unauthenticated header (Rolltop
-// verifies no DKIM signature), so unlike a key the user imports by hand it must
-// never override the user's own choice: if a manually managed key already exists
-// for the address, the Autocrypt key is dropped rather than enthroned, which is
-// what a spoofed From with an attacker key would otherwise do to make outgoing
-// mail readable by the attacker. With no manual key present, the discovered key
-// becomes preferred -- ordinary Autocrypt auto-discovery among keys the account
-// learned for itself.
+// message's Autocrypt header. Nothing proves that header came from the address
+// it names, so a discovered key only ever fills a gap: where the address has a
+// key already, whoever put it there, the new one is dropped. Replacing it is the
+// reader's decision, and the message view asks for it.
 func SaveAutocryptContactKey(ctx context.Context, db *store.Store, userID int64, in ContactPublicKeyInput) error {
 	email := strings.TrimSpace(in.Email)
 	if store.NormalizeContactEmail(email) == "" || strings.TrimSpace(in.PublicKeyArmored) == "" {
@@ -161,23 +164,34 @@ func SaveAutocryptContactKey(ctx context.Context, db *store.Store, userID int64,
 	if err != nil {
 		return err
 	}
-	for _, key := range existing {
-		if isManualKey(key.SourceKind) {
-			return nil
-		}
+	if len(existing) > 0 {
+		return nil
 	}
+	in.SourceKind = LearnedKeySource
 	in.IsPreferred = true
 	_, err = SaveDiscoveredContactKey(ctx, db, userID, in)
 	return err
 }
 
-// isManualKey reports whether a stored key was set by the user rather than
-// discovered from a header. Stored rows never carry an empty SourceKind
-// (normalizeContactPublicKey defaults it to "manual"), but the empty case is
-// treated as manual too so an unlabeled key is protected, not overridden.
-func isManualKey(sourceKind string) bool {
-	kind := strings.ToLower(strings.TrimSpace(sourceKind))
-	return kind == "" || kind == "manual"
+// LearnedKeySource marks a key taken from a message without anybody looking at
+// it. It is enough to encrypt with and never enough to call a signature
+// verified; the message view reads the same value.
+const LearnedKeySource = "autocrypt"
+
+// isLearnedKey reports whether a stored key was discovered in a header rather
+// than chosen by the user.
+func isLearnedKey(sourceKind string) bool {
+	return strings.EqualFold(strings.TrimSpace(sourceKind), LearnedKeySource)
+}
+
+// ChosenKeySource is the source of a key the user acted on - an import, a
+// confirmation, a choice between two keys. Only the server writes the learned
+// one.
+func ChosenKeySource(sourceKind string) string {
+	if isLearnedKey(sourceKind) {
+		return "autocrypt-confirmed"
+	}
+	return sourceKind
 }
 
 func ensureContactForDiscoveredKey(ctx context.Context, db *store.Store, userID int64, email string) (store.Contact, error) {

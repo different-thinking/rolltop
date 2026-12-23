@@ -74,6 +74,7 @@ func savePublicKey(host plugins.APIHost, userID int64, w http.ResponseWriter, r 
 	if !host.DecodeJSON(w, r, &in) {
 		return
 	}
+	in.SourceKind = keystore.ChosenKeySource(in.SourceKind)
 	saved, err := keystore.SaveDiscoveredContactKey(r.Context(), storeFromHost(host), userID, ContactKeyInput(in))
 	if store.IsNotFound(err) {
 		http.NotFound(w, r)

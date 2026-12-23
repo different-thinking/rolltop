@@ -78,15 +78,38 @@ export function ContactPGPKeyEditor({
     }
   }
 
+  async function savePreferred(selected: ContactPGPKey) {
+    const saved = await pgpPlugin.savePublicKey(csrf, { ...selected, is_preferred: true });
+    setKeys((current) => current.map((key) => ({
+      ...(key.id === saved.key.id ? saved.key : key),
+      is_preferred: key.email.toLowerCase() === saved.key.email.toLowerCase() ? key.id === saved.key.id : key.is_preferred
+    })));
+  }
+
   async function preferKey(index: number) {
     const selected = keys[index];
     if (!selected) return;
+    // Choosing between two keys is not vouching for one nobody has compared.
+    if (isLearnedKey(selected)) return confirmKey(index);
     try {
-      const saved = await pgpPlugin.savePublicKey(csrf, { ...selected, is_preferred: true });
-      setKeys((current) => current.map((key) => ({
-        ...key,
-        is_preferred: key.email.toLowerCase() === saved.key.email.toLowerCase() ? key.id === saved.key.id : key.is_preferred
-      })));
+      await savePreferred(selected);
+    } catch (err) {
+      addToast(messageFromError(err), "error");
+    }
+  }
+
+  // Saving a key the server learned from a mail is what confirms it; the server
+  // records it as chosen from then on.
+  async function confirmKey(index: number) {
+    const selected = keys[index];
+    if (!selected) return;
+    try {
+      // The server stores a learned key unread, so its fingerprint comes from here.
+      const read = await pgpPlugin.publicKeyRecordFromArmored(selected.public_key_armored, selected.email, selected.source_kind, selected.source_detail);
+      const fingerprint = read.fingerprint.replace(/\s+/g, "").replace(/(.{4})(?=.)/g, "$1 ");
+      if (!window.confirm(`Ask ${selected.email} for the fingerprint of their key, not by mail, and confirm only if it is this one:\n\n${fingerprint}`)) return;
+      await savePreferred({ ...selected, fingerprint: read.fingerprint, key_id: read.key_id, user_ids: read.user_ids });
+      addToast("PGP public key confirmed.");
     } catch (err) {
       addToast(messageFromError(err), "error");
     }
@@ -128,6 +151,9 @@ export function ContactPGPKeyEditor({
               </div>
             </div>
             <div className="contact-pgp-key-controls">
+              {isLearnedKey(key) ? (
+                <button className="secondary" type="button" onClick={() => void confirmKey(index)}>Confirm key</button>
+              ) : null}
               <label className="primary-toggle"><input type="radio" checked={key.is_preferred} onChange={() => void preferKey(index)} /> Preferred</label>
               <button className="ghost icon-only" type="button" title="Remove" onClick={() => void removeKey(index)}><Icon name="close" /></button>
             </div>
@@ -165,7 +191,12 @@ function keyFingerprintLabel(key: ContactPGPKey): string {
   return shortFingerprint(key.fingerprint || key.key_id);
 }
 
+function isLearnedKey(key: ContactPGPKey): boolean {
+  return (key.source_kind || "").trim().toLowerCase() === "autocrypt";
+}
+
 function keySourceLabel(key: ContactPGPKey): string {
+  if (isLearnedKey(key)) return "learned from a mail, not confirmed";
   const kind = (key.source_kind || "").trim().toLowerCase();
   const detail = (key.source_detail || "").trim();
   if (!kind && !detail) return "";

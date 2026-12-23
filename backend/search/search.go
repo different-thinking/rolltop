@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -280,6 +281,8 @@ type SearchOptions struct {
 	// and explain ignore it: they ask which single message the query hit best,
 	// which is a ranking question whatever order the list is drawn in.
 	Order SearchOrder
+	// textScores is set by an explain request alone; see textScoreExplanations.
+	textScores textScoreExplanations
 }
 
 // SearchBehavior holds query-time ranking controls from the authenticated user's
@@ -1781,6 +1784,9 @@ func (s *Service) explainMessageIDsWithOptions(ctx context.Context, userID int64
 	if len(docIDs) == 0 {
 		return ExplanationResult{}, false, nil
 	}
+	if explain {
+		opts.textScores = textScoreExplanations{}
+	}
 	docQuery := bleve.NewDocIDQuery(docIDs)
 	query := bleve.NewConjunctionQuery(buildQuery(userID, queryText, opts), docQuery)
 	req := bleve.NewSearchRequestOptions(query, 1, 0, false)
@@ -1799,6 +1805,7 @@ func (s *Service) explainMessageIDsWithOptions(ctx context.Context, userID int64
 		return ExplanationResult{}, false, nil
 	}
 	hit := res.Hits[0]
+	opts.textScores.restore(hit)
 	matchedID, err := strconv.ParseInt(hit.ID, 10, 64)
 	if err != nil {
 		return ExplanationResult{}, false, fmt.Errorf("parse explain hit id: %w", err)
@@ -1969,12 +1976,45 @@ func buildQuery(userID int64, queryText string, opts SearchOptions) blevequery.Q
 		base = blevequery.NewBooleanQuery([]blevequery.Query{must}, should, mustNot)
 	}
 	if parsed.After.IsZero() && parsed.Before.IsZero() {
-		base = recencyScoreQuery(base, time.Now().UTC(), behavior)
+		base = recencyScoreQuery(base, time.Now().UTC(), behavior, opts.textScores)
 	}
 	return base
 }
 
-func recencyScoreQuery(query blevequery.Query, now time.Time, behavior normalizedSearchBehavior) blevequery.Query {
+// customScoreMessage is what bleve calls the node of a custom score.
+const customScoreMessage = "custom_score function result"
+
+// textScoreExplanations keeps how each hit earned its text score. Bleve puts a
+// childless node in the place of that explanation once a custom score has run,
+// so it is taken down before and hung back below the node afterwards.
+type textScoreExplanations map[string]*blevesearch.Explanation
+
+func (e textScoreExplanations) keep(match *blevesearch.DocumentMatch) {
+	if e != nil && match.Expl != nil {
+		e[string(match.IndexInternalID)] = match.Expl
+	}
+}
+
+func (e textScoreExplanations) restore(hit *blevesearch.DocumentMatch) {
+	text := e[string(hit.IndexInternalID)]
+	if text == nil {
+		return
+	}
+	var walk func(*blevesearch.Explanation) bool
+	walk = func(node *blevesearch.Explanation) bool {
+		if node == nil {
+			return false
+		}
+		if node.Message == customScoreMessage && len(node.Children) == 0 {
+			node.Children = []*blevesearch.Explanation{text}
+			return true
+		}
+		return slices.ContainsFunc(node.Children, walk)
+	}
+	walk(hit.Expl)
+}
+
+func recencyScoreQuery(query blevequery.Query, now time.Time, behavior normalizedSearchBehavior, textScores textScoreExplanations) blevequery.Query {
 	if query == nil || now.IsZero() {
 		return query
 	}
@@ -1982,12 +2022,13 @@ func recencyScoreQuery(query blevequery.Query, now time.Time, behavior normalize
 	if len(buckets) == 0 {
 		return query
 	}
-	return blevequery.NewCustomScoreQueryWithScorer(query, func(match *blevesearch.DocumentMatch) float64 {
+	return blevequery.NewCustomScoreQueryWithScorer(query, func(_ context.Context, match *blevesearch.DocumentMatch) (float64, error) {
+		textScores.keep(match)
 		messageTime, ok := documentMatchDate(match.Fields["date"])
 		if !ok {
-			return match.Score
+			return match.Score, nil
 		}
-		return match.Score + recencyRankBoostForDate(now, messageTime, buckets)
+		return match.Score + recencyRankBoostForDate(now, messageTime, buckets), nil
 	}, []string{"date"}, nil)
 }
 

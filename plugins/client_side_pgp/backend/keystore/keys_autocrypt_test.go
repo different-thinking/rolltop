@@ -89,3 +89,55 @@ func TestSaveAutocryptContactKeyPrefersDiscoveredWhenNoManualKey(t *testing.T) {
 		t.Fatalf("discovered key = %+v, want one preferred autocrypt key", keys)
 	}
 }
+
+func TestDiscoveredKeyNeverReplacesAnotherDiscoveredOne(t *testing.T) {
+	ctx := context.Background()
+	db, err := storetest.Open(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	user, err := db.CreateUser(ctx, "owner3@example.test", "Owner", "hash", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := func() []store.ContactPGPPublicKey {
+		t.Helper()
+		keys, err := ListAllPublicKeysForEmails(ctx, db, user.ID, []string{"bob@example.test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return keys
+	}
+	for _, armored := range []string{"first key", "second key", "first key"} {
+		if err := SaveAutocryptContactKey(ctx, db, user.ID, ContactPublicKeyInput{Email: "bob@example.test", PublicKeyArmored: armored}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := keys()
+	if len(got) != 1 || got[0].PublicKeyArmored != "first key" || got[0].SourceKind != LearnedKeySource {
+		t.Fatalf("keys = %+v, want the first one alone, marked as learned", got)
+	}
+
+	// The reader compares the fingerprint and confirms the key.
+	if _, err := SaveDiscoveredContactKey(ctx, db, user.ID, ContactPublicKeyInput{
+		ID: got[0].ID, Email: "bob@example.test", PublicKeyArmored: "first key", Fingerprint: "ABCD", SourceKind: ChosenKeySource(got[0].SourceKind),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got = keys()
+	if len(got) != 1 || isLearnedKey(got[0].SourceKind) || got[0].Fingerprint != "ABCD" || !got[0].IsPreferred {
+		t.Fatalf("keys = %+v, want the same key, confirmed", got)
+	}
+
+	// Taking another key is theirs to decide as well, and that one is used.
+	if _, err := SaveDiscoveredContactKey(ctx, db, user.ID, ContactPublicKeyInput{
+		Email: "bob@example.test", PublicKeyArmored: "second key", SourceKind: ChosenKeySource("autocrypt"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got = keys()
+	if len(got) != 2 || got[0].PublicKeyArmored != "second key" || !got[0].IsPreferred || got[1].IsPreferred {
+		t.Fatalf("keys = %+v, want the imported one preferred", got)
+	}
+}

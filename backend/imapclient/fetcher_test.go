@@ -222,6 +222,15 @@ func TestFetchUIDsDoesNotApplyCommandDeadlineToMessageHandler(t *testing.T) {
 			return
 		}
 		reader := bufio.NewReader(serverConn)
+		probe, err := reader.ReadString('\n')
+		if err != nil || !strings.Contains(probe, "(UID RFC822.SIZE)") {
+			serverDone <- fmt.Errorf("size probe = %q, %v", probe, err)
+			return
+		}
+		if _, err := fmt.Fprintf(serverConn, "%s OK UID FETCH complete\r\n", strings.Fields(probe)[0]); err != nil {
+			serverDone <- err
+			return
+		}
 		for i, uid := range []uint32{1, 2} {
 			line, err := reader.ReadString('\n')
 			if err != nil {
@@ -951,22 +960,39 @@ func TestPlanUIDFetchBatchesFallsBackToCountWithoutServerSizes(t *testing.T) {
 	}
 }
 
-// A fetcher that downloads one message at a time has no batch to plan, so it
-// must not pay for a size probe either.
-func TestUIDProbeWindowsSkipPlanningForSingleMessageFetches(t *testing.T) {
+func TestUIDProbeWindowsStayInsideTheirSpan(t *testing.T) {
 	uids := make([]uint32, uidSizeProbeWindow+5)
 	for i := range uids {
 		uids[i] = uint32(i + 1)
 	}
-	if got := uidProbeWindows(uids, 1); len(got) != 1 || len(got[0]) != len(uids) {
-		t.Fatalf("single-message windows = %d", len(got))
-	}
-	windows := uidProbeWindows(uids, 10)
+	windows := uidProbeWindows(uids)
 	if len(windows) != 2 || len(windows[0]) != uidSizeProbeWindow || len(windows[1]) != 5 {
 		t.Fatalf("probe windows = %d, %v", len(windows), windows)
 	}
-	if sizes, err := probeUIDSizes(context.Background(), nil, "INBOX", uids, 1); sizes != nil || err != nil {
-		t.Fatalf("skipped probe returned %v, %v", sizes, err)
+}
+
+// One message is probed like many: above the literal limit it must not be
+// requested, or the refused answer ends the connection on every poll.
+func TestFetchUIDsLeavesOutMessagesAboveTheLiteralLimit(t *testing.T) {
+	var commands []string
+	conn := scriptedServer(t, "* PREAUTH [CAPABILITY IMAP4rev1] ready\r\n", func(tag, command string) string {
+		commands = append(commands, command)
+		return "* 1 FETCH (UID 7 RFC822.SIZE 300000000)\r\n" + tag + " OK done\r\n"
+	})
+	c, err := newBoundedClient(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetState(imap.SelectedState, nil)
+	err = (&Fetcher{}).fetchUIDs(context.Background(), c, "INBOX", []uint32{7}, func(syncer.FetchedMessage) error {
+		t.Error("a message above the limit was handed over")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(commands) != 1 || strings.Contains(commands[0], "BODY") {
+		t.Fatalf("commands = %q, want the size probe alone", commands)
 	}
 }
 
@@ -1105,7 +1131,7 @@ func TestUIDProbeWindowsBoundTheEncodedCommand(t *testing.T) {
 	for i := range contiguous {
 		contiguous[i] = uint32(i + 1)
 	}
-	if windows := uidProbeWindows(contiguous, 10); len(windows) != 1 || len(windows[0]) != uidSizeProbeWindow {
+	if windows := uidProbeWindows(contiguous); len(windows) != 1 || len(windows[0]) != uidSizeProbeWindow {
 		t.Fatalf("contiguous windows = %d, want one full window", len(windows))
 	}
 
@@ -1113,7 +1139,7 @@ func TestUIDProbeWindowsBoundTheEncodedCommand(t *testing.T) {
 	for i := range sparse {
 		sparse[i] = uint32(1_000_001 + i*3)
 	}
-	windows := uidProbeWindows(sparse, 10)
+	windows := uidProbeWindows(sparse)
 	if len(windows) < 2 {
 		t.Fatalf("sparse windows = %d, want the encoded command to split it", len(windows))
 	}

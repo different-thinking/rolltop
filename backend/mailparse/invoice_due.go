@@ -28,6 +28,7 @@ import (
 	"io"
 	"net/mail"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -133,6 +134,8 @@ type InvoiceDocument struct {
 	// caller. For a PDF that is pdftotext's output, which the search index has
 	// paid for anyway.
 	Text string
+	// TextCut says a limit ended the extraction, so Text is not all of it.
+	TextCut bool
 	// Structured is the machine-readable e-invoice found in or as this
 	// attachment: an XRechnung XML, or the XML ZUGFeRD and Factur-X embed in
 	// their PDF. Empty for an ordinary document, and empty when the caller has
@@ -229,6 +232,10 @@ func ExtractInvoiceNotice(content CategoryContent, docs []InvoiceDocument, from 
 	// is how the invoice it names gets marked as settled.
 	notice.Status = invoiceStatus(written, notice)
 	if !payableDocument(subject, invoiceFilenames(docs), notice) {
+		return nil
+	}
+	// The part nobody read may be the line saying the money was already taken.
+	if notice.Status != InvoicePaid && slices.ContainsFunc(docs, func(doc InvoiceDocument) bool { return doc.TextCut }) {
 		return nil
 	}
 	notice.Reference = invoiceReference(notice, sent)

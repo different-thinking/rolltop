@@ -69,7 +69,7 @@ func linksVouchForSender(from string, hosts []string, incomplete bool) bool {
 		return false
 	}
 	senderHost := senderDomain(from)
-	home := registeredSite(senderHost)
+	home := RegisteredSite(senderHost)
 	if home == "" || suspectLinkHost(senderHost) {
 		return false
 	}
@@ -78,7 +78,7 @@ func linksVouchForSender(from string, hosts []string, incomplete bool) bool {
 		if suspectLinkHost(host) {
 			return false
 		}
-		if registeredSite(host) == home || hostIn(host, shippingNotifierHosts) {
+		if RegisteredSite(host) == home || hostIn(host, shippingNotifierHosts) {
 			vouched = true
 		}
 	}
@@ -103,7 +103,7 @@ func carrierLookalike(host string) bool {
 	if hostOfCarrier(host) {
 		return false
 	}
-	site := registeredSite(host)
+	site := RegisteredSite(host)
 	if site == "" {
 		return false
 	}
@@ -153,7 +153,7 @@ func senderDomain(from string) string {
 	return strings.TrimSuffix(address[at+1:], ".")
 }
 
-// registeredSite is the part of a host somebody registered -- "shop.co.uk"
+// RegisteredSite is the part of a host somebody registered -- "shop.co.uk"
 // for "click.shop.co.uk" -- read from the public suffix list, so a shop's click
 // tracker on its own subdomain is its own site and two strangers under one
 // public suffix are not. Empty for a host that is itself a public suffix or not
@@ -163,7 +163,7 @@ func senderDomain(from string) string {
 // invoice issuers and uses a short suffix list so its answers never move; this
 // one only ever decides in the moment, and a stranger's site counted as the
 // sender's own would be the hole this file exists to close.
-func registeredSite(host string) string {
+func RegisteredSite(host string) string {
 	if host == "" {
 		return ""
 	}

@@ -9,7 +9,10 @@ const STATIC_CACHE = "rolltop-static-v12";
 // served only when the network could not answer a navigation, never in front of
 // it. The server marks it Vary: * so Cache.put would refuse the response as
 // received; what is stored is a fresh Response built from its text.
-const SHELL_CACHE = "rolltop-shell-v1";
+const SHELL_CACHE = "rolltop-shell-v2";
+// What the server tells the browser about the page belongs to the page: a copy
+// without these would run the app offline with none of its protections.
+const SHELL_HEADERS = ["Content-Security-Policy", "X-Content-Type-Options", "X-Frame-Options", "Referrer-Policy", "Permissions-Policy"];
 const SHELL_KEY = "/__rolltop/app-shell";
 // The routes a shell is never remembered from or served for: they are the
 // sign-in pages, which are no use without the server.
@@ -151,6 +154,11 @@ function isHTMLPage(res) {
 async function rememberShell(url, res) {
   const generation = shellGeneration;
   try {
+    const headers = { "Content-Type": "text/html; charset=utf-8" };
+    for (const name of SHELL_HEADERS) {
+      const value = res.headers.get(name);
+      if (value) headers[name] = value;
+    }
     const text = await res.text();
     // The startup data is a JSON object; a signed-in shell carries its user as
     // an object under that key, and json encoding cannot produce this sequence
@@ -174,7 +182,7 @@ async function rememberShell(url, res) {
     if (!(await precacheShellAssets(assets))) return;
     if (generation !== shellGeneration) return;
     const cache = await caches.open(SHELL_CACHE);
-    await cache.put(SHELL_KEY, new Response(text, { headers: { "Content-Type": "text/html; charset=utf-8" } }));
+    await cache.put(SHELL_KEY, new Response(text, { headers }));
     if (generation !== shellGeneration) {
       // A sign-out arrived between the check and the write; the write is
       // taken back rather than left as the signed-out user's shell.

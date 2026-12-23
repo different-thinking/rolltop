@@ -45,7 +45,7 @@ func TravelBookingsReaderScan(r io.Reader) ([]TravelBooking, error) {
 	} else {
 		in.Sent = time.Time{}
 	}
-	scan := &travelScan{in: &in}
+	scan := &travelScan{in: &in, extraction: newExtractionBudget()}
 	scan.walk(textproto.MIMEHeader(msg.Header), msg.Body, 0)
 	in.HTML = SanitizeText(in.HTML)
 	// The parser falls back to the markup's text when a message has no plain
@@ -58,7 +58,8 @@ func TravelBookingsReaderScan(r io.Reader) ([]TravelBooking, error) {
 }
 
 type travelScan struct {
-	in *TravelInput
+	in         *TravelInput
+	extraction *extractionBudget
 }
 
 func (s *travelScan) walk(header textproto.MIMEHeader, body io.Reader, depth int) {
@@ -97,7 +98,7 @@ func (s *travelScan) walk(header textproto.MIMEHeader, body io.Reader, depth int
 		if (err != nil && !isTolerableEOF(err)) || len(data) == 0 || len(data) > maxTravelFileBytes {
 			return
 		}
-		s.in.Files = append(s.in.Files, TravelFile{Filename: name, ContentType: mediaType, Data: data})
+		s.in.Files = append(s.in.Files, TravelFile{Filename: name, ContentType: mediaType, Data: data, budget: s.extraction})
 		return
 	}
 	if lower == "text/plain" && len(s.in.Text) < maxTravelTextBytes {

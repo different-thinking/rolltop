@@ -308,6 +308,8 @@ export type ThreadMessage = {
   sender_name: string;
   sender_email: string;
   sender_initial: string;
+  /** The receiving server proved the From domain (DMARC). */
+  sender_verified?: boolean;
   sender_visual?: SenderVisual;
   recipient_line: string;
   snippet: string;
@@ -318,6 +320,8 @@ export type ThreadMessage = {
   body_preview_only: boolean;
   has_remote_images: boolean;
   images_allowed: boolean;
+  /** Trusting the sender shows no images here: the mail failed its sender check. */
+  image_trust_refused?: boolean;
   expanded: boolean;
   reply_subject: string;
   can_reply_all: boolean;
@@ -946,6 +950,8 @@ export type SMTPAccount = {
   /** "password" or "google_oauth". */
   auth_type: string;
   google_connection_id: number;
+  /** False for a relay that takes mail without a login. */
+  has_password: boolean;
 };
 
 /** MailIdentity is the settings shape for a Me-contact-backed outgoing identity. */

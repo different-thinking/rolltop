@@ -189,14 +189,20 @@ func (s *Service) fetchMailboxGenerationSnapshotBatch(
 	uids := snapshot.UIDs
 	first := sort.Search(len(uids), func(i int) bool { return uids[i] > afterUID })
 	uids = uids[first:]
-	end := len(uids)
-	if end > mailboxGenerationRecoveryBatchSize {
-		end = mailboxGenerationRecoveryBatchSize
-	}
-	if end > 0 {
+	// The checkpoint only moves over messages that were handed over, so a batch
+	// the fetcher had nothing to give for -- every message in it is larger than
+	// this server takes -- would be asked for again on every turn. The turn goes
+	// on to the next batch instead, whose first message moves it past them.
+	handled := false
+	for len(uids) > 0 && !handled {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		end := min(len(uids), mailboxGenerationRecoveryBatchSize)
 		generationRecoveryPhase(ctx, "imap-history-fetch", "awaiting-body")
 		if err := s.fetchUIDsForGeneration(ctx, account, mailbox.Name, uids[:end],
 			expectedUIDValidity, func(item FetchedMessage) error {
+				handled = true
 				generationRecoveryStartMessage(ctx, item.UID)
 				defer generationRecoveryPhase(ctx, "imap-history-fetch", "awaiting-body")
 				err := handle(item)
@@ -207,9 +213,9 @@ func (s *Service) fetchMailboxGenerationSnapshotBatch(
 			}); err != nil {
 			return false, err
 		}
+		uids = uids[end:]
 	}
-	complete := end == len(uids)
-	if !complete {
+	if len(uids) > 0 {
 		// The next turn re-plans from a fresh snapshot and prewarms the newest
 		// page before its own batch, so a non-final refresh here repeated that
 		// full-folder UID listing once per turn for nothing.

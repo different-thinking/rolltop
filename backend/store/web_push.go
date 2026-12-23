@@ -9,10 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
+
+	"rolltop/backend/netguard"
 )
 
 const maxWebPushEndpointLength = 4096
@@ -21,24 +22,6 @@ const (
 	maxWebPushP256DHLength = 128
 	maxWebPushAuthLength   = 64
 )
-
-var nonPublicWebPushPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("198.51.100.0/24"),
-	netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("64:ff9b::/96"),
-	netip.MustParsePrefix("64:ff9b:1::/48"),
-	netip.MustParsePrefix("100::/64"),
-	netip.MustParsePrefix("2001::/32"),
-	netip.MustParsePrefix("2001:db8::/32"),
-	netip.MustParsePrefix("2002::/16"),
-	netip.MustParsePrefix("fec0::/10"),
-}
 
 // ErrInvalidWebPushSubscription marks a subscription the browser sent wrong, as
 // opposed to a storage failure. HTTP callers answer the first with 400 and the
@@ -290,8 +273,7 @@ func validateWebPushEndpoint(endpoint string) error {
 		}
 	}
 	if ip := net.ParseIP(host); ip != nil {
-		addr, ok := netip.AddrFromSlice(ip)
-		if !ok || !isPublicWebPushAddr(addr.Unmap()) {
+		if netguard.Private(ip) {
 			return errors.New("web push endpoint address is not public")
 		}
 		return nil
@@ -300,18 +282,6 @@ func validateWebPushEndpoint(endpoint string) error {
 		return fmt.Errorf("web push endpoint host %q is not public", host)
 	}
 	return nil
-}
-
-func isPublicWebPushAddr(addr netip.Addr) bool {
-	if !addr.IsValid() || !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsUnspecified() {
-		return false
-	}
-	for _, prefix := range nonPublicWebPushPrefixes {
-		if prefix.Contains(addr) {
-			return false
-		}
-	}
-	return true
 }
 
 func validateWebPushKeyMaterial(p256dh, auth string) error {

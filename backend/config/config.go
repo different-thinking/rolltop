@@ -60,16 +60,20 @@ type Config struct {
 	PublicURL string
 	// TrustedProxies are the reverse proxies whose X-Forwarded-For header is
 	// believed when a rate limit asks where a request came from.
-	TrustedProxies    []netip.Prefix
-	SessionTTL        time.Duration
-	CookieSecure      bool
-	SyncInterval      time.Duration
-	InboxPollInterval time.Duration
-	BlobRetention     time.Duration
-	WebhookToken      string
-	LogLevel          string
-	Google            GoogleConfig
-	Microsoft         MicrosoftConfig
+	TrustedProxies []netip.Prefix
+	// BlockPrivateMailServers keeps users from naming a mail server on this
+	// installation's own network. Off by default, because a mail server next to
+	// Rolltop is an ordinary way to run it.
+	BlockPrivateMailServers bool
+	SessionTTL              time.Duration
+	CookieSecure            bool
+	SyncInterval            time.Duration
+	InboxPollInterval       time.Duration
+	BlobRetention           time.Duration
+	WebhookToken            string
+	LogLevel                string
+	Google                  GoogleConfig
+	Microsoft               MicrosoftConfig
 
 	// MemoryLimit is the soft ceiling the Go runtime is given at startup so a
 	// large sync collects instead of growing into the container's limit.
@@ -236,31 +240,36 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	blockPrivateMail, err := parseBool("ROLLTOP_BLOCK_PRIVATE_MAIL_SERVERS", false)
+	if err != nil {
+		return Config{}, err
+	}
 	return Config{
-		Addr:                   env("ROLLTOP_ADDR", ":8080"),
-		DataDir:                dataDir,
-		DatabaseURL:            databaseURL,
-		DatabaseMaxConns:       databaseMaxConns,
-		DatabaseConnectTimeout: databaseConnectTimeout,
-		IndexPath:              indexPath,
-		SearchBackend:          searchBackend,
-		PluginDir:              pluginDir,
-		MasterKey:              key,
-		SessionTTL:             sessionTTL,
-		CookieSecure:           cookieSecure,
-		SyncInterval:           syncInterval,
-		InboxPollInterval:      inboxPollInterval,
-		BlobRetention:          blobRetention,
-		WebhookToken:           os.Getenv("ROLLTOP_WEBHOOK_TOKEN"),
-		PublicURL:              publicURL,
-		TrustedProxies:         trustedProxies,
-		LogLevel:               logLevel,
-		Google:                 google,
-		Microsoft:              microsoft,
-		MemoryLimit:            memoryLimit,
-		StartupLockWait:        startupLockWait,
-		BreakInstanceLock:      breakInstanceLock,
-		ShutdownTimeout:        shutdownTimeout,
+		Addr:                    env("ROLLTOP_ADDR", ":8080"),
+		DataDir:                 dataDir,
+		DatabaseURL:             databaseURL,
+		DatabaseMaxConns:        databaseMaxConns,
+		DatabaseConnectTimeout:  databaseConnectTimeout,
+		IndexPath:               indexPath,
+		SearchBackend:           searchBackend,
+		PluginDir:               pluginDir,
+		MasterKey:               key,
+		SessionTTL:              sessionTTL,
+		CookieSecure:            cookieSecure,
+		SyncInterval:            syncInterval,
+		InboxPollInterval:       inboxPollInterval,
+		BlobRetention:           blobRetention,
+		WebhookToken:            os.Getenv("ROLLTOP_WEBHOOK_TOKEN"),
+		PublicURL:               publicURL,
+		TrustedProxies:          trustedProxies,
+		BlockPrivateMailServers: blockPrivateMail,
+		LogLevel:                logLevel,
+		Google:                  google,
+		Microsoft:               microsoft,
+		MemoryLimit:             memoryLimit,
+		StartupLockWait:         startupLockWait,
+		BreakInstanceLock:       breakInstanceLock,
+		ShutdownTimeout:         shutdownTimeout,
 	}, nil
 }
 

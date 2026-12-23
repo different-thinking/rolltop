@@ -69,6 +69,16 @@ function smtpToForm(account: SMTPAccount | null) {
   };
 }
 
+type LoginEndpoint = { host?: string; port?: number | string; username?: string; use_tls?: boolean };
+
+function loginEndpointChanged(saved: LoginEndpoint | null, edited: LoginEndpoint): boolean {
+  if (!saved) return false;
+  return (saved.host || "").trim().toLowerCase() !== (edited.host || "").trim().toLowerCase() ||
+    Number(saved.port) !== Number(edited.port) ||
+    (saved.username || "").trim() !== (edited.username || "").trim() ||
+    Boolean(saved.use_tls) !== Boolean(edited.use_tls);
+}
+
 function storageIndexBreakdown(stats: StorageStats): StorageIndexBreakdown {
   return stats.IndexBreakdown || {};
 }
@@ -1855,10 +1865,15 @@ export function SettingsView({
   // so "leave blank to keep the current password" would produce an account that
   // cannot authenticate at all.
   const switchingAwayFromGoogle = Boolean(account) && account?.auth_type === AUTH_GOOGLE && !usesGoogleSignIn;
+  // A saved password is only reused for the server it was entered for; the
+  // server refuses the save otherwise.
+  const accountLoginChanged = !usesGoogleSignIn && loginEndpointChanged(account, form);
   const passwordPlaceholder = switchingAwayFromGoogle
     ? "Required to switch off Google sign-in"
     : accountNeedsPassword
       ? "Required to restore IMAP access"
+      : accountLoginChanged
+        ? "Required to change the server or login"
       : account
         ? "Leave blank to keep current password"
         : "";
@@ -1867,8 +1882,11 @@ export function SettingsView({
   // The stored password of an OAuth server is empty, so switching back has to
   // collect one here rather than letting the save round trip fail.
   const smtpSwitchingAwayFromGoogle = selectedSMTP?.auth_type === AUTH_GOOGLE && !smtpUsesGoogleSignIn;
+  const smtpLoginChanged = !smtpUsesGoogleSignIn && Boolean(selectedSMTP?.has_password) && loginEndpointChanged(selectedSMTP, smtpForm);
   const smtpPasswordPlaceholder = selectedSMTP?.auth_type === AUTH_GOOGLE
     ? "Required to switch off Google sign-in"
+    : smtpLoginChanged
+      ? "Required to change the server or login"
     : selectedSMTPID
       ? "Leave blank to keep current password"
       : "";
@@ -2996,7 +3014,7 @@ export function SettingsView({
                     onChange={(value) => setField("password", value)}
                     type="password"
                     placeholder={passwordPlaceholder}
-                    required={accountNeedsPassword || !account || switchingAwayFromGoogle}
+                    required={accountNeedsPassword || !account || switchingAwayFromGoogle || accountLoginChanged}
                   />
                   <label><input type="checkbox" checked={form.use_tls} onChange={(event) => setField("use_tls", event.target.checked)} /> Use TLS</label>
                 </>
@@ -3067,7 +3085,7 @@ export function SettingsView({
                     onChange={(value) => setSMTPField("password", value)}
                     type="password"
                     placeholder={smtpPasswordPlaceholder}
-                    required={smtpSwitchingAwayFromGoogle}
+                    required={smtpSwitchingAwayFromGoogle || smtpLoginChanged}
                   />
                   <label><input type="checkbox" checked={smtpForm.use_tls} onChange={(event) => setSMTPField("use_tls", event.target.checked)} /> Use TLS / STARTTLS</label>
                 </>

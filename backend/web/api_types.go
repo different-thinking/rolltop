@@ -107,6 +107,7 @@ type apiSMTPAccount struct {
 	UseTLS             bool   `json:"use_tls"`
 	AuthType           string `json:"auth_type"`
 	GoogleConnectionID int64  `json:"google_connection_id"`
+	HasPassword        bool   `json:"has_password"`
 }
 
 type apiMailIdentity struct {
@@ -318,6 +319,7 @@ type apiThreadMessage struct {
 	SenderName         string                        `json:"sender_name"`
 	SenderEmail        string                        `json:"sender_email"`
 	SenderInitial      string                        `json:"sender_initial"`
+	SenderVerified     bool                          `json:"sender_verified,omitempty"`
 	SenderVisual       *apiSenderVisual              `json:"sender_visual,omitempty"`
 	RecipientLine      string                        `json:"recipient_line"`
 	Snippet            string                        `json:"snippet"`
@@ -328,6 +330,7 @@ type apiThreadMessage struct {
 	BodyPreviewOnly    bool                          `json:"body_preview_only"`
 	HasRemoteImages    bool                          `json:"has_remote_images"`
 	ImagesAllowed      bool                          `json:"images_allowed"`
+	ImageTrustRefused  bool                          `json:"image_trust_refused,omitempty"`
 	Expanded           bool                          `json:"expanded"`
 	ReplySubject       string                        `json:"reply_subject"`
 	CanReplyAll        bool                          `json:"can_reply_all"`

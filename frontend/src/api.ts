@@ -60,13 +60,14 @@ import { clearOtherSidebarState } from "./lib/sidebarLocal";
 import { createMoveBatcher, deliverRequest } from "./lib/deliver";
 import { forgetOfflineShell, isNetworkError, reportRequestOutcome, serverReachable } from "./lib/offline";
 import {
-  clearOfflineUser,
+  clearOfflineMail, clearOfflineUser,
   clearOtherOfflineUsers,
   deleteOfflineEntries,
   listOfflineEntries,
   loadOfflineEntry,
   saveOfflineEntry
 } from "./lib/offlineStore";
+import { forgetComposeRecoveries, retainComposeUser } from "./lib/composeLocal";
 
 /** Error thrown for non-2xx API responses after the JSON error payload is decoded. */
 export class ApiError extends Error {
@@ -575,6 +576,7 @@ function forgetUserMail(userID: number) {
   // would do it a moment later, and a moment is enough for an answer to land.
   if (activeMailUserID === userID) activeMailUserID = 0;
   void clearOfflineUser(userID);
+  forgetComposeRecoveries(userID);
   forgetOfflineShell();
 }
 
@@ -595,7 +597,18 @@ function retainMailCacheForUser(userID: number) {
     // Only a real sign-in. A sign-out arrives here as 0, and clearing "every
     // other user" then would take the calendar outbox clearOfflineUser just
     // kept for the user who signed out.
-    if (userID > 0) void clearOtherOfflineUsers(userID);
+    if (userID > 0) {
+      void clearOtherOfflineUsers(userID);
+      retainComposeUser(userID);
+    }
+  }
+  // The server answered that nobody is signed in: the session ran out, or it
+  // was ended from another device - which is how a lost one is locked out, so
+  // the mail saved here goes the way it goes at a sign-out. What the reader was
+  // writing stays, because a session that ran out mid-sentence looks the same.
+  if (userID <= 0) {
+    void clearOfflineMail();
+    forgetOfflineShell();
   }
   for (const cachedUserID of mailCacheEpochs.keys()) {
     if (cachedUserID !== userID) clearMailCache(cachedUserID);

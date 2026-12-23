@@ -31,10 +31,12 @@ import (
 
 // conversation is one SMTP session on one connection.
 type conversation struct {
-	host  string
-	conn  net.Conn
-	text  *textproto.Conn
-	trace *smtplog.Recording
+	host string
+	conn net.Conn
+	text *textproto.Conn
+	// replies bounds what one reply may hold; see replyReader.
+	replies *replyReader
+	trace   *smtplog.Recording
 	// ext holds what the last EHLO advertised. STARTTLS replaces it, because a
 	// server may offer different extensions -- AUTH in particular -- once the
 	// connection is encrypted.
@@ -45,13 +47,56 @@ type conversation struct {
 // newConversation reads the opening greeting. A server that answers anything
 // but 220 has refused the connection, and the reply says why.
 func newConversation(conn net.Conn, host string, encrypted bool, trace *smtplog.Recording) (*conversation, error) {
-	c := &conversation{host: host, conn: conn, text: textproto.NewConn(conn), trace: trace, tls: encrypted}
-	code, message, err := c.text.ReadResponse(220)
+	c := &conversation{host: host, trace: trace, tls: encrypted}
+	c.use(conn)
+	code, message, err := c.readReply(220)
 	c.recordReply(code, message, err)
 	if err != nil {
 		return nil, fmt.Errorf("SMTP greeting: %w", err)
 	}
 	return c, nil
+}
+
+// maxReplyBytes is far more than any server has to say about one command.
+// textproto collects a multi-line reply without a limit of its own, so a server
+// that never ends one would otherwise decide how much memory it takes.
+const maxReplyBytes = 1 << 20
+
+var errReplyTooLong = errors.New("SMTP server sent a reply without an end")
+
+// replyReader fails once a reply has used up its allowance.
+type replyReader struct {
+	r    io.Reader
+	left int
+}
+
+func (r *replyReader) Read(p []byte) (int, error) {
+	if r.left <= 0 {
+		return 0, errReplyTooLong
+	}
+	if len(p) > r.left {
+		p = p[:r.left]
+	}
+	n, err := r.r.Read(p)
+	r.left -= n
+	return n, err
+}
+
+// use puts the conversation on a connection: the dialed one, and after a
+// STARTTLS the encrypted one over it.
+func (c *conversation) use(conn net.Conn) {
+	c.conn = conn
+	c.replies = &replyReader{r: conn, left: maxReplyBytes}
+	c.text = textproto.NewConn(struct {
+		io.Reader
+		io.Writer
+		io.Closer
+	}{c.replies, conn, conn})
+}
+
+func (c *conversation) readReply(expect int) (int, string, error) {
+	c.replies.left = maxReplyBytes
+	return c.text.ReadResponse(expect)
 }
 
 // cmd writes one command and reads its reply, recording both. expect is the
@@ -70,7 +115,7 @@ func (c *conversation) cmd(expect int, format string, args ...any) (int, string,
 	}
 	c.text.StartResponse(id)
 	defer c.text.EndResponse(id)
-	code, message, err := c.text.ReadResponse(expect)
+	code, message, err := c.readReply(expect)
 	c.recordReply(code, message, err)
 	return code, message, err
 }
@@ -145,8 +190,7 @@ func (c *conversation) startTLS(config *tls.Config, name string) error {
 		return fmt.Errorf("start SMTP TLS: %w", err)
 	}
 	c.trace.Note("TLS established: " + tlsSummary(tlsConn.ConnectionState()))
-	c.conn = tlsConn
-	c.text = textproto.NewConn(tlsConn)
+	c.use(tlsConn)
 	c.tls = true
 	return c.hello(name)
 }
@@ -215,7 +259,7 @@ func (c *conversation) cmdSecret(line string) (int, string, error) {
 	}
 	c.text.StartResponse(id)
 	defer c.text.EndResponse(id)
-	code, message, err := c.text.ReadResponse(0)
+	code, message, err := c.readReply(0)
 	c.recordReply(code, message, err)
 	return code, message, err
 }
@@ -228,6 +272,9 @@ func (c *conversation) cmdSecret(line string) (int, string, error) {
 // Both are named only when the server advertised them, because a server that
 // did not will reject the parameter it never offered.
 func (c *conversation) mail(from string) error {
+	if err := validateMailbox(from); err != nil {
+		return fmt.Errorf("SMTP MAIL FROM: %w", err)
+	}
 	command := "MAIL FROM:<" + from + ">"
 	if _, ok := c.supports("8BITMIME"); ok {
 		command += " BODY=8BITMIME"
@@ -242,6 +289,9 @@ func (c *conversation) mail(from string) error {
 }
 
 func (c *conversation) rcpt(to string) error {
+	if err := validateMailbox(to); err != nil {
+		return fmt.Errorf("SMTP RCPT TO: %w", err)
+	}
 	if _, _, err := c.cmd(25, "RCPT TO:<%s>", to); err != nil {
 		return fmt.Errorf("SMTP RCPT TO: %w", err)
 	}
@@ -264,7 +314,7 @@ func (c *conversation) data(raw []byte) error {
 		return fmt.Errorf("finish SMTP message: %w", err)
 	}
 	c.trace.Body(len(raw))
-	code, message, err := c.text.ReadResponse(250)
+	code, message, err := c.readReply(250)
 	c.recordReply(code, message, err)
 	if err != nil {
 		return fmt.Errorf("finish SMTP message: %w", err)
@@ -289,6 +339,19 @@ func tlsSummary(state tls.ConnectionState) string {
 func validateLine(line string) error {
 	if strings.ContainsAny(line, "\n\r") {
 		return errors.New("SMTP command contains a line break")
+	}
+	return nil
+}
+
+// validateMailbox refuses an address that would end the angle brackets it is
+// written into. A quoted local part may hold a bracket or a space, and the
+// address parser hands it over without its quotes, so what follows would be
+// read as parameters of the command.
+func validateMailbox(address string) error {
+	for _, r := range address {
+		if r == '<' || r == '>' || r <= ' ' || r == 0x7f {
+			return errors.New("address contains a character that cannot be sent to")
+		}
 	}
 	return nil
 }

@@ -318,7 +318,7 @@ func scanMessageContent(r io.Reader, budget int64, collectDocuments bool) (mail.
 		return nil, CategoryContent{}, nil, false, err
 	}
 	subject, _ := wordDecoder().DecodeHeader(msg.Header.Get("Subject"))
-	scan := &categoryScan{subject: strings.TrimSpace(subject), collectDocuments: collectDocuments}
+	scan := &categoryScan{subject: strings.TrimSpace(subject), collectDocuments: collectDocuments, extraction: newExtractionBudget()}
 	scan.walk(textproto.MIMEHeader(msg.Header), msg.Body, 0)
 	complete := counted.n < budget && !scan.droppedFile
 	content := scan.content()
@@ -353,6 +353,8 @@ type categoryScan struct {
 	// scan deliberately never does. Only the invoice reader sets it.
 	collectDocuments bool
 	docs             []InvoiceDocument
+	// extraction is the reading time those documents share.
+	extraction *extractionBudget
 }
 
 func (s *categoryScan) content() CategoryContent {
@@ -495,11 +497,16 @@ func (s *categoryScan) addDocument(filename, mediaType string, header textproto.
 		s.droppedFile = true
 		return
 	}
-	file := Attachment{Filename: filename, ContentType: mediaType, Data: data}
+	file := Attachment{Filename: filename, ContentType: mediaType, Data: data, extracted: &extractedText{budget: s.extraction}}
+	text := file.SearchableText()
+	if file.textCut() {
+		s.droppedFile = true
+	}
 	s.docs = append(s.docs, InvoiceDocument{
 		Filename:    filename,
 		ContentType: mediaType,
-		Text:        file.SearchableText(),
+		Text:        text,
+		TextCut:     file.textCut(),
 		Raw:         data,
 	})
 }

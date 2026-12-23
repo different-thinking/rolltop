@@ -35,8 +35,10 @@ import (
 	"rolltop/backend/m365calendar"
 	"rolltop/backend/memlimit"
 	"rolltop/backend/microsoftauth"
+	"rolltop/backend/netguard"
 	"rolltop/backend/pgdsn"
 	"rolltop/backend/plugins"
+	"rolltop/backend/procguard"
 	"rolltop/backend/search"
 	"rolltop/backend/smtpclient"
 	"rolltop/backend/smtplog"
@@ -58,6 +60,10 @@ func isPlannedRestart(err error) bool { return errors.Is(err, errRestartForRecov
 
 func main() {
 	var err error
+	// Before the environment is read or anything is started: see procguard.
+	if guardErr := procguard.Protect(); guardErr != nil {
+		log.Printf("could not hide this process from its helper programs: %v", guardErr)
+	}
 	if len(os.Args) > 1 {
 		err = runCommand(context.Background(), os.Args[1:], os.Stdout, os.Stderr)
 	} else {
@@ -952,6 +958,7 @@ func startApp(ctx context.Context, cfg config.Config, startup *startupState) (*a
 			cfg.Microsoft.RedirectURLs, cfg.Microsoft.Scopes),
 		db, cfg.MasterKey)
 	microsoftCalendar := m365calendar.NewSyncer(db, microsoftAuth, microsoftAuth)
+	netguard.BlockPrivateMailServers(cfg.BlockPrivateMailServers)
 	imapFetcher := &imapclient.Fetcher{MasterKey: cfg.MasterKey, Tokens: googleAuth}
 	// One recorder for the whole process: a forward sent by the syncer and a
 	// message sent from the browser use different senders, and the page that
