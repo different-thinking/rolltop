@@ -88,9 +88,13 @@ const viteBin = path.join(repoRoot, "node_modules", "vite", "bin", "vite.js");
 const npmBin = process.env.npm_execpath;
 
 async function buildPlugin({ id }) {
+  // Vite refuses a second build of one project while the first is running, and
+  // tells them apart by root and config file alone. These builds share both and
+  // differ in ROLLTOP_PLUGIN_TARGET, which gives each an output directory of its
+  // own, so there is nothing for that lock to protect here.
   await run(
     process.execPath,
-    [viteBin, "build", "--config", "vite.plugins.config.ts"],
+    [viteBin, "build", "--config", "vite.plugins.config.ts", "--bypass-lock"],
     `plugin ${id}: vite build`,
     { ...process.env, ROLLTOP_PLUGIN_TARGET: id }
   );
