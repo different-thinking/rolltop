@@ -1183,6 +1183,8 @@ func (s *Server) apiAccountSync(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusServiceUnavailable, "Sync is not configured.")
 		return
 	}
+	// The reader asked, so a folder waiting out earlier failures is tried now.
+	s.syncer.RetryMailboxesNow(cu.User.ID, 0)
 	// The admission wait is bounded by the request context: a tenant whose
 	// foreground operation holds the exclusive-writer barrier must not hang
 	// this handler (and its HTTP worker) for as long as that operation runs.
@@ -1339,6 +1341,7 @@ func (s *Server) apiAccountFolder(w http.ResponseWriter, r *http.Request, rest s
 			writeAPIError(w, http.StatusServiceUnavailable, "Sync is not configured.")
 			return
 		}
+		s.syncer.RetryMailboxesNow(cu.User.ID, mb.AccountID, mb.Name)
 		if !s.syncRunner.QueueAccountMailboxes(cu.User.ID, mb.AccountID, []string{mb.Name}) {
 			writeAPIError(w, http.StatusServiceUnavailable, "Sync could not be queued.")
 			return

@@ -95,8 +95,13 @@ func TestSessionClientReusesCachedConnectionWithoutLoggingIn(t *testing.T) {
 func TestSessionClientWithoutScopeKeepsConnectionPerOperation(t *testing.T) {
 	f := &Fetcher{Timeout: 200 * time.Millisecond}
 	account := store.MailAccount{ID: 7, Host: "127.0.0.1", Port: 1, Username: "u", EncryptedPassword: "x"}
-	if _, _, err := f.sessionClient(context.Background(), account); err == nil {
+	_, _, err := f.sessionClient(context.Background(), account)
+	if err == nil {
 		t.Fatal("scopeless sessionClient did not dial")
+	}
+	// What tells a server that is down from a folder it refuses.
+	if !syncer.IsAccountUnreachable(err) {
+		t.Fatalf("login failure %v is not marked as the account's", err)
 	}
 }
 

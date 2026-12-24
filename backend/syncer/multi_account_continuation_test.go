@@ -24,7 +24,7 @@ type splitAccountFetcher struct {
 
 func (f *splitAccountFetcher) MailboxStatus(_ context.Context, account store.MailAccount, _ string) (MailboxStatus, error) {
 	if account.Host == f.failingHost {
-		return MailboxStatus{}, errors.New("host is unreachable")
+		return MailboxStatus{}, AccountUnreachable(errors.New("host is unreachable"))
 	}
 	return MailboxStatus{UIDNext: 1, UIDValidity: 1}, nil
 }

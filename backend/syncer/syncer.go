@@ -99,6 +99,9 @@ type MailboxPlan struct {
 	Status  MailboxStatus
 	LastUID uint32
 	Pending int
+	// StatusErr is why the server's counters for this folder could not be read.
+	// The folder fails on its own turn, and the ones behind it are still planned.
+	StatusErr error
 }
 
 // FetchedMessage is a raw message body plus IMAP metadata streamed from Fetcher to Service.
@@ -221,6 +224,11 @@ type Service struct {
 	searchBacklogCursor   map[int64]int64
 	searchBacklogSettled  map[int64]time.Time
 	searchBacklogInterval time.Duration
+
+	// mailboxBackoff holds the folders whose last attempt failed. See
+	// mailbox_backoff.go.
+	mailboxBackoffMu sync.Mutex
+	mailboxBackoff   map[mailboxBackoffKey]mailboxBackoffState
 }
 
 const (
@@ -397,7 +405,10 @@ func (s *Service) DiscoverMailboxes(ctx context.Context, userID int64) (int, err
 			if err != nil {
 				return count, err
 			}
-			if status, err := s.Fetcher.MailboxStatus(ctx, account, mb.Name); err == nil {
+			if wait, reason := s.mailboxSyncWait(userID, account.ID, mb.Name); wait > 0 {
+				log.Printf("skip mailbox status user_id=%d account_id=%d mailbox=%q reason=folder-backoff wait=%s: %s",
+					userID, account.ID, mb.Name, wait.Round(time.Second), reason)
+			} else if status, err := s.Fetcher.MailboxStatus(ctx, account, mb.Name); err == nil {
 				s.recordMailboxStatus(ctx, userID, mb, status)
 			} else {
 				log.Printf("refresh mailbox status user_id=%d account_id=%d mailbox=%s: %v", userID, account.ID, mb.Name, err)
@@ -511,6 +522,9 @@ func (o syncAccountOptions) deferOrdinaryMaintenanceNow() bool {
 
 func (s *Service) syncAccount(ctx context.Context, userID int64, account store.MailAccount, requestedMailboxes []string, options syncAccountOptions) (store.SyncRun, error) {
 	run, err := s.syncAccountTurn(ctx, userID, account, requestedMailboxes, options)
+	if errors.Is(err, errMailboxesWaiting) {
+		return run, nil
+	}
 	// Report the turn's outcome for per-account health tracking. A paused turn
 	// is a healthy one; the hook treats it as success.
 	if s.AccountSyncOutcome != nil {
@@ -581,6 +595,19 @@ func (s *Service) syncAccountTurn(ctx context.Context, userID int64, account sto
 		errText = err.Error()
 		return run, err
 	}
+	turn := &mailboxTurn{service: s, userID: userID, accountID: account.ID, recovery: options.generationRecovery}
+	if !options.generationRecovery {
+		var waiting []string
+		mailboxNames, waiting = s.dropWaitingMailboxes(userID, account.ID, mailboxNames)
+		if len(waiting) > 0 {
+			// Said on the run, like the missing folders below: a run that left a
+			// folder out must not read as one that found nothing new in it.
+			errText = fmt.Sprintf("These folders failed before and are waiting for their next attempt: %s.", strings.Join(waiting, "; "))
+			if len(mailboxNames) == 0 {
+				return run, errMailboxesWaiting
+			}
+		}
+	}
 	generationRecoveryPhase(ctx, "sqlite-last-uids", "")
 	lastUIDs, err := s.Store.LastUIDs(ctx, userID, account.ID)
 	if err != nil {
@@ -609,7 +636,8 @@ func (s *Service) syncAccountTurn(ctx context.Context, userID int64, account sto
 		// where they can see it, once per run and per account. A later failure
 		// in the same run overwrites this, because that is the more urgent of
 		// the two answers.
-		errText = fmt.Sprintf("These folders are no longer on the server: %s.", strings.Join(missingMailboxes, ", "))
+		errText = joinRunNotes(errText,
+			fmt.Sprintf("These folders are no longer on the server: %s.", strings.Join(missingMailboxes, ", ")))
 	}
 	requestedSet := requestedMailboxSet(requestedMailboxes)
 	progress.MailboxesTotal = len(plan)
@@ -662,6 +690,15 @@ func (s *Service) syncAccountTurn(ctx context.Context, userID int64, account sto
 				progress.MessagesStored, progress.MessagesSkipped)
 			return run, ErrSyncTurnPaused
 		}
+		if planned.StatusErr != nil {
+			if turn.isolate(ctx, mailboxName, planned.StatusErr, false) {
+				continue
+			}
+			status = "failed"
+			errText = planned.StatusErr.Error()
+			return run, planned.StatusErr
+		}
+		storedBefore := progress.MessagesStored
 		mailboxLastUIDAtStart := planned.LastUID
 		generationRecoveryCheckpoint(ctx, mailboxLastUIDAtStart)
 		progress.CurrentMailbox = mailboxName
@@ -806,6 +843,7 @@ func (s *Service) syncAccountTurn(ctx context.Context, userID int64, account sto
 				// Report a pause so the next turn continues with a smaller missing
 				// set instead of recording a failed sync.
 				paused = true
+				s.recordMailboxSyncSuccess(userID, account.ID, mailboxName)
 				progress.CurrentUID = repairedPlan.LastUID
 				progressCtx, cancelProgress := finishPausedTurnContext(ctx)
 				s.updateSyncProgress(progressCtx, userID, run.ID, progress)
@@ -813,6 +851,11 @@ func (s *Service) syncAccountTurn(ctx context.Context, userID int64, account sto
 				log.Printf("sync user_id=%d account_id=%d mailbox=%q paused on its turn budget during folder repair: seen=%d stored=%d last_uid=%d",
 					userID, account.ID, mailboxName, progress.MessagesSeen, progress.MessagesStored, repairedPlan.LastUID)
 				return run, ErrSyncTurnPaused
+			}
+			if turn.isolate(ctx, mailboxName, err, progress.MessagesStored > storedBefore) {
+				s.reconcileMailboxInTurn(ctx, userID, account, mailbox, planned, options)
+				reportProgress.commit(ctx)
+				continue
 			}
 			status = "failed"
 			errText = err.Error()
@@ -1180,11 +1223,29 @@ func (s *Service) syncAccountTurn(ctx context.Context, userID int64, account sto
 					userID, account.ID, mailbox.Name, lastUIDs[mailboxName], generationRecoveryComplete)
 			}
 		} else {
-			err = s.fetchMailboxForGeneration(ctx, account, mailboxName, mailboxLastUIDAtStart,
-				planned.Status.UIDValidity, handleFetchedItem)
+			err = fetchFromMailbox(handleFetchedItem, func(handle func(FetchedMessage) error) error {
+				return s.fetchMailboxForGeneration(ctx, account, mailboxName, mailboxLastUIDAtStart,
+					planned.Status.UIDValidity, handle)
+			})
 		}
 		if err != nil {
 			if !syncTurnPausedWithProgress(ctx, progress, err) {
+				// An unfinished generation rebuild keeps reporting its error: the
+				// recovery worker times its next attempt by it.
+				if !generationRebuildPending && turn.isolate(ctx, mailboxName, err, progress.MessagesStored > storedBefore) {
+					// What arrived before the failure is mirrored; its documents and
+					// checkpoint belong with it, or the next attempt fetches it again.
+					if finishErr := finishMailboxTurn(ctx); finishErr != nil {
+						status = "failed"
+						errText = finishErr.Error()
+						return run, finishErr
+					}
+					// Mail deleted or moved elsewhere still leaves the reader's list
+					// while the folder's bodies cannot be fetched.
+					s.reconcileMailboxInTurn(ctx, userID, account, mailbox, planned, options)
+					reportProgress.commit(ctx)
+					continue
+				}
 				status = "failed"
 				errText = err.Error()
 				return run, err
@@ -1193,6 +1254,7 @@ func (s *Service) syncAccountTurn(ctx context.Context, userID int64, account sto
 			// on a context that outlives the spent budget, then report a pause so
 			// the caller resumes this folder instead of recording a failed sync.
 			paused = true
+			s.recordMailboxSyncSuccess(userID, account.ID, mailboxName)
 			finishCtx, cancelFinish := finishPausedTurnContext(ctx)
 			if finishErr := finishMailboxTurn(finishCtx); finishErr != nil {
 				cancelFinish()
@@ -1254,16 +1316,7 @@ func (s *Service) syncAccountTurn(ctx context.Context, userID int64, account sto
 			// read mark stale; skipping this leaves mail the server no longer has on
 			// the reader's screen, and nothing else ever removes it — a large folder
 			// used to keep every message deleted elsewhere, forever.
-			if since, due := s.mailboxReconcileDue(userID, mailbox, planned); due {
-				if err := s.reconcileMailboxUIDs(ctx, userID, account, mailbox, nil); err != nil {
-					log.Printf("reconcile mailbox user_id=%d mailbox=%s: %v", userID, mailboxName, err)
-				} else {
-					s.recordMailboxReconciled(userID, mailbox)
-				}
-			} else {
-				log.Printf("skip mailbox reconciliation user_id=%d mailbox=%s messages=%d reconciled_ago=%s interval=%s",
-					userID, mailboxName, planned.Status.Messages, since.Round(time.Second), largeMailboxReconcileInterval)
-			}
+			s.reconcileMailboxInTurn(ctx, userID, account, mailbox, planned, options)
 		}
 		if planned.Status.UIDValidity > 0 {
 			if err := s.Store.FinalizeMailboxGenerationRebuild(ctx, userID, account.ID, mailbox.ID, planned.Status.UIDValidity); err != nil {
@@ -1287,6 +1340,7 @@ func (s *Service) syncAccountTurn(ctx context.Context, userID int64, account sto
 			}
 		}
 		progress.MailboxesDone++
+		s.recordMailboxSyncSuccess(userID, account.ID, mailboxName)
 		progress.CurrentMailbox = mailboxName
 		progress.CurrentUID = lastUIDs[mailboxName]
 		reportProgress.commit(ctx)
@@ -1302,7 +1356,48 @@ func (s *Service) syncAccountTurn(ctx context.Context, userID int64, account sto
 			}
 		}
 	}
+	if len(turn.failed) > 0 {
+		// Not returned, for the reason the missing folders are not: the account
+		// answered, and a returned error would back all of it off.
+		status = "failed"
+		errText = joinRunNotes("These folders could not be synced: "+strings.Join(turn.failed, "; "), errText)
+	}
 	return run, nil
+}
+
+// joinRunNotes puts what one run has to say into its single text.
+func joinRunNotes(notes ...string) string {
+	kept := notes[:0:0]
+	for _, note := range notes {
+		if note != "" {
+			kept = append(kept, note)
+		}
+	}
+	return strings.Join(kept, " ")
+}
+
+// reconcileMailboxInTurn removes the local mail the server no longer has, on the
+// pace the folder's size allows. It runs for a folder whose fetch failed as well
+// as for one that completed.
+func (s *Service) reconcileMailboxInTurn(ctx context.Context, userID int64, account store.MailAccount,
+	mailbox store.Mailbox, planned MailboxPlan, options syncAccountOptions,
+) {
+	if options.deferOrdinaryMaintenanceNow() {
+		log.Printf("defer mailbox reconciliation user_id=%d account_id=%d mailbox=%q reason=mailbox-generation-recovery",
+			userID, account.ID, mailbox.Name)
+		return
+	}
+	since, due := s.mailboxReconcileDue(userID, mailbox, planned)
+	if !due {
+		log.Printf("skip mailbox reconciliation user_id=%d mailbox=%s messages=%d reconciled_ago=%s interval=%s",
+			userID, mailbox.Name, planned.Status.Messages, since.Round(time.Second), largeMailboxReconcileInterval)
+		return
+	}
+	if err := s.reconcileMailboxUIDs(ctx, userID, account, mailbox, nil); err != nil {
+		log.Printf("reconcile mailbox user_id=%d mailbox=%s: %v", userID, mailbox.Name, err)
+		return
+	}
+	s.recordMailboxReconciled(userID, mailbox)
 }
 
 func requestedMailboxSet(names []string) map[string]bool {
@@ -1350,7 +1445,7 @@ func (s *Service) repairRequestedIncompleteMailbox(ctx context.Context, userID i
 	if snapshotFetcher, ok := s.Fetcher.(MailboxUIDSnapshotFetcher); ok {
 		snapshot, err := snapshotFetcher.SnapshotMailboxUIDs(ctx, account, mailbox.Name)
 		if err != nil {
-			return plan, false, err
+			return plan, false, mailboxRemoteFailure(err)
 		}
 		if snapshot.UIDValidity == 0 || snapshot.UIDNext == 0 {
 			return plan, false, errors.New("mailbox repair snapshot is missing UIDVALIDITY or UIDNEXT")
@@ -1373,7 +1468,7 @@ func (s *Service) repairRequestedIncompleteMailbox(ctx context.Context, userID i
 		var err error
 		remoteUIDs, err = s.Fetcher.UIDs(ctx, account, mailbox.Name)
 		if err != nil {
-			return plan, false, err
+			return plan, false, mailboxRemoteFailure(err)
 		}
 		fetchableUIDs = remoteUIDs
 	}
@@ -1547,7 +1642,15 @@ func (s *Service) repairRequestedIncompleteMailbox(ctx context.Context, userID i
 	// has nothing to keep and reports its failure unchanged rather than asking to
 	// be rescheduled at once.
 	handleRepairFetchError := func(fetchErr error) (MailboxPlan, bool, error) {
-		if repairHandled == 0 || !syncTurnPaused(ctx, fetchErr) {
+		if repairHandled == 0 {
+			return plan, false, fetchErr
+		}
+		if !syncTurnPaused(ctx, fetchErr) {
+			if ctx.Err() == nil && isMailboxRemoteFailure(fetchErr) {
+				if err := finishRepairBatches(ctx); err != nil {
+					return plan, false, err
+				}
+			}
 			return plan, false, fetchErr
 		}
 		finishCtx, cancelFinish := finishPausedTurnContext(ctx)
@@ -1559,24 +1662,25 @@ func (s *Service) repairRequestedIncompleteMailbox(ctx context.Context, userID i
 			userID, account.ID, mailbox.Name, repairHandled, len(missing), plan.LastUID, ctx.Err() != nil)
 		return plan, false, fetchErr
 	}
-	if snapshotUIDValidity > 0 {
-		if err := s.fetchUIDsForGeneration(ctx, account, mailbox.Name, missing, snapshotUIDValidity, handle); err != nil {
-			return handleRepairFetchError(err)
+	if err := fetchFromMailbox(handle, func(handle func(FetchedMessage) error) error {
+		if snapshotUIDValidity > 0 {
+			return s.fetchUIDsForGeneration(ctx, account, mailbox.Name, missing, snapshotUIDValidity, handle)
 		}
-	} else if batchFetcher, ok := s.Fetcher.(uidBatchFetcher); ok {
-		if err := batchFetcher.FetchUIDs(ctx, account, mailbox.Name, missing, handle); err != nil {
-			return handleRepairFetchError(err)
+		if batchFetcher, ok := s.Fetcher.(uidBatchFetcher); ok {
+			return batchFetcher.FetchUIDs(ctx, account, mailbox.Name, missing, handle)
 		}
-	} else {
 		for _, uid := range missing {
 			item, err := s.Fetcher.FetchMessage(ctx, account, mailbox.Name, uid)
 			if err == nil {
 				err = handle(item)
 			}
 			if err != nil {
-				return handleRepairFetchError(err)
+				return err
 			}
 		}
+		return nil
+	}); err != nil {
+		return handleRepairFetchError(err)
 	}
 	if err := finishRepairBatches(ctx); err != nil {
 		return plan, false, err
@@ -1647,8 +1751,12 @@ func (s *Service) planMailboxes(ctx context.Context, account store.MailAccount, 
 				}
 				continue
 			}
-			plans = append(plans, MailboxPlan{Name: name, LastUID: lastUIDs[name]})
-			return plans, kept, fmt.Errorf("read IMAP status for mailbox %q: %w", name, err)
+			err = mailboxRemoteFailure(fmt.Errorf("read IMAP status for mailbox %q: %w", name, err))
+			plans = append(plans, MailboxPlan{Name: name, LastUID: lastUIDs[name], StatusErr: err})
+			if ctx.Err() != nil || !isMailboxRemoteFailure(err) {
+				return plans, kept, err
+			}
+			continue
 		}
 		pending := 0
 		if status.UIDNext > 0 {

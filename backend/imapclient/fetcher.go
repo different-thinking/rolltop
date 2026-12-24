@@ -1809,7 +1809,7 @@ func (f *Fetcher) sessionClient(ctx context.Context, account store.MailAccount) 
 	if scope == nil {
 		c, err := f.loginWithinContext(ctx, account)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, syncer.AccountUnreachable(err)
 		}
 		return c, terminateClientOnContext(ctx, c), nil
 	}
@@ -1817,7 +1817,7 @@ func (f *Fetcher) sessionClient(ctx context.Context, account store.MailAccount) 
 	if !slot {
 		c, err := f.loginWithinContext(ctx, account)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, syncer.AccountUnreachable(err)
 		}
 		return c, terminateClientOnContext(ctx, c), nil
 	}
@@ -1834,7 +1834,7 @@ func (f *Fetcher) sessionClient(ctx context.Context, account store.MailAccount) 
 		fresh, err := f.loginWithinContext(ctx, account)
 		if err != nil {
 			scope.Discard(account.ID)
-			return nil, nil, err
+			return nil, nil, syncer.AccountUnreachable(err)
 		}
 		c = fresh
 	}
