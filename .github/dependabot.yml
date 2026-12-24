@@ -2,7 +2,8 @@
 # has to pass the same checks as any other; nothing here merges by itself.
 #
 # Small steps travel together, one pull request per area and week. A new major
-# version comes alone, because it is the one that needs reading. The cooldown
+# version comes alone, because it is the one that needs reading - except where
+# tools need each other's new major and neither passes the checks by itself. The cooldown
 # leaves a new release a few days to be found broken or malicious before it is
 # offered here; security updates do not wait for it.
 version: 2
@@ -32,6 +33,8 @@ updates:
       default-days: 5
     open-pull-requests-limit: 5
     groups:
+      vite:
+        patterns: ["vite", "@vitejs/*"]
       npm:
         update-types: [minor, patch]
 
