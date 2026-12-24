@@ -169,6 +169,22 @@ site and in review.
   server`) instead of returning it: a returned error puts the account into
   `RecordAccountSyncOutcome`'s backoff and reports it broken, which is what one
   deleted folder used to cost every other folder on that account.
+- **A folder that keeps failing waits by itself**
+  (`backend/syncer/mailbox_backoff.go`). The account's other folders go on, and
+  the failure does not reach `RecordAccountSyncOutcome`, whose backoff would
+  stop them all. Only a failure of the connection or the login is the account's
+  (`AccountUnreachable`). The inbox waits minutes where another folder waits
+  hours, because new mail is waited for there. A folder skipped while it waits
+  is said on the run, a turn that did nothing but wait reports no outcome for the
+  account, and a sync the reader asks for clears the wait
+  (`RetryMailboxesNow`).
+- **An upload ends with its connection** (`watchLiteralWait`). go-imap waits for
+  the server's go-ahead on a channel nothing answers once the connection is
+  closed, so a timeout alone left an APPEND, and the routine behind it, hanging
+  for good. In `remote_imap_sync` one message that will not go through costs its
+  own time limit and not the routine; a refused login is tried again after 1, 6,
+  12, 24 and then every 48 hours (`remoteAuthenticationRetryDelays`), stored so
+  that a restart does not start over.
 - A move of many messages is one IMAP command, not one per message. Each message
   used to pay its own SELECT, UID SEARCH and UID MOVE — three network round
   trips against a server that also rate limits them — which is why a
@@ -251,8 +267,9 @@ site and in review.
   server marks the shell `Vary: *` so the worker stores a Response rebuilt from
   its text and the page's own security headers (`SHELL_HEADERS`), and the assets it names are pinned against the asset cache's
   eviction, because a shell whose script was evicted starts to a blank page.
-  Exactly one write queues: **creating a calendar event**
-  (`lib/calendarOutbox.ts`), because a create names no version to conflict
+  Exactly two writes queue: **creating a calendar event** and **sending a
+  message** (the mail outbox, a rule of its own below). The event queues
+  (`lib/calendarOutbox.ts`) because a create names no version to conflict
   with, so sending it later is the same request. The queue is per user, kept
   through a sign-out and dropped when another user signs in, sent in order by
   `useCalendarOutboxFlush` in App (so it goes whatever view is open), stopped
@@ -270,7 +287,7 @@ site and in review.
   not the one its pass started with. A create the server accepted whose answer
   was lost is the one case the queue cannot tell from one never sent; closing
   it needs the server to accept a client-chosen identity for a create. Every
-  other write - a move, a reply, an edit or delete of an event the server
+  other write - a move, a saved draft, an edit or delete of an event the server
   holds - fails with
   the connection named (`messageFromError`; a move only after the few
   attempts of `lib/deliver.ts`), and the banner in the shell
@@ -286,6 +303,33 @@ site and in review.
   a server that has served the app to this install before is unreachable, not
   wrong, so the reader gets "offline" with Try again, and the form only as the
   second choice.
+- **A send has a name, and a name is mailed once** (`X-Rolltop-Request`,
+  `compose_submissions`, `backend/web/compose_submission.go`). The name is
+  claimed before SMTP is spoken to and marked sent afterwards, so asking again
+  after a lost answer - or a restart - answers "sent" and mails nothing. The
+  claim is released only when it is certain that nothing was delivered. A
+  connection that broke off after the message was handed over
+  (`smtpclient.DeliveryUnknownError`) is neither: it answers 409
+  `send_unconfirmed` for that name from then on, and only the reader may send
+  the message again, under a new name. The send runs on a context detached from
+  the request, or a dropped connection would create that state by itself.
+- **Mail sent without a connection waits in the browser** (`lib/mailOutbox.ts`,
+  flushed by `useMailOutboxFlush` in App). It is per user, kept through a
+  sign-out, dropped when another user signs in, and goes oldest first under the
+  name of its first attempt - never through `lib/deliver.ts`. The offline store
+  is the queue and the list in memory only draws it: each message is read again
+  under a lock right before it goes, because another tab may have sent,
+  discarded or opened it. Five properties stay. Nothing is evicted: a full
+  outbox, or a browser that cannot keep it past the tab
+  (`offlineStoreIsDurable`), makes the composer keep the message and say so.
+  Only an answer about the message takes it out of line (`mailFailure`): a 5xx,
+  401, 403, 408 or 429 leaves it waiting. A refused or unconfirmed message
+  waits for the reader. A message open for editing is held, and leaves the
+  outbox only once its edited version is sent or queued. And text decrypted from
+  an encrypted mail is never queued in the clear. Offline a new message opens
+  with the identities of the last composer (`lib/composeLoad.ts`); a reply does
+  not open, because its quote and the account it leaves from are the server's to
+  say.
 - **The calendar installs as an app of its own, and its scope is what lets it.**
   `calendar.webmanifest` (id `/calendar`) is linked from the calendar's pages
   (`webManifestPathForRoute`, `syncDocumentManifest`). Its scope is
@@ -635,6 +679,12 @@ site and in review.
   the registered domain - a subdomain can be one per recipient. "Always show
   images from this sender" does not apply to mail with a DMARC fail. A pass needs proof of who
   wrote it, a fail does not (`mailparse.DMARCFailed`).
+- **An address is shown readably, and lookalike letters are named**
+  (`lib/addressDisplay.ts`, `components/EmailAddress.tsx`). Punycode is decoded
+  for display only; what is sent, compared or copied stays the original. The
+  warning names the letters and blocks nothing. In a display name only
+  characters that hide something count, or every emoji would warn. The table of
+  confusables is Unicode's (`lib/unicode`, licence under `public/licenses`).
 - **A PGP key that came with a mail proves nothing about its sender.** A learned
   key (`keystore.LearnedKeySource`) is stored only for an address without one,
   never replaces another, and a signature matching it reads "Key not confirmed",
@@ -1559,6 +1609,9 @@ site and in review.
   act on the drawn rows of the opened folder and Reply sends from the drawn row's
   account, so a mail opened from Sent must not be taken out of another account's
   Inbox, and a reply must not leave from an account the thread was not read in.
+- **A quote is folded only when its text stands in an earlier card**
+  (`threadCards` in `backend/web/thread_body.go`). A quote of mail the thread
+  does not hold is the only copy the reader has, so it stays open.
 - **Everything that counts or fetches for a thread view collapses first.** The
   loading dialog (`apiMessageLoadStatus`) and the prefetch run
   `CollapseThreadCopies` like the view does, or one mail held by two accounts is
