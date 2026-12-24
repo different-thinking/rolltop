@@ -172,19 +172,33 @@ site and in review.
 - **A folder that keeps failing waits by itself**
   (`backend/syncer/mailbox_backoff.go`). The account's other folders go on, and
   the failure does not reach `RecordAccountSyncOutcome`, whose backoff would
-  stop them all. Only a failure of the connection or the login is the account's
-  (`AccountUnreachable`). The inbox waits minutes where another folder waits
-  hours, because new mail is waited for there. A folder skipped while it waits
-  is said on the run, a turn that did nothing but wait reports no outcome for the
-  account, and a sync the reader asks for clears the wait
-  (`RetryMailboxesNow`).
+  stop them all. Only a failure to connect or to log in is the account's
+  (`AccountUnreachable`), and so is the third folder in a row that lost its
+  connection with none answering in between (`recordMailboxConnection`): a
+  server that takes the login and then hangs up was otherwise logged in to once
+  per folder, on every poll, by an account that read as healthy. All folders of
+  that account then wait a few minutes, and are judged anew after it. The inbox
+  waits minutes where another folder waits hours, because new mail is waited for
+  there. A folder skipped while it waits is said on the run, and so is one that
+  failed, however the turn ended (`mailboxTurn.note`). A turn that did nothing
+  but wait reports no outcome for the account. The wait ends early when the
+  reader asks for a sync or saves the account (`RetryMailboxesNow`), and when the
+  watch reports a change in the folder (`QueueWatchedMailbox`): that event is
+  the only thing that would fetch the new mail before the next poll.
 - **An upload ends with its connection** (`watchLiteralWait`). go-imap waits for
   the server's go-ahead on a channel nothing answers once the connection is
   closed, so a timeout alone left an APPEND, and the routine behind it, hanging
-  for good. In `remote_imap_sync` one message that will not go through costs its
-  own time limit and not the routine; a refused login is tried again after 1, 6,
-  12, 24 and then every 48 hours (`remoteAuthenticationRetryDelays`), stored so
-  that a restart does not start over.
+  for good. A LOGIN sends a literal too, as soon as the password holds a letter
+  beyond ASCII. In `remote_imap_sync` a message the destination does not answer
+  for costs its own time limit and not the routine's worker; the run ends there
+  and the next one starts at the same message, so one the destination always
+  refuses still holds up what is behind it. A refused login is tried again after
+  1, 6, 12, 24 and then every 48 hours (`remoteAuthenticationRetryDelays`),
+  stored so that a restart goes on where the schedule stood, and only the reader
+  cuts that pause short. A login the destination refuses is tried every hour,
+  because its password belongs to the account and correcting it tells the
+  routine nothing. A connection that broke during the login is not a refused one
+  (`refusedLogin`; `googletoken.AuthError` wraps both).
 - A move of many messages is one IMAP command, not one per message. Each message
   used to pay its own SELECT, UID SEARCH and UID MOVE — three network round
   trips against a server that also rate limits them — which is why a
@@ -323,7 +337,10 @@ site and in review.
   outbox, or a browser that cannot keep it past the tab
   (`offlineStoreIsDurable`), makes the composer keep the message and say so.
   Only an answer about the message takes it out of line (`mailFailure`): a 5xx,
-  401, 403, 408 or 429 leaves it waiting. A refused or unconfirmed message
+  401, 403, 408 or 429 leaves it waiting, and so does `send_deferred`, the
+  server's word for an outgoing server that is down or answers "not now" and for
+  a send that never got its turn (`sendCanWait`; a refused login is not one of
+  them). The reason then stands on the message. A refused or unconfirmed message
   waits for the reader. A message open for editing is held, and leaves the
   outbox only once its edited version is sent or queued. And text decrypted from
   an encrypted mail is never queued in the clear. Offline a new message opens
