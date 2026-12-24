@@ -37,7 +37,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "happy-dom": "^21.0.4",
-    "sass": "^1.109.0",
+    "sass": "^2.2.0",
     "vitest": "^4.1.11"
   }
 }
