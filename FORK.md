@@ -382,13 +382,13 @@ daraus mitbringt, teils zeitgleich und unabhängig vom Original entstanden:
 
 ## Wo das Original weiter ist
 
-Fair ist fair. Seit dem Abzweig hat das Original 24 Commits, und einer davon ist
-etwas, das dieser Fork nicht hat:
+Fair ist fair. Etwas hat das Original, das dieser Fork nicht hat:
 
-- **Offline-Modus.** Zuletzt gesehene Post bleibt offline benutzbar, mit
-  eingereihten Sendungen (`offlineDb`, `offlineMailCache`, `offlineOutbox`,
-  `offlineSearch`). Hier gibt es weiterhin nur die begrenzte PWA-Zwischenablage
-  der ersten All-Mail-Seite, die beide Zweige vom gemeinsamen Stand geerbt haben.
+- **Suche ohne Verbindung** (`offlineSearch`). Lesen geht hier offline
+  ebenfalls, und gesendete Mails warten im Postausgang des Browsers, bis der
+  Server erreichbar ist (`frontend/src/lib/mailOutbox.ts`). Eine neue Antwort
+  lässt sich offline aber nicht öffnen: Zitat und Absenderkonto bestimmt der
+  Server.
 
 Ein zweiter Block dort ist **Sicherheitshärtung**, die dieser Fork unabhängig
 und weitgehend gleichlautend selbst gebaut hat: Login-Drosselung, Public-URL für
@@ -420,7 +420,7 @@ das ist ein anderer Ansatz auf dasselbe Problem, aber nicht dieselbe Grenze.
 
 - Eine Ein-Datei-Installation ohne Datenbank daneben gewünscht ist — dann ist das
   Original mit seinem SQLite-Aufbau die einfachere Wahl.
-- Offline-Nutzung wichtig ist (siehe oben).
+- Offline auch gesucht werden soll (siehe oben).
 - Es ein fertiges Produkt sein soll. Es gibt keine Releases, keine Migrationshilfe
   vom Original und keine Zusage, dass ein Update nichts kaputt macht.
 

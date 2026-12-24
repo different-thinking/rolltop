@@ -13,6 +13,7 @@ import { AppShell } from "./features/layout/AppShell";
 import { ComposeOverlay } from "./features/compose/ComposeViews";
 import { RouteView } from "./RouteView";
 import { whenSafeToReload } from "./lib/deliver";
+import { endSession } from "./lib/endSession";
 import { messageFromError } from "./lib/errors";
 import { recordFiledMessages, releaseFiledMessages } from "./lib/filedMessages";
 import { messageCountLabel } from "./lib/format";
@@ -36,6 +37,7 @@ import { embeddedBootstrap } from "./lib/startup";
 import { appViews, emptyRuntimePlugins, loadRuntimePlugins, type RuntimePlugins } from "./plugins/runtime";
 import { emptySecurityUnlockState, securityUnlockPlugin } from "./plugins/securityUnlock";
 import { useCalendarOutboxFlush } from "./features/calendar/useCalendarOutboxFlush";
+import { useMailOutboxFlush } from "./features/compose/useMailOutboxFlush";
 import { reminderBody } from "./lib/calendarReminders";
 import {
   anyNotificationTopic,
@@ -255,6 +257,8 @@ export default function App() {
   const [runtimePlugins, setRuntimePlugins] = useState<RuntimePlugins>(() => emptyRuntimePlugins());
   const [bootError, setBootError] = useState("");
   const [toasts, setToasts] = useState<Toast[]>([]);
+  // The last sign-out did not reach the server.
+  const [sessionLeftOpen, setSessionLeftOpen] = useState(false);
   const [hiddenMessageIDs, setHiddenMessageIDs] = useState<Set<number>>(() => new Set());
   const [composeOverlayQuery, setComposeOverlayQuery] = useState<string | null>(null);
   const toastSeq = useRef(1);
@@ -517,6 +521,7 @@ export default function App() {
       return;
     }
     if (!bootstrap.user) return;
+    setSessionLeftOpen(false);
     // Whatever page signing in ended on, a file the app handed over goes first.
     const landing = takeSignInLanding();
     if (landing) {
@@ -1152,8 +1157,14 @@ export default function App() {
     }
     await Promise.allSettled(cleanup);
     const userID = bootstrap.user?.id;
+    let ended = false;
     try {
-      await api.logout(csrf);
+      await endSession(csrf);
+      ended = true;
+      setSessionLeftOpen(false);
+    } catch {
+      // Said on the sign-in page, where it stays until the session is ended.
+      setSessionLeftOpen(true);
     } finally {
       // Tear down the local session whether or not the server round trip
       // succeeded: a network error must not leave the user in a half-signed-out
@@ -1168,16 +1179,25 @@ export default function App() {
       securityUnlockCallbackRef.current = null;
       setBootstrap((current) => (current ? { ...current, user: null, mailboxes: [] } : current));
       navigate("/login");
+      // The token here ended with the session; signing in again needs a new one.
+      if (ended) void refreshBootstrap();
     }
-  }, [applySecurityUnlock, bootstrap?.csrf, bootstrap?.user, navigate]);
+  }, [applySecurityUnlock, bootstrap?.csrf, bootstrap?.user, navigate, refreshBootstrap]);
+
+  const endOpenSession = useCallback(async () => {
+    await endSession(bootstrap?.csrf || "");
+    setSessionLeftOpen(false);
+    await refreshBootstrap();
+  }, [bootstrap?.csrf, refreshBootstrap]);
 
   const openCompose = useCallback((query = "") => {
     setComposeOverlayQuery(query.replace(/^\?/, ""));
   }, []);
 
-  // Events entered offline are sent the moment the server is back, whatever
-  // view is open; the calendar only draws them while they wait.
+  // Events entered and mail sent offline go the moment the server is back,
+  // whatever view is open; the calendar and the sidebar only draw them.
   useCalendarOutboxFlush(bootstrap?.user?.id || 0, bootstrap?.csrf || "", addToast);
+  useMailOutboxFlush(bootstrap?.user?.id || 0, bootstrap?.csrf || "", addToast);
 
   const unlockPlugin = securityUnlockPlugin(runtimePlugins.all);
   const pluginViews = useMemo(
@@ -1205,7 +1225,7 @@ export default function App() {
         ) : location.path === "/reset-password" ? (
           <PasswordResetPage csrf={bootstrap.csrf} token={new URLSearchParams(location.search).get("token") || ""} onReady={refreshBootstrap} navigate={navigate} />
         ) : (
-          <LoginPage csrf={bootstrap.csrf} authProviders={bootstrap.auth_providers || []} secondFactorPending={Boolean(bootstrap.second_factor_pending)} onReady={refreshBootstrap} navigate={navigate} />
+          <LoginPage csrf={bootstrap.csrf} authProviders={bootstrap.auth_providers || []} secondFactorPending={Boolean(bootstrap.second_factor_pending)} endOpenSession={sessionLeftOpen ? endOpenSession : null} onReady={refreshBootstrap} navigate={navigate} />
         )}
         <ToastStack toasts={toasts} onDismiss={removeToast} />
       </>

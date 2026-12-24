@@ -270,7 +270,8 @@ func AddSyncHeaders(raw []byte, marker string, syncedAt time.Time) ([]byte, erro
 	prefix = append(prefix, ':', ' ')
 	prefix = append(prefix, value...)
 	prefix = append(prefix, lineEnding...)
-	out := make([]byte, 0, len(prefix)+len(raw))
+	// Two bytes to spare for the line end an upload puts behind the message.
+	out := make([]byte, 0, len(prefix)+len(raw)+2)
 	out = append(out, prefix...)
 	out = append(out, raw...)
 	return out, nil
@@ -462,6 +463,11 @@ func (s *SyncDestinationSession) AppendMessageWithSyncMarkerAt(ctx context.Conte
 	if err := s.ready(ctx); err != nil {
 		return syncer.FetchedMessage{}, err
 	}
+	// go-imap commands take no context. Closing the held connection when the
+	// caller's deadline for this message passes is what interrupts an APPEND or a
+	// marker search the server never answers.
+	stopContext := watchClientContext(ctx, s.client)
+	defer stopContext()
 	marker, err := validateSyncMarker(marker)
 	if err != nil {
 		return syncer.FetchedMessage{}, err
@@ -475,7 +481,7 @@ func (s *SyncDestinationSession) AppendMessageWithSyncMarkerAt(ctx context.Conte
 	if err != nil {
 		return syncer.FetchedMessage{}, err
 	}
-	appendErr := s.client.Append(s.mailbox, SafeAppendFlags(flags), date, bytes.NewReader(markedRaw))
+	appendErr := appendAndReadAnswer(s.client, s.mailbox, SafeAppendFlags(flags), date, markedRaw)
 	confirmed, found, findErr := s.FindMessageBySyncMarker(ctx, marker)
 	if found && findErr == nil {
 		return confirmed, nil

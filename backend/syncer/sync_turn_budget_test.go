@@ -479,8 +479,11 @@ func TestBoundedTurnThatMirrorsNothingStillReportsFailure(t *testing.T) {
 	// rescheduled immediately: that would retry a stalled server at full speed.
 	_, err = service.syncUserAccountMailboxes(freshTurnContext(t, ctx), user.ID, account.ID,
 		[]string{mailbox.Name}, syncAccountOptions{})
-	if err == nil || errors.Is(err, ErrSyncTurnPaused) {
-		t.Fatalf("stalled turn error = %v, want a plain failure", err)
+	if err != nil {
+		t.Fatalf("stalled turn error = %v, want the failure kept to the folder", err)
+	}
+	if wait, _ := service.mailboxSyncWait(user.ID, account.ID, mailbox.Name); wait <= 0 {
+		t.Fatal("a folder that stalled is tried again without a pause")
 	}
 	if run := latestSyncRun(t, ctx, db, user.ID); run.Status != "failed" {
 		t.Fatalf("stalled turn run status=%q, want failed", run.Status)

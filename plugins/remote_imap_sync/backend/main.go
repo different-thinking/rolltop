@@ -14,9 +14,11 @@ import (
 	"time"
 
 	mmcrypto "rolltop/backend/crypto"
+	"rolltop/backend/googletoken"
 	"rolltop/backend/imapclient"
 	"rolltop/backend/plugins"
 	"rolltop/backend/store"
+	"rolltop/backend/syncer"
 )
 
 const (
@@ -149,8 +151,12 @@ type routineView struct {
 	NextRetryAt      int64           `json:"next_retry_at"`
 	TransferredTotal int64           `json:"transferred_total"`
 	SkippedTotal     int64           `json:"skipped_total"`
-	LatestRun        *runRecord      `json:"latest_run"`
-	ActiveRun        *runRecord      `json:"active_run"`
+	// RefusedTotal counts the messages the destination refused, waiting or left
+	// out; Refused holds the latest of them.
+	RefusedTotal int64         `json:"refused_total"`
+	Refused      []refusalView `json:"refused"`
+	LatestRun    *runRecord    `json:"latest_run"`
+	ActiveRun    *runRecord    `json:"active_run"`
 }
 
 type destinationOption struct {
@@ -503,8 +509,10 @@ func persistRoutine(ctx context.Context, db *sql.DB, item routine) (routine, err
 		return routine{}, err
 	}
 	defer tx.Rollback()
+	// Saving ends the wait after a failure. The pause for a refused password can
+	// be two days, and the reader has just entered the right one.
 	res, err := tx.ExecContext(ctx, `UPDATE plugin_remote_imap_sync_routines SET
-		name = ?, enabled = ?, source_provider = ?, source_host = ?, source_port = ?,
+		last_error = '', next_retry_at = 0, name = ?, enabled = ?, source_provider = ?, source_host = ?, source_port = ?,
 		source_username = ?, encrypted_source_password = ?, source_use_tls = ?, source_mailbox = ?,
 		destination_account_id = ?, destination_mailbox_id = ?, after_date = ?, marker_secret = ?,
 		state = ?, updated_at = ? WHERE user_id = ? AND id = ?`, item.Name, boolInt(item.Enabled),
@@ -695,6 +703,10 @@ func presentRoutine(ctx context.Context, st *store.Store, db *sql.DB, item routi
 	if err != nil {
 		return routineView{}, err
 	}
+	view.Refused, view.RefusedTotal, err = listRefusals(ctx, db, item.UserID, item.ID)
+	if err != nil {
+		return routineView{}, err
+	}
 	view.LatestRun = latest
 	if latest != nil && (latest.Status == "running" || latest.Status == "queued") {
 		view.ActiveRun = latest
@@ -801,27 +813,63 @@ func sanitizeRemoteError(err error) string {
 	if err == nil {
 		return ""
 	}
+	if message := refusalMessage(err); message != "" {
+		return message
+	}
 	message := strings.ToLower(err.Error())
 	switch {
 	case strings.Contains(message, "destination mailbox"), strings.Contains(message, "destination folder"):
 		return "The destination folder is no longer available."
 	case strings.Contains(message, "destination account"):
 		return "The destination account is no longer available."
-	case strings.Contains(message, "authentication"), strings.Contains(message, "login"):
-		return "IMAP authentication failed. Check the username and app password."
 	case errors.Is(err, errRemoteSyncCoordinatorTimeout):
 		return "Local mailbox work is still finishing. The remote sync will retry shortly."
-	case errors.Is(err, context.DeadlineExceeded), strings.Contains(message, "timeout"), strings.Contains(message, "deadline"):
+	case errors.Is(err, context.DeadlineExceeded), strings.Contains(message, "timeout"),
+		strings.Contains(message, "timed out"), strings.Contains(message, "deadline"):
 		return "The IMAP server timed out."
-	case strings.Contains(message, "certificate"), strings.Contains(message, "tls"):
-		return "The IMAP server's TLS connection could not be verified."
-	case strings.Contains(message, "no such host"), strings.Contains(message, "connection refused"):
-		return "The IMAP server could not be reached."
+	case refusedLogin(err, message):
+		return "IMAP authentication failed. Check the username and app password."
 	case errors.Is(err, context.Canceled):
 		return "The IMAP operation was canceled."
+	case strings.Contains(message, "certificate"), strings.Contains(message, "tls: "):
+		return "The IMAP server's TLS connection could not be verified."
+	case strings.Contains(message, "no such host"), lostConnection(err):
+		return "The IMAP server could not be reached."
+	case strings.Contains(message, "tls"):
+		return "The IMAP server's TLS connection could not be verified."
 	default:
 		return "The IMAP server could not complete the request."
 	}
+}
+
+// refusedLogin reports whether the server refused the credentials. A connection
+// lost while logging in and a server that cannot check a login right now
+// (RFC 5530's UNAVAILABLE, a temporary failure) are neither, and pausing for
+// those the way a wrong password is paused for costs the reader hours.
+func refusedLogin(err error, message string) bool {
+	if lostConnection(err) {
+		return false
+	}
+	reason := message
+	if _, afterLogin, ok := strings.Cut(message, "login to imap server "); ok {
+		// Behind the server's address, which may hold any word itself.
+		_, reason, _ = strings.Cut(afterLogin, ": ")
+	} else if !strings.Contains(message, "authentication") && !strings.Contains(message, "invalid credentials") {
+		return false
+	}
+	// "Temporarily locked" and "too many attempts, try again later" are left out:
+	// they answer logins that came too often, which is what the long pause is for.
+	return !strings.Contains(reason, "unavailable") && !strings.Contains(reason, "temporary ")
+}
+
+// lostConnection looks behind googletoken.AuthError: imapclient puts it around
+// everything that goes wrong during a login, a connection that broke included.
+func lostConnection(err error) bool {
+	var login googletoken.AuthError
+	if errors.As(err, &login) {
+		err = login.Err
+	}
+	return syncer.ClassifyRemoteError(err) == syncer.RemoteErrorTransient
 }
 
 func writeScopedError(host plugins.APIHost, w http.ResponseWriter, err error, notFound string) {

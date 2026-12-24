@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -185,4 +186,65 @@ func TestAPIAccountFolderSyncQueuesManualAndRejectsNeverAcrossTenants(t *testing
 
 func formatInt64(value int64) string {
 	return strconv.FormatInt(value, 10)
+}
+
+type failingStatusFetcher struct {
+	folderViewSyncFetcher
+	err error
+}
+
+func (f *failingStatusFetcher) MailboxStatus(ctx context.Context, account store.MailAccount, mailbox string) (syncer.MailboxStatus, error) {
+	status, _ := f.folderViewSyncFetcher.MailboxStatus(ctx, account, mailbox)
+	return status, f.err
+}
+
+func TestSavingAnAccountEndsThePauseOfItsFolders(t *testing.T) {
+	ctx := context.Background()
+	db, err := storetest.Open(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	owner, err := db.CreateUser(ctx, "corrected@example.test", "Corrected", "hash", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetcher := &failingStatusFetcher{err: errors.New("NO wrong server"),
+		folderViewSyncFetcher: folderViewSyncFetcher{statusCalls: make(chan string, 8)}}
+	syncService := &syncer.Service{Store: db, Fetcher: fetcher, PluginDir: t.TempDir()}
+	server := &Server{store: db, syncer: syncService, masterKey: bytes.Repeat([]byte{9}, 32), events: newEventHub()}
+	input := accountSettingsInput{Email: owner.Email, Host: "imap.example.test", Port: 993, Username: owner.Email,
+		Password: "secret", UseTLS: true, Mailbox: "INBOX"}
+	account, message, err := server.saveMailAccountFromInput(ctx, owner.ID, input)
+	if err != nil {
+		t.Fatalf("create account: %s %v", message, err)
+	}
+	if _, err := db.GetOrCreateMailbox(ctx, owner.ID, account.ID, "INBOX"); err != nil {
+		t.Fatal(err)
+	}
+	asked := func() int {
+		if _, err := syncService.SyncUserMailboxes(ctx, owner.ID, []string{"INBOX"}); err != nil {
+			t.Fatal(err)
+		}
+		return len(fetcher.statusCalls)
+	}
+	if first, second := asked(), asked(); first != 1 || second != 1 {
+		t.Fatalf("server asked %d and then %d times, want the second sync to wait", first, second)
+	}
+
+	input.ID, input.Host = account.ID, "mail.example.test"
+	body, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := authenticatedFolderActionRequest(t, server, owner, "/api/account/imap")
+	request.Body = io.NopCloser(bytes.NewReader(body))
+	response := httptest.NewRecorder()
+	server.handleAPI(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("save = %d %s", response.Code, response.Body)
+	}
+	if got := asked(); got != 2 {
+		t.Fatalf("server asked %d times, want the folder tried again under the corrected settings", got)
+	}
 }

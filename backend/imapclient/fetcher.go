@@ -1213,7 +1213,9 @@ func (f *Fetcher) AppendMessageWithFlags(ctx context.Context, account store.Mail
 		beforeUIDNext = status.UidNext
 		beforeUIDValidity = status.UidValidity
 	}
+	stopWaiting := watchLiteralWait(c)
 	receipt, err := executeAppend(c, mailbox, flags, date, bytes.NewReader(raw))
+	stopWaiting()
 	if err != nil {
 		return syncer.FetchedMessage{}, fmt.Errorf("append message to mailbox %q: %w", mailbox, err)
 	}
@@ -1648,6 +1650,9 @@ func (f *Fetcher) login(account store.MailAccount) (*client.Client, error) {
 		return nil, fmt.Errorf("decrypt IMAP password: %w", err)
 	}
 	return f.connectAndAuthenticate(account, func(c *client.Client, _ bool) error {
+		// A name or password with letters beyond ASCII is sent as a literal, and
+		// waits for the server's go-ahead like an upload does.
+		defer watchLiteralWait(c)()
 		return c.Login(account.Username, password)
 	})
 }
@@ -1807,7 +1812,7 @@ func (f *Fetcher) sessionClient(ctx context.Context, account store.MailAccount) 
 	if scope == nil {
 		c, err := f.loginWithinContext(ctx, account)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, syncer.AccountUnreachable(err)
 		}
 		return c, terminateClientOnContext(ctx, c), nil
 	}
@@ -1815,7 +1820,7 @@ func (f *Fetcher) sessionClient(ctx context.Context, account store.MailAccount) 
 	if !slot {
 		c, err := f.loginWithinContext(ctx, account)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, syncer.AccountUnreachable(err)
 		}
 		return c, terminateClientOnContext(ctx, c), nil
 	}
@@ -1832,7 +1837,7 @@ func (f *Fetcher) sessionClient(ctx context.Context, account store.MailAccount) 
 		fresh, err := f.loginWithinContext(ctx, account)
 		if err != nil {
 			scope.Discard(account.ID)
-			return nil, nil, err
+			return nil, nil, syncer.AccountUnreachable(err)
 		}
 		c = fresh
 	}

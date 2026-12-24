@@ -284,7 +284,7 @@ func recordHandledMessage(ctx context.Context, db *sql.DB, item routine, uidVali
 }
 
 func recordHandledMessageAt(ctx context.Context, db *sql.DB, item routine, uidValidity, uid uint32, fingerprint, marker string, destinationUID uint32, status string, copiedAt time.Time, destinationUIDValidity uint32, destinationSHA256 string) error {
-	if status != "transferred" && status != "skipped" {
+	if status != "transferred" && status != "skipped" && status != "refused" {
 		return fmt.Errorf("invalid handled-message status %q", status)
 	}
 	now := time.Now().UTC().Unix()
@@ -325,13 +325,33 @@ func recordHandledMessageAt(ctx context.Context, db *sql.DB, item routine, uidVa
 	transferred, skipped := 0, 0
 	if inserted > 0 && status == "transferred" {
 		transferred = 1
-	} else if inserted > 0 {
+	} else if inserted > 0 && status == "skipped" {
 		skipped = 1
 	}
+	// What came of a refused message: left out for good, or taken after all.
+	refusal := `DELETE FROM plugin_remote_imap_sync_refusals
+		WHERE skipped_at < ? AND user_id = ? AND routine_id = ? AND source_uidvalidity = ? AND source_uid = ?`
+	refusalArg := int64(1)
+	if status == "refused" {
+		refusal = `UPDATE plugin_remote_imap_sync_refusals SET skipped_at = ?
+			WHERE user_id = ? AND routine_id = ? AND source_uidvalidity = ? AND source_uid = ?`
+		refusalArg = now
+	}
+	if _, err := tx.ExecContext(ctx, refusal, refusalArg, item.UserID, item.ID, uidValidity, uid); err != nil {
+		return err
+	}
 	result, err = tx.ExecContext(ctx, `UPDATE plugin_remote_imap_sync_routines SET
-		source_uidvalidity = ?, last_source_uid = CASE WHEN last_source_uid < ? THEN ? ELSE last_source_uid END,
+		source_uidvalidity = ?, last_source_uid = GREATEST(last_source_uid, COALESCE((
+			SELECT MAX(done.source_uid) FROM plugin_remote_imap_sync_messages AS done
+			WHERE done.user_id = plugin_remote_imap_sync_routines.user_id
+			AND done.routine_id = plugin_remote_imap_sync_routines.id AND done.source_uidvalidity = ?
+			AND done.source_uid < COALESCE((
+				SELECT MIN(waiting.source_uid) FROM plugin_remote_imap_sync_refusals AS waiting
+				WHERE waiting.user_id = done.user_id AND waiting.routine_id = done.routine_id
+				AND waiting.source_uidvalidity = done.source_uidvalidity AND waiting.skipped_at = 0
+			), 4294967296)), 0)),
 		last_activity_at = ?, transferred_total = transferred_total + ?, skipped_total = skipped_total + ?,
-		updated_at = ? WHERE user_id = ? AND id = ?`, uidValidity, uid, uid, now,
+		updated_at = ? WHERE user_id = ? AND id = ?`, uidValidity, uidValidity, now,
 		transferred, skipped, now, item.UserID, item.ID)
 	if err != nil {
 		return err
@@ -380,18 +400,6 @@ func failRoutineRun(ctx context.Context, db *sql.DB, item routine, message strin
 	return err
 }
 
-// suspendRoutineForCredentialError stops retries that cannot recover on their
-// own. Continuing to dial with an invalid app password creates noisy logs and
-// competes with the main mailbox mirror for SQLite writes.
-func suspendRoutineForCredentialError(ctx context.Context, db *sql.DB, item routine, message string) error {
-	_, err := db.ExecContext(ctx, `UPDATE plugin_remote_imap_sync_routines SET
-		enabled = 0, state = 'needs_credentials', last_error = ?, next_retry_at = 0,
-		updated_at = ?
-		WHERE user_id = ? AND id = ? AND enabled = 1`,
-		message, time.Now().UTC().Unix(), item.UserID, item.ID)
-	return err
-}
-
 func isRemoteAuthenticationError(err error) bool {
 	message := strings.ToLower(sanitizeRemoteError(err))
 	return strings.Contains(message, "authentication failed") || strings.Contains(message, "invalid credentials")
@@ -399,6 +407,9 @@ func isRemoteAuthenticationError(err error) bool {
 
 func resetRoutineProgress(ctx context.Context, tx *sql.Tx, userID, routineID int64) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_remote_imap_sync_messages WHERE user_id = ? AND routine_id = ?`, userID, routineID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_remote_imap_sync_refusals WHERE user_id = ? AND routine_id = ?`, userID, routineID); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE plugin_remote_imap_sync_routines SET

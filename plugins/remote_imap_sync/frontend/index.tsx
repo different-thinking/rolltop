@@ -5,7 +5,7 @@ import type { FormEvent } from "react";
 import type { Toast } from "../../../frontend/src/appTypes";
 import { Icon } from "../../../frontend/src/components/Icon";
 import { SettingsEmpty, SettingsError, SettingsLoading, SettingsPage } from "../../../frontend/src/features/settings/SettingsUI";
-import { displayDateTime } from "../../../frontend/src/lib/format";
+import { displayDateTime, formatBytes } from "../../../frontend/src/lib/format";
 import type { AccountSettingsRuntimePlugin, RuntimeMessageDetailsContext } from "../../../frontend/src/plugins/runtime";
 import type { Mailbox, User } from "../../../frontend/src/types";
 import "./styles.css";
@@ -59,6 +59,16 @@ type RemoteRun = {
   completed_at: string;
 };
 
+// Mail the destination refuses. Without skipped_at it is still being offered.
+type RefusedMessage = {
+  sender: string;
+  subject: string;
+  message_date: string;
+  size_bytes: number;
+  reason: string;
+  skipped_at: string;
+};
+
 type RemoteRoutine = {
   id: number;
   name: string;
@@ -74,6 +84,8 @@ type RemoteRoutine = {
   next_retry_at: string;
   transferred_total: number;
   skipped_total: number;
+  refused_total: number;
+  refused: RefusedMessage[];
   active_run: RemoteRun | null;
   latest_run: RemoteRun | null;
 };
@@ -120,7 +132,8 @@ type RemoteRunWire = Omit<Partial<RemoteRun>, "started_at" | "completed_at"> & {
   completed_at?: string | number;
 };
 
-type RemoteRoutineWire = Omit<Partial<RemoteRoutine>, "last_started_at" | "last_completed_at" | "last_activity_at" | "next_retry_at" | "active_run" | "latest_run"> & {
+type RemoteRoutineWire = Omit<Partial<RemoteRoutine>, "last_started_at" | "last_completed_at" | "last_activity_at" | "next_retry_at" | "active_run" | "latest_run" | "refused"> & {
+  refused?: Array<Omit<RefusedMessage, "message_date" | "skipped_at"> & { message_date: number; skipped_at: number }> | null;
   source_provider?: string;
   source_host?: string;
   source_port?: number;
@@ -258,6 +271,12 @@ function normalizeRoutine(value: RemoteRoutineWire): RemoteRoutine {
     next_retry_at: dateString(value.next_retry_at || value.next_retry),
     transferred_total: numberOr(value.transferred_total),
     skipped_total: numberOr(value.skipped_total),
+    refused_total: numberOr(value.refused_total),
+    refused: (value.refused || []).map((message) => ({
+      ...message,
+      message_date: dateString(message.message_date),
+      skipped_at: dateString(message.skipped_at)
+    })),
     active_run: normalizeRun(value.active_run),
     latest_run: normalizeRun(value.latest_run)
   };
@@ -436,6 +455,37 @@ function runProgress(routine: RemoteRoutine) {
   const scanned = run.scanned || run.seen;
   const percent = run.total > 0 ? Math.min(100, Math.round((scanned / run.total) * 100)) : 0;
   return { run, scanned, percent };
+}
+
+function RefusedMessages({ routine, user }: { routine: RemoteRoutine; user: User }) {
+  if (routine.refused.length === 0) return null;
+  const hidden = routine.refused_total - routine.refused.length;
+  return (
+    <details className="remote-imap-sync-refused">
+      <summary>
+        {routine.refused_total === 1
+          ? "The destination refused 1 message"
+          : `The destination refused ${routine.refused_total.toLocaleString()} messages`}
+      </summary>
+      <ul>
+        {routine.refused.map((message, index) => (
+          <li key={index}>
+            <strong>{message.subject || "(no subject)"}</strong>
+            <span>
+              {[message.sender, message.message_date && displayDateTime(message.message_date, user), formatBytes(message.size_bytes)]
+                .filter(Boolean).join(" · ")}
+            </span>
+            <span>
+              {message.skipped_at ? `Not copied, left out ${displayDateTime(message.skipped_at, user)}` : "Not copied yet, will be tried again"}
+              {message.reason ? ` · Server: ${message.reason}` : ""}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {hidden > 0 ? <p>{hidden.toLocaleString()} more not shown.</p> : null}
+      <p>These messages are still on the source server.</p>
+    </details>
+  );
 }
 
 function RemoteIMAPSyncSummary({ navigate }: Pick<SettingsContext, "navigate">) {
@@ -880,6 +930,7 @@ export function RemoteIMAPSyncSettings({ csrf, user, mailboxes, navigate, addToa
                       <span>{routine.last_error}{routine.next_retry_at ? ` · Retry ${displayDateTime(routine.next_retry_at, user)}` : ""}</span>
                     </div>
                   ) : null}
+                  <RefusedMessages routine={routine} user={user} />
                 </div>
                 <div className="remote-imap-sync-row-actions">
                   <button

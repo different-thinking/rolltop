@@ -896,6 +896,26 @@ var postgresMigrations = []postgresMigration{
 			)`,
 		},
 	},
+	{
+		// One row per send a browser named. A phone that loses its connection
+		// loses the answer to a send far more often than the send itself, and its
+		// outbox asks again hours later, so what became of the first request has
+		// to outlive the process that carried it out. 'sending' is written before
+		// the mail is offered to the SMTP server and 'sent' once it was accepted;
+		// a row left on 'sending' is a send whose outcome nobody knows.
+		Version: "0025-compose-submissions",
+		Statements: []string{
+			`CREATE TABLE compose_submissions (
+				user_id bigint NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+				submission_id text COLLATE "C" NOT NULL,
+				message_id_header text COLLATE "C" NOT NULL,
+				state text COLLATE "C" NOT NULL,
+				created_at bigint NOT NULL,
+				updated_at bigint NOT NULL,
+				PRIMARY KEY (user_id, submission_id)
+			)`,
+		},
+	},
 }
 
 func postgresMigrationChecksum(m postgresMigration) string {

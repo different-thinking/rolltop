@@ -3,8 +3,10 @@ package web
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -106,5 +108,32 @@ func TestAnswerOnceKeepsABoundedNumberOfAnswers(t *testing.T) {
 	}
 	if kept := len(server.repeated.users[1]); kept != repeatedRequestLimit {
 		t.Fatalf("kept %d answers, want %d", kept, repeatedRequestLimit)
+	}
+}
+
+// TestRepeatIsReadToItsEndBeforeItIsAnswered holds the answer back until the
+// whole upload is in: a browser whose connection closes in the middle of one
+// reports a failed request and never sees what was answered.
+func TestRepeatIsReadToItsEndBeforeItIsAnswered(t *testing.T) {
+	server := &Server{masterKey: []byte("0123456789abcdef0123456789abcdef")}
+	calls := 0
+	ask := func(upload io.Reader) string {
+		req := repeatedRequest(server, 1, "/api/compose", "a")
+		req.Body = io.NopCloser(upload)
+		res := httptest.NewRecorder()
+		server.answerOnce(res, req, func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			_, _ = io.Copy(io.Discard, r.Body)
+			fmt.Fprint(w, "sent")
+		})
+		return res.Body.String()
+	}
+	ask(strings.NewReader("message"))
+	repeat := strings.NewReader(strings.Repeat("attachment", 1<<19))
+	if got := ask(repeat); got != "sent" || calls != 1 {
+		t.Fatalf("repeat answered %q after %d sends", got, calls)
+	}
+	if repeat.Len() != 0 {
+		t.Fatalf("%d bytes of the repeat were left unread", repeat.Len())
 	}
 }

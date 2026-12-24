@@ -339,6 +339,10 @@ type composeForm struct {
 	// text body as its text/calendar alternative. Only the invitation card's
 	// route sets it; nothing a browser posts can.
 	calendarReply []byte
+	// submissionID is the name the browser gave this send (composeSubmissionID),
+	// read from the request's header and never from its body. Empty for a send
+	// nobody can ask about again.
+	submissionID string
 }
 
 type composeExistingAttachment struct {

@@ -15,6 +15,7 @@ import { createPortal } from "react-dom";
 import { api } from "../../api";
 import type { AddToast, Navigate } from "../../appTypes";
 import type { Contact } from "../../types";
+import { EmailAddressText, EmailAddressWarning } from "../../components/EmailAddress";
 import { Icon } from "../../components/Icon";
 import { formatAddress, sameEmail, type MailAddress } from "../../lib/addresses";
 import { copyText } from "../../lib/clipboard";
@@ -216,7 +217,7 @@ function AddressCard({
       <div className="address-card-head">
         {contact?.icon_url ? <img className="address-card-avatar" src={contact.icon_url} alt="" /> : <span className="address-card-avatar">{displayInitial(heading)}</span>}
         <div className="address-card-identity">
-          <strong>{heading}</strong>
+          <strong><EmailAddressText value={heading} /></strong>
           {roleLine ? <span className="address-card-role">{roleLine}</span> : null}
           <span className="address-card-status">
             {lookup.status === "loading" ? "Looking up contact..." : contact ? "In your contacts" : "Not in your contacts"}
@@ -227,17 +228,18 @@ function AddressCard({
         </button>
       </div>
       <div className="address-card-row">
-        <span className="address-card-email">{address.email}</span>
+        <span className="address-card-email"><EmailAddressText value={address.email} /></span>
         <button className="ghost icon-only" type="button" title="Copy address" aria-label="Copy address" onClick={() => void copy()}>
           <Icon name="copy" />
         </button>
       </div>
+      <EmailAddressWarning value={formatAddress({ name: headerName, email: address.email })} />
       {otherEmails.length > 0 || phones.length > 0 ? (
         <dl className="address-card-details">
           {otherEmails.map((row) => (
             <div key={`email:${row.email}`}>
               <dt>{row.label || "Email"}</dt>
-              <dd>{row.email}</dd>
+              <dd><EmailAddressText value={row.email} /></dd>
             </div>
           ))}
           {phones.map((row) => (

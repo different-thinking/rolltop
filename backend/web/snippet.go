@@ -166,11 +166,11 @@ func searchQueryTokens(query string) []string {
 }
 
 func snippetAroundSearchTerm(text string, terms []string) string {
-	lowerText := strings.ToLower(text)
+	lowerText := lowerSameLength(text)
 	bestStart := -1
 	bestEnd := -1
 	for _, term := range terms {
-		lowerTerm := strings.ToLower(term)
+		lowerTerm := lowerSameLength(term)
 		if lowerTerm == "" {
 			continue
 		}

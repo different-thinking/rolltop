@@ -46,7 +46,7 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
 	case path == "search":
 		s.apiSearch(w, r)
 	case path == "compose":
-		s.apiCompose(w, r)
+		s.answerOnce(w, r, s.apiCompose)
 	case path == "compose/draft":
 		s.apiComposeDraft(w, r)
 	case path == "sync/status":

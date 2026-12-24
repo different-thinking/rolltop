@@ -8,6 +8,7 @@ import { ApiError, api } from "../../api";
 import type { AddToast, DatePrefs, LocationState, SecurityUnlockState, Toast } from "../../appTypes";
 import type { AccountMailboxChoice, Attachment, AuthenticationResult, Bootstrap, ComposeForm, ComposeIdentity, ContactPGPKey, HeaderDetail, MailCategorySummary, Mailbox, MessageOriginalSource, MessageSecurityIndicators, SearchExplanation, ThreadMessage } from "../../types";
 import { Icon } from "../../components/Icon";
+import { EmailAddressText, EmailAddressWarning } from "../../components/EmailAddress";
 import { androidNativeAvailable } from "../../lib/androidNative";
 import { messageFromError } from "../../lib/errors";
 import { reportFilingFailure } from "../../lib/filingFailures";
@@ -231,6 +232,8 @@ function messageDetailsNodes(plugins: readonly RuntimePlugin[], item: ThreadMess
     .filter(Boolean);
 }
 
+const addressHeaders = new Set(["from", "to", "cc", "bcc", "reply-to", "sender", "return-path"]);
+
 // MessageDetailsToggle keeps the Gmail-style compact recipient line but exposes
 // full message headers without leaving the conversation view.
 function MessageDetailsToggle({
@@ -265,7 +268,14 @@ function MessageDetailsToggle({
           <Fragment key={`${detail.label}:${detail.value}`}>
             <dt>{detail.label}</dt>
             <dd>
-              <HighlightedText text={detail.value} query={highlightQuery} terms={highlightTerms} />
+              {addressHeaders.has(detail.label.toLowerCase()) ? (
+                <>
+                  <EmailAddressText value={detail.value} query={highlightQuery} terms={highlightTerms} />
+                  <EmailAddressWarning value={detail.value} />
+                </>
+              ) : (
+                <HighlightedText text={detail.value} query={highlightQuery} terms={highlightTerms} />
+              )}
             </dd>
           </Fragment>
         ))}
@@ -2248,10 +2258,10 @@ export function ThreadView({
                     <div className="thread-from">
                       <AddressLink address={{ name: item.sender_name, email: item.sender_email }} actions={addressCardActions} active={isExpanded} className="thread-sender">
                         <span>
-                          <HighlightedText text={item.sender_name || item.sender_email || "Unknown sender"} query={highlightQuery} terms={highlightTerms} />
+                          <EmailAddressText value={item.sender_name || item.sender_email || "Unknown sender"} query={highlightQuery} terms={highlightTerms} />
                         </span>
                         <span className="thread-email">
-                          <HighlightedText text={item.sender_email} query={highlightQuery} terms={highlightTerms} />
+                          <EmailAddressText value={item.sender_email} query={highlightQuery} terms={highlightTerms} />
                         </span>
                       </AddressLink>
                       {/* The chips are one group so a phone can give them a line
@@ -2259,6 +2269,7 @@ export function ThreadView({
                           group is display: contents and they stay on the sender
                           line beside the name. */}
                       <div className="thread-chips">
+                        <EmailAddressWarning value={item.message.from_addr || item.sender_email} />
                         <MessageSenderSecurityCaution indicators={item.security_indicators} />
                         <MessageCategoryPill category={item.message.category} categories={mailCategories} />
                         {item.message.shipment ? <ShipmentChip shipment={item.message.shipment} /> : null}

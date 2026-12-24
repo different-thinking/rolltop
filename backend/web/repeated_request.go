@@ -10,6 +10,7 @@ package web
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -153,6 +154,10 @@ func (s *Server) answerOnce(w http.ResponseWriter, r *http.Request, next http.Ha
 			return
 		}
 		if answer.succeeded {
+			// The repeat may be a message with its attachments. A browser takes a
+			// connection closed in the middle of its upload for a failure and never
+			// sees the answer, so the rest is read first (limitRequestBody bounds it).
+			_, _ = io.Copy(io.Discard, r.Body)
 			if answer.contentType != "" {
 				w.Header().Set("Content-Type", answer.contentType)
 			}

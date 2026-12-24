@@ -24,7 +24,7 @@
 //     care whether the copy outlives the tab. It is a convenience store: a miss
 //     is answered by the network, never by an error.
 
-type OfflineKind = "message" | "calendars" | "calendar-events" | "calendar-outbox";
+type OfflineKind = "message" | "calendars" | "calendar-events" | "calendar-outbox" | "compose-sender" | "mail-outbox";
 
 export type OfflineEntryMeta = {
   key: string;
@@ -39,7 +39,8 @@ type OfflineEntry<T = unknown> = { meta: OfflineEntryMeta; data: T };
 
 type OfflineBackend = {
   get(key: string): Promise<OfflineEntry | null>;
-  put(entry: OfflineEntry): Promise<void>;
+  /** put writes an entry and drops the one it replaces, both or neither. */
+  put(entry: OfflineEntry, replaces?: string): Promise<void>;
   delete(keys: string[]): Promise<void>;
   list(userID: number): Promise<OfflineEntryMeta[]>;
   listAll(): Promise<OfflineEntryMeta[]>;
@@ -56,16 +57,23 @@ const limits: Record<OfflineKind, { entries: number; bytes: number }> = {
   message: { entries: 200, bytes: 32 * 1024 * 1024 },
   calendars: { entries: 1, bytes: 1024 * 1024 },
   "calendar-events": { entries: 12, bytes: 8 * 1024 * 1024 },
-  "calendar-outbox": { entries: 1, bytes: 2 * 1024 * 1024 }
+  "calendar-outbox": { entries: 1, bytes: 2 * 1024 * 1024 },
+  "compose-sender": { entries: 1, bytes: 1024 * 1024 },
+  "mail-outbox": { entries: 25, bytes: 64 * 1024 * 1024 }
 };
 
-/** Kinds a sign-out keeps. The calendar outbox is what the reader typed and
+/** Kinds that refuse a new entry when they are full instead of dropping an old
+ * one: every message in the outbox is one the reader believes will be sent. */
+const neverEvicted = new Set<OfflineKind>(["mail-outbox"]);
+
+/** Kinds a sign-out keeps. The outboxes are what the reader typed and
  * has not reached the server yet; signing out must not forfeit it, and only
  * another user signing in on this browser drops it (`clearOtherOfflineUsers`). */
-const keptThroughSignOut = new Set<OfflineKind>(["calendar-outbox"]);
+const keptThroughSignOut = new Set<OfflineKind>(["calendar-outbox", "mail-outbox"]);
 
 /** A single entry larger than this is not stored at all: it would evict most
- * of the set to make room for one thread. */
+ * of the set to make room for one thread. A kind that evicts nothing is
+ * bounded by its total alone. */
 const maxEntryBytes = 6 * 1024 * 1024;
 
 function entryKey(userID: number, kind: OfflineKind, name: string): string {
@@ -84,7 +92,8 @@ function memoryBackend(): OfflineBackend {
     async get(key) {
       return entries.get(key) || null;
     },
-    async put(entry) {
+    async put(entry, replaces) {
+      if (replaces) entries.delete(replaces);
       entries.set(entry.meta.key, entry);
     },
     async delete(keys) {
@@ -181,9 +190,13 @@ function indexedDBBackend(): OfflineBackend {
       if (!validMeta(meta) || data === undefined) return null;
       return { meta, data };
     },
-    async put(entry) {
+    async put(entry, replaces) {
       const connection = await db();
       const transaction = connection.transaction([metaStore, dataStore], "readwrite");
+      if (replaces) {
+        transaction.objectStore(metaStore).delete(replaces);
+        transaction.objectStore(dataStore).delete(replaces);
+      }
       transaction.objectStore(metaStore).put(entry.meta);
       transaction.objectStore(dataStore).put(entry.data, entry.meta.key);
       await transactionDone(transaction);
@@ -217,11 +230,14 @@ function indexedDBBackend(): OfflineBackend {
 
 let backend: OfflineBackend | null = null;
 let backendOverride: OfflineBackend | null = null;
+// The browser refused a database, or has none: what is kept ends with the tab.
+let backendInMemory = false;
 
 function currentBackend(): OfflineBackend {
   if (backendOverride) return backendOverride;
   if (!backend) {
-    backend = typeof indexedDB !== "undefined" ? indexedDBBackend() : memoryBackend();
+    backendInMemory = typeof indexedDB === "undefined";
+    backend = backendInMemory ? memoryBackend() : indexedDBBackend();
   }
   return backend;
 }
@@ -242,6 +258,7 @@ async function withBackend<T>(run: (store: OfflineBackend) => Promise<T>, fallba
   } catch (err) {
     if (err instanceof OfflineStoreUnavailable && !backendOverride && store === backend) {
       backend = memoryBackend();
+      backendInMemory = true;
       try {
         return await run(backend);
       } catch {
@@ -250,6 +267,12 @@ async function withBackend<T>(run: (store: OfflineBackend) => Promise<T>, fallba
     }
     return fallback;
   }
+}
+
+/** offlineStoreIsDurable reports whether what was stored outlives this tab. Ask
+ * after a write: only using the database shows whether the browser opens it. */
+export function offlineStoreIsDurable(): boolean {
+  return backendOverride !== null || !backendInMemory;
 }
 
 /** useMemoryOfflineStoreForTests swaps the backend for a fresh in-memory one
@@ -274,15 +297,33 @@ function sizeOf(data: unknown): number {
 /**
  * saveOfflineEntry stores one payload for a user and trims that user's set of
  * the same kind back under its limits, oldest first. It never throws: a copy
- * that could not be kept is a copy the network answers for next time.
+ * that could not be kept is a copy the network answers for next time. A kind in
+ * `neverEvicted` answers false instead of trimming. `bytes` is the size of data
+ * JSON cannot measure (files), and `replaces` an entry this one takes the place
+ * of: it goes in the same step and does not count against the limits.
  */
-export async function saveOfflineEntry(userID: number, kind: OfflineKind, name: string, data: unknown): Promise<boolean> {
+export async function saveOfflineEntry(
+  userID: number,
+  kind: OfflineKind,
+  name: string,
+  data: unknown,
+  options: { bytes?: number; replaces?: string } = {}
+): Promise<boolean> {
   if (!positiveInteger(userID) || !name) return false;
-  const bytes = sizeOf(data);
-  if (bytes > maxEntryBytes) return false;
+  const bytes = options.bytes ?? sizeOf(data);
+  if (!neverEvicted.has(kind) && bytes > maxEntryBytes) return false;
   const key = entryKey(userID, kind, name);
   const meta: OfflineEntryMeta = { key, user_id: userID, kind, name, saved_at: Date.now(), bytes };
   return withBackend(async (store) => {
+    if (neverEvicted.has(kind)) {
+      const replaced = options.replaces ? entryKey(userID, kind, options.replaces) : "";
+      const leaving = new Set([key, replaced]);
+      const others = (await store.list(userID)).filter((entry) => entry.kind === kind && !leaving.has(entry.key));
+      const total = others.reduce((sum, entry) => sum + entry.bytes, bytes);
+      if (others.length >= limits[kind].entries || total > limits[kind].bytes) return false;
+      await store.put({ meta, data }, replaced);
+      return true;
+    }
     await store.put({ meta, data });
     const siblings = (await store.list(userID)).filter((entry) => entry.kind === kind);
     await store.delete(evictionKeys(siblings, limits[kind], key));

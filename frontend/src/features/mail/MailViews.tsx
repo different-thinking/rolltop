@@ -8,6 +8,7 @@ import type { AddToast, DatePrefs, LocationState } from "../../appTypes";
 import { waitForChromeEvent } from "../../chromeEvents";
 import type { AccountMailboxChoice, Bootstrap, Conversation, MailCategorySummary, Mailbox, SwipeAction, SwipePreferences, SyncRun } from "../../types";
 import { Icon } from "../../components/Icon";
+import { EmailAddressText, EmailAddressWarning } from "../../components/EmailAddress";
 import { ListHeader } from "../../components/common";
 import { androidNativeAvailable } from "../../lib/androidNative";
 import { whenPageVisible } from "../../lib/deliver";
@@ -3381,8 +3382,9 @@ function MessageList({
             </span>
             <span className="sender">
               <span className="sender-name">
-                <HighlightedText text={participantText} query={searchQuery} terms={matchTerms} />
+                <EmailAddressText value={participantText} query={searchQuery} terms={matchTerms} />
               </span>
+              <EmailAddressWarning value={showRecipients ? msg.to_addr : msg.from_addr} compact />
               {conversation.count > 1 ? <span className="thread-count">({conversation.count})</span> : null}
             </span>
             <span className={`subject ${rowCategories.length > 0 ? "names-category" : ""}`}>

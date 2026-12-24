@@ -68,6 +68,7 @@ import {
   saveOfflineEntry
 } from "./lib/offlineStore";
 import { forgetComposeRecoveries, retainComposeUser } from "./lib/composeLocal";
+import { newRequestID } from "./lib/requestID";
 
 /** Error thrown for non-2xx API responses after the JSON error payload is decoded. */
 export class ApiError extends Error {
@@ -220,12 +221,6 @@ type MutationRequestOptions = { keepalive?: boolean; requestID?: string };
 
 function requestIDHeader(options: MutationRequestOptions): Record<string, string> {
   return options.requestID ? { "X-Rolltop-Request": options.requestID } : {};
-}
-
-// Not crypto.randomUUID: a browser offers that on HTTPS only, and Rolltop also
-// runs on plain-http home networks.
-function newRequestID(): string {
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 // Every request passes through here so the app's idea of its connection is
@@ -438,13 +433,14 @@ export async function deleteJSONBody<T>(url: string, csrf: string, body: unknown
 }
 
 /** POST multipart form data without forcing a Content-Type boundary. */
-export async function postForm<T>(url: string, csrf: string, body: FormData): Promise<T> {
+export async function postForm<T>(url: string, csrf: string, body: FormData, options: MutationRequestOptions = {}): Promise<T> {
   return parse<T>(
     await trackedFetch(url, {
       method: "POST",
       headers: {
         Accept: "application/json",
-        "X-CSRF-Token": csrf
+        "X-CSRF-Token": csrf,
+        ...requestIDHeader(options)
       },
       body
     })
@@ -1001,10 +997,13 @@ export const api = {
   // Compose sends pure JSON when possible, then switches to multipart only when
   // there are file bodies. Inline files are represented in the JSON payload by
   // stable form field names and Content-ID metadata.
-  send: (csrf: string, form: ComposeForm, attachments: ComposeAttachmentUpload[] = []) => {
+  //
+  // Every send is named, and only an identical message may be sent under the same
+  // name again: the server mails a name once, however often it is asked.
+  send: (csrf: string, form: ComposeForm, attachments: ComposeAttachmentUpload[], options: { requestID: string }) => {
     const payload = composeSendPayload(form);
     if (attachments.length === 0) {
-      return postJSON<ComposeSendResult>("/api/compose", csrf, payload);
+      return postJSON<ComposeSendResult>("/api/compose", csrf, payload, options);
     }
     const body = new FormData();
     body.append("payload", JSON.stringify({
@@ -1019,7 +1018,7 @@ export const api = {
       }))
     }));
     attachments.forEach((attachment) => body.append(attachment.field, attachment.file, attachment.filename));
-    return postForm<ComposeSendResult>("/api/compose", csrf, body);
+    return postForm<ComposeSendResult>("/api/compose", csrf, body, options);
   },
   saveDraft: (csrf: string, form: ComposeForm, attachments: ComposeAttachmentUpload[] = []) => {
     const payload = composeSendPayload(form);

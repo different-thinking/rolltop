@@ -7,9 +7,15 @@ import { api } from "../../api";
 import type { LocationState, Toast } from "../../appTypes";
 import type { ContactAutocomplete, ComposeAttachmentUpload, ComposeExistingAttachment, ComposeForm, ComposeIdentity } from "../../types";
 import { Icon, LogoMark } from "../../components/Icon";
+import { EmailAddressText, EmailAddressWarning } from "../../components/EmailAddress";
 import { formatAddress, splitAddressList } from "../../lib/addresses";
 import { messageFromError } from "../../lib/errors";
 import { isSendChord } from "../../lib/keyboard";
+import { loadCompose, type ComposeStart } from "../../lib/composeLoad";
+import { enqueueMail, keepForEditing, removeQueuedMail } from "../../lib/mailOutbox";
+import { useServerReachable } from "../../lib/offline";
+import { newRequestID } from "../../lib/requestID";
+import { sendUnanswered, sendUnconfirmed } from "./sendFailure";
 import { zipArchiveName, zipFile, zipSupported } from "../../lib/zip";
 import { composeTextFromHTML, convertTextNewlinesToBreaks, textToHTML } from "../../lib/html";
 import { editorSafeContent } from "../../lib/sanitizeHTML";
@@ -68,6 +74,8 @@ type ComposeAttachment = ComposeAttachmentUpload & {
   objectURL?: string;
 };
 
+const noAttachments: ComposeAttachmentUpload[] = [];
+
 /** Floating compose dialog used by the shell for new mail, replies, and forwards. */
 export function ComposeOverlay({
   userID,
@@ -90,24 +98,18 @@ export function ComposeOverlay({
   addToast: (message: string, kind?: Toast["kind"]) => number;
   onClose: () => void;
 }) {
-  const [form, setForm] = useState<ComposeForm | null>(null);
-  const [from, setFrom] = useState("");
-  const [identities, setIdentities] = useState<ComposeIdentity[]>([]);
+  const [start, setStart] = useState<ComposeStart | null>(null);
   const [error, setError] = useState("");
   const [minimized, setMinimized] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    setForm(null);
+    setStart(null);
     setError("");
     setMinimized(false);
-    api
-      .compose(query)
+    loadCompose(userID, query)
       .then((data) => {
-        if (cancelled) return;
-        setForm(data.compose);
-        setFrom(data.compose_from);
-        setIdentities(data.from_identities || []);
+        if (!cancelled) setStart(data);
       })
       .catch((err) => {
         if (!cancelled) setError(messageFromError(err));
@@ -115,18 +117,20 @@ export function ComposeOverlay({
     return () => {
       cancelled = true;
     };
-  }, [query]);
+  }, [query, userID]);
 
   return (
     <div className={`compose-popover ${minimized ? "minimized" : ""}`} role="dialog" aria-label="Compose message">
       {error ? <div className="error">{error}</div> : null}
-      {form ? (
+      {start ? (
         <ComposeBox
           userID={userID}
           csrf={csrf}
-          composeFrom={from}
-          identities={identities}
-          initial={form}
+          composeFrom={start.from}
+          identities={start.identities}
+          initial={start.form}
+          initialAttachments={start.attachments}
+          outboxID={start.outboxID}
           recoveryContext={query || "new"}
           minimized={minimized}
           securityEnabled={securityEnabled}
@@ -178,9 +182,7 @@ export function ComposePage({
   openSecurityUnlock: OpenComposeSecurityUnlock;
   addToast: (message: string, kind?: Toast["kind"]) => number;
 }) {
-  const [form, setForm] = useState<ComposeForm | null>(null);
-  const [from, setFrom] = useState("");
-  const [identities, setIdentities] = useState<ComposeIdentity[]>([]);
+  const [start, setStart] = useState<ComposeStart | null>(null);
   const [error, setError] = useState("");
   // Where this composer was opened from. Replying from a list is a round trip,
   // so finishing means going back to that list rather than to whichever one the
@@ -190,13 +192,9 @@ export function ComposePage({
 
   useEffect(() => {
     let cancelled = false;
-    api
-      .compose(location.search.replace(/^\?/, ""))
+    loadCompose(userID, location.search.replace(/^\?/, ""))
       .then((data) => {
-        if (cancelled) return;
-        setForm(data.compose);
-        setFrom(data.compose_from);
-        setIdentities(data.from_identities || []);
+        if (!cancelled) setStart(data);
       })
       .catch((err) => {
         if (!cancelled) setError(messageFromError(err));
@@ -204,18 +202,20 @@ export function ComposePage({
     return () => {
       cancelled = true;
     };
-  }, [location.search]);
+  }, [location.search, userID]);
 
   return (
     <div className="compose-page">
       {error ? <div className="error">{error}</div> : null}
-      {form ? (
+      {start ? (
         <ComposeBox
           userID={userID}
           csrf={csrf}
-          composeFrom={from}
-          identities={identities}
-          initial={form}
+          composeFrom={start.from}
+          identities={start.identities}
+          initial={start.form}
+          initialAttachments={start.attachments}
+          outboxID={start.outboxID}
           recoveryContext={location.search.replace(/^\?/, "") || "new"}
           securityEnabled={securityEnabled}
           securityPlugins={securityPlugins}
@@ -242,6 +242,8 @@ export function ComposeBox({
   composeFrom,
   identities = [],
   initial,
+  initialAttachments = noAttachments,
+  outboxID = "",
   recoveryContext = "",
   inline = false,
   minimized = false,
@@ -259,6 +261,11 @@ export function ComposeBox({
   composeFrom: string;
   identities?: ComposeIdentity[];
   initial: ComposeForm;
+  /** Files a message out of the outbox already carries. */
+  initialAttachments?: ComposeAttachmentUpload[];
+  /** The waiting message this composer edits; it leaves the outbox once the
+      edited one is sent or queued in its place. */
+  outboxID?: string;
   recoveryContext?: string;
   inline?: boolean;
   minimized?: boolean;
@@ -285,6 +292,11 @@ export function ComposeBox({
   // state, so it is still false for every submit queued before React re-renders,
   // and two of those each reach api.send and mail the message twice.
   const sendInFlight = useRef(false);
+  // The name the message is sent under, and the message it stands for. Pressing
+  // Send again after a lost answer asks the server about the same send; any edit
+  // makes it another message with a name of its own.
+  const submissionRef = useRef({ requestID: "", content: "" });
+  const reachable = useServerReachable();
   const [savingDraft, setSavingDraft] = useState(false);
   const [resizing, setResizing] = useState(false);
   const [attachments, setAttachments] = useState<ComposeAttachment[]>([]);
@@ -365,15 +377,20 @@ export function ComposeBox({
   // if the user later toggles encryption off, since the quote is already present.
   const recoverySensitive = Boolean(initial.pgp_encrypted) || composeSecurity.encrypt;
 
+  useEffect(() => (outboxID ? keepForEditing(outboxID) : undefined), [outboxID]);
+
   useEffect(() => {
     const initialForm = {
       ...initial,
       from_identity_id: initial.from_identity_id || primaryIdentity?.id || 0
     };
-    const initialHTML = composeEditorContent(initialEditorHTML(initial)).innerHTML;
+    const restored = initialAttachments.map(restoreComposeAttachment);
+    const initialContent = composeEditorContent(initialEditorHTML(initial));
+    connectInlineMedia(initialContent.content, restored);
+    const initialHTML = initialContent.innerHTML;
     const baseline = localComposeContent(initialForm, recoverableEditorHTML(initialHTML));
     baselineRef.current = baseline;
-    baselineAttachmentStateRef.current = composeAttachmentStateKey(initialForm, []);
+    baselineAttachmentStateRef.current = composeAttachmentStateKey(initialForm, restored);
     setRecoveryReady(false);
     setPendingRecovery(null);
     setDirty(false);
@@ -382,7 +399,7 @@ export function ComposeBox({
     setShowBcc(Boolean(initial.bcc));
     setAttachments((current) => {
       revokeAttachmentObjectURLs(current);
-      return [];
+      return restored;
     });
     attachmentGeneration.current += 1;
     setZipOffer(null);
@@ -409,7 +426,7 @@ export function ComposeBox({
       clearComposeRecovery(userID, localComposeContext);
     }
     setRecoveryReady(true);
-  }, [initial, localComposeContext, primaryIdentity?.id, userID]);
+  }, [initial, initialAttachments, localComposeContext, primaryIdentity?.id, userID]);
 
   useEffect(() => {
     setTemplates(loadComposeTemplates(userID));
@@ -890,19 +907,24 @@ export function ComposeBox({
       archive_after_send: archiveOnSend.current && canSendAndArchive
     };
     let sent = false;
+    let prepared: Awaited<ReturnType<typeof composeSecurity.prepareSubmitForm>> | null = null;
+    const content = JSON.stringify([nextForm, composeSecurity.active, composeSecurity.encrypt, uploadAttachments.map((attachment) => [attachment.id, attachment.size])]);
+    if (submissionRef.current.content !== content) submissionRef.current = { requestID: newRequestID(), content };
+    const { requestID } = submissionRef.current;
     setSending(true);
     if (composeSecurity.active) {
       composeSecurity.setTransform({ active: true, phase: "plaintext", ciphertext: "" });
       await waitForFrame();
     }
     try {
-      const prepared = await composeSecurity.prepareSubmitForm(nextForm, uploadAttachments, (ciphertext) => {
+      prepared = await composeSecurity.prepareSubmitForm(nextForm, uploadAttachments, (ciphertext) => {
         composeSecurity.setTransform({ active: true, phase: "ciphertext", ciphertext });
       });
       if (composeSecurity.active) await delay(520);
-      const result = await api.send(csrf, prepared.form, prepared.attachments);
+      const result = await api.send(csrf, prepared.form, prepared.attachments, { requestID });
       sent = true;
       clearLocalComposeRecovery();
+      if (outboxID) await removeQueuedMail(userID, outboxID);
       // The move is reported rather than assumed: an account with no Archive
       // folder chosen, or a conversation already filed in one, sends the reply
       // and leaves the message where it is.
@@ -919,13 +941,41 @@ export function ComposeBox({
       }
       onSent({ archived: Boolean(result.archived_mailbox) });
     } catch (err) {
-      addToast(messageFromError(err), "error");
+      if (sent) {
+        // The message has gone; only its waiting copy could not be cleared up.
+        addToast(messageFromError(err), "error");
+      } else if (prepared && sendUnanswered(err)) {
+        sent = await keepInOutbox(requestID, prepared.form, prepared.attachments);
+      } else {
+        // The next press of Send is the reader's answer to "it may have arrived".
+        if (sendUnconfirmed(err)) submissionRef.current = { requestID: "", content: "" };
+        addToast(messageFromError(err), "error");
+      }
     } finally {
       sendInFlight.current = false;
       archiveOnSend.current = false;
       if (!sent) composeSecurity.setTransform({ active: false, phase: "plaintext", ciphertext: "" });
       setSending(false);
     }
+  }
+
+  /** keepInOutbox queues a message the server gave no answer to. It goes under the
+   * name it was just sent with, because it may have arrived all the same. */
+  async function keepInOutbox(requestID: string, prepared: ComposeForm, files: ComposeAttachmentUpload[]): Promise<boolean> {
+    // The same rule as for the recovery copy: decrypted text is not written to
+    // this device, and only the encrypted form of such a message is.
+    if (recoverySensitive && !prepared.pgp_encrypted) {
+      addToast("No connection. This message quotes encrypted mail, so it is not kept on this device. Leave it open and send it again once you are online.", "error");
+      return false;
+    }
+    if (!(await enqueueMail(userID, { requestID, form: prepared, attachments: files, replaces: outboxID }))) {
+      addToast("No connection, and this browser has no room for the message in the outbox. Leave it open and send it again once you are online.", "error");
+      return false;
+    }
+    clearLocalComposeRecovery();
+    addToast("The server could not be reached. Your message is in the outbox and goes out as soon as you are back online.");
+    onSent({ archived: false });
+    return true;
   }
 
   async function saveDraft() {
@@ -988,6 +1038,12 @@ export function ComposeBox({
         </div>
       ) : null}
       <div className="compose-scroll-region">
+        {!reachable && !(recoverySensitive && !composeSecurity.encrypt) ? (
+          <div className="compose-offline-note" role="status">
+            <Icon name="offline" />
+            <span>You are offline. A message you send waits in the outbox until you are back online.</span>
+          </div>
+        ) : null}
         {pendingRecovery ? (
           <div className="compose-recovery-banner" role="status">
             <Icon name="draft" />
@@ -1473,7 +1529,7 @@ function initialEditorHTML(initial: ComposeForm): string {
 function composeLocalContext(context: string, initial: ComposeForm, inline: boolean): string {
   const query = context.replace(/^\?/, "").trim();
   const params = new URLSearchParams(query);
-  for (const key of ["draft", "reply", "reply_all", "forward", "forward_attachment", "android_share"]) {
+  for (const key of ["outbox", "draft", "reply", "reply_all", "forward", "forward_attachment", "android_share"]) {
     const value = params.get(key);
     if (value) return `${key}:${value}`;
   }
@@ -1485,7 +1541,7 @@ function composeLocalContext(context: string, initial: ComposeForm, inline: bool
 function explicitServerComposeContext(context: string, initial: ComposeForm): boolean {
   if (initial.draft_message_id > 0 || initial.in_reply_to_id > 0) return true;
   const params = new URLSearchParams(context.replace(/^\?/, ""));
-  return ["draft", "reply", "reply_all", "forward", "forward_attachment"].some((key) => params.has(key));
+  return ["outbox", "draft", "reply", "reply_all", "forward", "forward_attachment"].some((key) => params.has(key));
 }
 
 function localComposeContent(form: ComposeForm, html: string): LocalComposeContent {
@@ -1601,6 +1657,24 @@ function stripLeadingBreaks(html: string): string {
  * body. Both focus without scrolling: a popover must not yank the page, and the
  * thread view scrolls its own composer into view.
  */
+/** restoreComposeAttachment takes a file back out of the outbox. It keeps the
+ * Content-ID the message's text refers to. */
+function restoreComposeAttachment(upload: ComposeAttachmentUpload): ComposeAttachment {
+  return { ...upload, id: randomAttachmentID(), objectURL: upload.inline ? URL.createObjectURL(upload.file) : undefined };
+}
+
+/** connectInlineMedia undoes what prepareComposeHTML did to inline pictures. */
+function connectInlineMedia(root: ParentNode, attachments: ComposeAttachment[]) {
+  root.querySelectorAll<HTMLElement>("img[src^='cid:'], video[src^='cid:']").forEach((node) => {
+    const contentID = (node.getAttribute("src") || "").slice("cid:".length);
+    const attachment = attachments.find((candidate) => candidate.inline && candidate.content_id === contentID);
+    if (!attachment?.objectURL) return;
+    node.setAttribute("src", attachment.objectURL);
+    node.setAttribute("data-compose-attachment-id", attachment.id);
+    node.classList.add("compose-inline-media");
+  });
+}
+
 function placeInitialCaret(editor: HTMLDivElement, focusWithoutMarker = false) {
   const marker = editor.querySelector<HTMLElement>("[data-compose-caret-start]");
   if (!marker && !focusWithoutMarker) return;
@@ -1913,7 +1987,8 @@ function RecipientInput({
         <div className="recipient-chip-list">
           {recipients.map((recipient, index) => (
             <span className={`recipient-chip ${recipient.valid ? "" : "invalid"}`} key={`${recipient.emailKey || recipient.raw.toLowerCase()}:${index}`} title={recipient.valid ? recipient.email : "Invalid email address"}>
-              <span>{recipient.name || recipient.email || recipient.raw}</span>
+              <span><EmailAddressText value={recipient.name || recipient.email || recipient.raw} /></span>
+              <EmailAddressWarning value={recipient.raw} compact />
               <button type="button" title={`Remove ${recipient.name || recipient.email || "recipient"}`} aria-label={`Remove ${recipient.name || recipient.email || "recipient"}`} onClick={() => removeRecipient(index)}>
                 <Icon name="close" />
               </button>
@@ -1963,8 +2038,8 @@ function RecipientInput({
               }}
             >
               {contact.iconURL ? <img src={contact.iconURL} alt="" /> : <span>{(contact.name || contact.email).slice(0, 1).toUpperCase()}</span>}
-              <strong>{contact.name || contact.email}</strong>
-              <small>{contact.email}</small>
+              <strong><EmailAddressText value={contact.name || contact.email} /></strong>
+              <small><EmailAddressText value={contact.email} /></small>
             </button>
           ))}
           {nativeAvailable && nativeAccess === "permission_required" ? (

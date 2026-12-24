@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"syscall"
 
 	"rolltop/backend/googletoken"
@@ -74,6 +75,11 @@ func ClassifyRemoteError(err error) RemoteErrorKind {
 		errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) ||
 		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.EHOSTUNREACH) ||
 		errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.ETIMEDOUT) {
+		return RemoteErrorTransient
+	}
+	// go-imap keeps the error of a command whose connection went away to itself,
+	// so only its text is left to go by.
+	if text := err.Error(); strings.Contains(text, "imap: connection closed") || strings.Contains(text, "disconnected while idling") {
 		return RemoteErrorTransient
 	}
 	return RemoteErrorOther

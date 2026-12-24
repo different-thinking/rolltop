@@ -15,7 +15,9 @@ import { folderTree, folderTreeUnreadCount, nodeContainsMailbox, type FolderNode
 import { messageCountLabel } from "../../lib/format";
 import { shouldIgnoreMailShortcut } from "../../lib/keyboard";
 import { promptInstall, useInstallMenu, useInstallOffer } from "../../lib/installPrompt";
+import { loadMailOutbox } from "../../lib/mailOutbox";
 import { useServerReachable } from "../../lib/offline";
+import { OutboxSidebarItem } from "./OutboxSidebarItem";
 import { calendarFilePath, mailRoute, mailRouteView, mailURL, organizerRoute, organizerURL, searchRoute, searchURL, currentLocation } from "../../lib/routes";
 import type { OrganizerRoute } from "../../lib/routes";
 import { maxSidebarShortcuts, useSidebarShortcuts } from "../../lib/sidebarShortcuts";
@@ -687,7 +689,7 @@ function OfflineBanner() {
       <Icon name="offline" weight="duotone" />
       <div>
         <strong>Offline</strong>
-        <span>Showing saved mail and calendar. New mail, moves, replies and calendar changes need a connection.</span>
+        <span>Showing saved mail and calendar. Messages you send wait in the outbox. New mail, moves and calendar changes need a connection.</span>
       </div>
     </section>
   );
@@ -869,6 +871,8 @@ function Topbar({
 
   async function menuLogout() {
     closeAccountMenu();
+    const unsent = (await loadMailOutbox(user.id)).length;
+    if (unsent > 0 && !window.confirm(`${unsent === 1 ? "A message in your outbox has" : `${unsent} messages in your outbox have`} not been sent. They stay on this device until you sign in here again, and are deleted if somebody else signs in first. Log out anyway?`)) return;
     await logout();
   }
 
@@ -1400,6 +1404,10 @@ function Sidebar({
         Compose
       </a>
       <div className="sidebar-scroll">
+        <OutboxSidebarItem userID={userID} openCompose={(query) => {
+          onClose();
+          openCompose(query);
+        }} />
         {namedLists.map((entry, index) => {
           const category = entry.category;
           const dropping = category ? dropCategory === category.name || touchDropCategory === category.name : false;
