@@ -1402,7 +1402,7 @@ func (s *Server) threadViewsForMessagePeek(ctx context.Context, cu currentUser, 
 		return nil, msg, err
 	}
 	threadViews := make([]threadMessageView, 0, len(threadMessages))
-	previousBodies := make([]string, 0, len(threadMessages))
+	var previousCards threadCards
 	if timing != nil {
 		stop = timing.measure(&timing.hydrateSetup)
 	}
@@ -1548,7 +1548,7 @@ func (s *Server) threadViewsForMessagePeek(ctx context.Context, cu currentUser, 
 		displayMsg := threadMsg
 		displayMsg.BodyHTML = sourceHTML
 		displayMsg.BodyText = sourceText
-		displayHTML, displayText, hiddenQuoted := clippedEmailBody(sourceHTML, sourceText, previousBodies)
+		displayHTML, displayText, hiddenQuoted := previousCards.clip(sourceHTML, sourceText)
 		remoteImages := remoteImageBlockingEnabled && hasRemoteImages(sourceHTML)
 		imagesAllowed := showImages || !remoteImageBlockingEnabled
 		// The reader trusted a sender, and all that names one is the From line.
@@ -1616,7 +1616,7 @@ func (s *Server) threadViewsForMessagePeek(ctx context.Context, cu currentUser, 
 			FolderCopyIDs:            collapse.FolderCopyIDs[threadMsg.ID],
 			HasCalendar:              s.messageCarriesCalendar(ctx, cu.User.ID, threadMsg, allAttachments, expanded),
 		})
-		previousBodies = append(previousBodies, sourceText)
+		previousCards.add(sourceHTML, sourceText)
 		if threadMsg.ID == msg.ID {
 			msg = displayMsg
 		}

@@ -19,10 +19,180 @@ type normalizedLine struct {
 	original int
 }
 
-// clippedEmailBody chooses the visible body for a thread card. It clips ordinary
-// quoted replies, preserves forwarded-message content, and can prefer text over
-// HTML when clipped HTML would show only an attribution stub.
-func clippedEmailBody(bodyHTML, bodyText string, previousBodies []string) (string, string, bool) {
+// threadCards collects what the cards above the one being drawn already show, so
+// a quote can be checked against it. Comparing means normalizing a whole body,
+// and every later card asks again, so each card is normalized once and only if a
+// quote below it asks.
+type threadCards struct {
+	texts []string
+	cards []*threadCard
+}
+
+type threadCard struct {
+	html, text string
+	contents   []string
+	normalized bool
+}
+
+// add records the full body of one drawn card. Both parts count: a client quotes
+// the one it rendered, and the two are often worded or wrapped differently.
+func (t *threadCards) add(bodyHTML, bodyText string) {
+	t.texts = append(t.texts, bodyText)
+	t.cards = append(t.cards, &threadCard{html: bodyHTML, text: bodyText})
+}
+
+func (c *threadCard) quoteContents() []string {
+	if !c.normalized {
+		c.normalized = true
+		c.contents = append(c.contents, normalizedQuoteContent(c.text))
+		if strings.TrimSpace(c.html) != "" {
+			c.contents = append(c.contents, normalizedQuoteContent(visibleTextFromHTML(c.html)))
+		}
+		c.html, c.text = "", ""
+	}
+	return c.contents
+}
+
+// shows reports whether an earlier card already carries all of a quote.
+func (t *threadCards) shows(quote string) bool {
+	content := normalizedQuoteContent(quote)
+	if content == "" {
+		return false
+	}
+	// The card just above is the one usually quoted.
+	for i := len(t.cards) - 1; i >= 0; i-- {
+		for _, previous := range t.cards[i].quoteContents() {
+			if strings.Contains(previous, content) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// clip folds quotes only when their content is already available in an earlier
+// card. A quote marker alone does not prove the reader has the original message:
+// Outlook forwards use the same boundary as replies, and a reply can quote mail
+// this account never received.
+func (t *threadCards) clip(bodyHTML, bodyText string) (string, string, bool) {
+	displayHTML, displayText, hidden := candidateClippedEmailBody(bodyHTML, bodyText, t.texts)
+	if !hidden {
+		return bodyHTML, bodyText, false
+	}
+	var omitted []string
+	if displayHTML != "" {
+		source := strings.TrimSpace(strings.ReplaceAll(bodyHTML, "\x00", ""))
+		if !strings.HasPrefix(source, displayHTML) {
+			return bodyHTML, bodyText, false
+		}
+		quote := visibleTextFromHTML(source[len(displayHTML):])
+		if strings.TrimSpace(quote) == "" {
+			return bodyHTML, bodyText, false
+		}
+		omitted = []string{quote}
+	} else {
+		start := strings.Index(bodyText, displayText)
+		if start < 0 || displayText == "" {
+			return bodyHTML, bodyText, false
+		}
+		omitted = []string{bodyText[:start], bodyText[start+len(displayText):]}
+	}
+	for _, quote := range omitted {
+		if strings.TrimSpace(quote) != "" && !t.shows(quote) {
+			return bodyHTML, bodyText, false
+		}
+	}
+	return displayHTML, displayText, true
+}
+
+// normalizedQuoteContent reduces a body to its words and leaves out the lines a
+// mail client adds around a quote, which the original does not contain.
+func normalizedQuoteContent(body string) string {
+	lines := splitBodyLines(body)
+	for i := range lines {
+		lines[i] = normalizeBodyLine(lines[i])
+	}
+	content := make([]string, 0, len(lines))
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		if isQuoteIntroductionLine(line) || isDividerLine(line) || quoteMarkerNames[strings.Trim(line, "-_: ")] {
+			continue
+		}
+		if end := quotedHeaderBlockEnd(lines, i); end > i {
+			i = end - 1
+			continue
+		}
+		// Plain-text clients often wrap the date and sender onto separate lines.
+		if strings.HasPrefix(line, "on ") || strings.HasPrefix(line, "am ") {
+			attribution := line
+			for j := i + 1; j < len(lines) && j <= i+3; j++ {
+				attribution += " " + lines[j]
+				if isQuoteIntroductionLine(attribution) {
+					i = j
+					line = ""
+					break
+				}
+			}
+		}
+		content = append(content, line)
+	}
+	return strings.Join(strings.Fields(strings.Join(content, " ")), " ")
+}
+
+var quoteMarkerNames = map[string]bool{
+	"forwarded message":                     true,
+	"begin forwarded message":               true,
+	"original message":                      true,
+	"weitergeleitete nachricht":             true,
+	"anfang der weitergeleiteten nachricht": true,
+	"ursprüngliche nachricht":               true,
+	"originalnachricht":                     true,
+}
+
+// isQuoteIntroductionLine recognises the line a client writes above a quote, in
+// English and in German ("Am 3. Nov. 2026 um 10:12 schrieb Alice:"). A German
+// one has to be the whole line: "schrieb" is an ordinary word in a sentence.
+func isQuoteIntroductionLine(line string) bool {
+	if isReplyAttributionLine(line) {
+		return true
+	}
+	return strings.HasPrefix(line, "am ") && strings.HasSuffix(line, ":") &&
+		strings.Contains(line, " schrieb ") && len([]rune(line)) <= 300
+}
+
+var quotedHeaderNames = []string{
+	"from:", "sent:", "date:", "to:", "cc:", "subject:",
+	"von:", "gesendet:", "datum:", "an:", "betreff:",
+}
+
+// quotedHeaderBlockEnd returns the line after the header lines of a quoted mail
+// starting at start, or start when there are none. A single one is a line of
+// text that happens to begin with such a word.
+func quotedHeaderBlockEnd(lines []string, start int) int {
+	end, found := start, 0
+	for end < len(lines) {
+		header := false
+		for _, name := range quotedHeaderNames {
+			if strings.HasPrefix(lines[end], name) {
+				header = true
+				break
+			}
+		}
+		if !header {
+			break
+		}
+		found++
+		end++
+	}
+	if found < 2 {
+		return start
+	}
+	return end
+}
+
+// Find conventional quote boundaries before checking whether the hidden text
+// really duplicates a previous message.
+func candidateClippedEmailBody(bodyHTML, bodyText string, previousBodies []string) (string, string, bool) {
 	displayText, textHidden := clipTextQuote(bodyText, previousBodies)
 	displayHTML, htmlHidden := clipHTMLQuote(bodyHTML)
 	if strings.TrimSpace(bodyHTML) == "" {
@@ -85,18 +255,14 @@ func isAttributionOnlyPreview(value string) bool {
 	return strings.HasSuffix(lower, " wrote:") && len([]rune(lower)) <= 180
 }
 
-// clipHTMLQuote removes common HTML quote containers only when there is enough
-// original content before the cut and the surrounding content does not look like a
-// forwarded message that should remain visible.
+// clipHTMLQuote finds common HTML quote containers after original content.
+// threadCards.clip checks the omitted text before accepting this boundary.
 func clipHTMLQuote(bodyHTML string) (string, bool) {
 	bodyHTML = strings.ReplaceAll(bodyHTML, "\x00", "")
 	if strings.TrimSpace(bodyHTML) == "" {
 		return bodyHTML, false
 	}
 	lower := strings.ToLower(bodyHTML)
-	if htmlContainsForwardedMessage(lower) {
-		return bodyHTML, false
-	}
 	markers := []string{
 		`class="gmail_quote`,
 		`class='gmail_quote`,
@@ -125,9 +291,6 @@ func clipHTMLQuote(bodyHTML string) (string, bool) {
 				cut = tagStart
 			}
 		}
-		if preservesForwardedHTMLSection(marker, bodyHTML, cut) {
-			continue
-		}
 		if !hasSubstantialPrefix(bodyHTML[:cut]) {
 			continue
 		}
@@ -139,24 +302,6 @@ func clipHTMLQuote(bodyHTML string) (string, bool) {
 		return bodyHTML, false
 	}
 	return strings.TrimSpace(bodyHTML[:best]), true
-}
-
-func preservesForwardedHTMLSection(marker, bodyHTML string, cut int) bool {
-	switch marker {
-	case `<blockquote`, `type="cite"`, `type='cite'`, `class="gmail_quote`, `class='gmail_quote`, `class="yahoo_quoted`, `class='yahoo_quoted`, `id="yahoo_quoted`, `id='yahoo_quoted`:
-	default:
-		return false
-	}
-	start := cut - 1000
-	if start < 0 {
-		start = 0
-	}
-	end := cut + 4000
-	if end > len(bodyHTML) {
-		end = len(bodyHTML)
-	}
-	nearbyText := strings.ToLower(cleanSnippetText(bodyHTML[start:end], 4000))
-	return strings.Contains(nearbyText, "forwarded message") || strings.Contains(nearbyText, "begin forwarded message")
 }
 
 func htmlContainsForwardedMessage(lowerHTML string) bool {
