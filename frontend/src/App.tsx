@@ -36,6 +36,7 @@ import { embeddedBootstrap } from "./lib/startup";
 import { appViews, emptyRuntimePlugins, loadRuntimePlugins, type RuntimePlugins } from "./plugins/runtime";
 import { emptySecurityUnlockState, securityUnlockPlugin } from "./plugins/securityUnlock";
 import { useCalendarOutboxFlush } from "./features/calendar/useCalendarOutboxFlush";
+import { useMailOutboxFlush } from "./features/compose/useMailOutboxFlush";
 import { reminderBody } from "./lib/calendarReminders";
 import {
   anyNotificationTopic,
@@ -1175,9 +1176,10 @@ export default function App() {
     setComposeOverlayQuery(query.replace(/^\?/, ""));
   }, []);
 
-  // Events entered offline are sent the moment the server is back, whatever
-  // view is open; the calendar only draws them while they wait.
+  // Events entered and mail sent offline go the moment the server is back,
+  // whatever view is open; the calendar and the sidebar only draw them.
   useCalendarOutboxFlush(bootstrap?.user?.id || 0, bootstrap?.csrf || "", addToast);
+  useMailOutboxFlush(bootstrap?.user?.id || 0, bootstrap?.csrf || "", addToast);
 
   const unlockPlugin = securityUnlockPlugin(runtimePlugins.all);
   const pluginViews = useMemo(

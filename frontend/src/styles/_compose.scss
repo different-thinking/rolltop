@@ -561,6 +561,17 @@
   padding: 0 14px 10px;
 }
 
+.compose-offline-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-size: 13px;
+}
+
 .compose-recovery-banner {
   min-height: 48px;
   display: grid;
