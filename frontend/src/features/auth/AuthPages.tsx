@@ -84,12 +84,15 @@ export function LoginPage({
   csrf,
   authProviders,
   secondFactorPending,
+  endOpenSession,
   onReady,
   navigate
 }: {
   csrf: string;
   authProviders: AuthProvider[];
   secondFactorPending: boolean;
+  /** Set after a sign-out the server did not hear of: its session is still open. */
+  endOpenSession: (() => Promise<void>) | null;
   onReady: () => Promise<Bootstrap | null>;
   navigate: (url: string) => void;
 }) {
@@ -125,6 +128,12 @@ export function LoginPage({
       <form className="panel" onSubmit={submit}>
         <h1>Sign in</h1>
         {error ? <div className="error">{error}</div> : null}
+        {endOpenSession ? (
+          <div className="error" role="alert">
+            <p>Your mail is gone from this page, but the server could not be reached to end your session. Until it ends, reloading this page with a connection opens your mail again.</p>
+            <button className="secondary" type="button" onClick={() => void endOpenSession().catch((err) => setError(messageFromError(err)))}>End the session</button>
+          </div>
+        ) : null}
         <div>
           <label>Email</label>
           <input type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} required />

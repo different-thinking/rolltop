@@ -2,7 +2,7 @@
 // toast lifecycle, server-sent events, browser-history navigation, and the compose overlay.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "./api";
+import { ApiError, api } from "./api";
 import { notifyChromeEvent } from "./chromeEvents";
 import type { Bootstrap, ChromeEvent, FrontendPluginDefinition, SyncRun, ThemeDefinition } from "./types";
 import type { LocationState, MailCategoryTarget, MessageTransferAction, MoveTarget, SecurityUnlockState, Toast, ToastCommitReason, ToastUndo } from "./appTypes";
@@ -246,6 +246,16 @@ async function unsubscribeWebPush(csrf: string) {
  * compose overlay. Feature views stay below RouteView so they can be remounted
  * by URL changes without taking the shell state with them.
  */
+/** endSession ends this browser's session on the server. A refused token is an
+ * answer too: the session this page belongs to is gone, ended in another tab. */
+async function endSession(csrf: string): Promise<void> {
+  try {
+    await api.logout(csrf);
+  } catch (err) {
+    if (!(err instanceof ApiError && err.status === 403)) throw err;
+  }
+}
+
 export default function App() {
   const [location, setLocation] = useState<LocationState>(() => currentLocation());
   const [bootstrap, setBootstrap] = useState<Bootstrap | null>(() => {
@@ -256,6 +266,8 @@ export default function App() {
   const [runtimePlugins, setRuntimePlugins] = useState<RuntimePlugins>(() => emptyRuntimePlugins());
   const [bootError, setBootError] = useState("");
   const [toasts, setToasts] = useState<Toast[]>([]);
+  // The last sign-out did not reach the server.
+  const [sessionLeftOpen, setSessionLeftOpen] = useState(false);
   const [hiddenMessageIDs, setHiddenMessageIDs] = useState<Set<number>>(() => new Set());
   const [composeOverlayQuery, setComposeOverlayQuery] = useState<string | null>(null);
   const toastSeq = useRef(1);
@@ -518,6 +530,7 @@ export default function App() {
       return;
     }
     if (!bootstrap.user) return;
+    setSessionLeftOpen(false);
     // Whatever page signing in ended on, a file the app handed over goes first.
     const landing = takeSignInLanding();
     if (landing) {
@@ -1154,7 +1167,11 @@ export default function App() {
     await Promise.allSettled(cleanup);
     const userID = bootstrap.user?.id;
     try {
-      await api.logout(csrf);
+      await endSession(csrf);
+      setSessionLeftOpen(false);
+    } catch {
+      // Said on the sign-in page, where it stays until the session is ended.
+      setSessionLeftOpen(true);
     } finally {
       // Tear down the local session whether or not the server round trip
       // succeeded: a network error must not leave the user in a half-signed-out
@@ -1171,6 +1188,11 @@ export default function App() {
       navigate("/login");
     }
   }, [applySecurityUnlock, bootstrap?.csrf, bootstrap?.user, navigate]);
+
+  const endOpenSession = useCallback(async () => {
+    await endSession(bootstrap?.csrf || "");
+    setSessionLeftOpen(false);
+  }, [bootstrap?.csrf]);
 
   const openCompose = useCallback((query = "") => {
     setComposeOverlayQuery(query.replace(/^\?/, ""));
@@ -1207,7 +1229,7 @@ export default function App() {
         ) : location.path === "/reset-password" ? (
           <PasswordResetPage csrf={bootstrap.csrf} token={new URLSearchParams(location.search).get("token") || ""} onReady={refreshBootstrap} navigate={navigate} />
         ) : (
-          <LoginPage csrf={bootstrap.csrf} authProviders={bootstrap.auth_providers || []} secondFactorPending={Boolean(bootstrap.second_factor_pending)} onReady={refreshBootstrap} navigate={navigate} />
+          <LoginPage csrf={bootstrap.csrf} authProviders={bootstrap.auth_providers || []} secondFactorPending={Boolean(bootstrap.second_factor_pending)} endOpenSession={sessionLeftOpen ? endOpenSession : null} onReady={refreshBootstrap} navigate={navigate} />
         )}
         <ToastStack toasts={toasts} onDismiss={removeToast} />
       </>
