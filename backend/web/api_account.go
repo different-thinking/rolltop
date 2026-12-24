@@ -221,6 +221,8 @@ func (s *Server) apiIMAPAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.clearComposeIdentityCache(cu.User.ID)
+	// Its folders may have failed over exactly what was just corrected.
+	s.syncer.RetryMailboxesNow(cu.User.ID, account.ID)
 	writeJSON(w, map[string]any{"ok": true, "account": apiAccountFromStore(account)})
 }
 

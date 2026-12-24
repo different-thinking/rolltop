@@ -10,6 +10,8 @@ package syncer_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -595,5 +597,80 @@ func TestOnlyAnUnreachableAccountIsReportedAsFailing(t *testing.T) {
 	delete(h.fetcher.statusErrByMailbox, "inbox")
 	if run := h.sync(t, "INBOX"); run.Status != "ok" || run.Error != "" {
 		t.Fatalf("run status=%q text=%q, want no folder pause left behind by an account failure", run.Status, run.Error)
+	}
+}
+
+func TestServerThatHangsUpIsNotAskedForEveryFolder(t *testing.T) {
+	h := newIsolationHarness(t)
+	var outcomes []error
+	h.service.AccountSyncOutcome = func(_, _ int64, err error) { outcomes = append(outcomes, err) }
+	folders := make([]string, 8)
+	h.fetcher.mailboxes = nil
+	for index := range folders {
+		folders[index] = fmt.Sprintf("Folder %d", index)
+		h.fetcher.mailboxes = append(h.fetcher.mailboxes, syncer.MailboxInfo{Name: folders[index]})
+		h.fetcher.statusErrByMailbox[strings.ToLower(folders[index])] = io.ErrUnexpectedEOF
+	}
+
+	// All of them in one turn, and then each in a job of its own as the runner
+	// does it.
+	if _, err := h.service.SyncUserMailboxes(h.ctx, h.user.ID, folders); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("turn error = %v, want the lost connection", err)
+	}
+	for _, folder := range folders {
+		h.sync(t, folder)
+	}
+	if got := len(h.fetcher.statusCalls); got != 3 {
+		t.Fatalf("server was asked %d times, want 3", got)
+	}
+	if len(outcomes) != 1 || !errors.Is(outcomes[0], io.ErrUnexpectedEOF) {
+		t.Fatalf("outcomes = %v, want the account reported as failing once", outcomes)
+	}
+
+	clear(h.fetcher.statusErrByMailbox)
+	h.service.RetryMailboxesNow(h.user.ID, h.account.ID)
+	if run := h.sync(t, folders...); run.Status != "ok" || run.Error != "" {
+		t.Fatalf("run after the outage = %s %q", run.Status, run.Error)
+	}
+}
+
+func TestRunThatEndsEarlyStillNamesItsFailedFolder(t *testing.T) {
+	h := newIsolationHarness(t)
+	h.fetcher.messages[h.user.ID] = []syncer.FetchedMessage{testFetchedMessage("Archive/2025", 1, "archive")}
+	h.fetcher.uidValidityByMailbox = map[string]uint32{"archive/2025": 1}
+	h.sync(t, "Archive/2025")
+
+	// A folder that was renumbered is left to the recovery worker, and the turn
+	// ends there.
+	h.service.DeferMailboxGenerationRebuilds = true
+	h.fetcher.uidValidityByMailbox["archive/2025"] = 2
+	h.fetcher.statusErrByMailbox["inbox"] = errors.New("NO mailbox is locked")
+	if run := h.sync(t, "INBOX", "Archive/2025"); run.Status != "failed" || !strings.Contains(run.Error, "INBOX: ") {
+		t.Fatalf("run = %s %q, want the failed folder named", run.Status, run.Error)
+	}
+}
+
+func TestChangeTheServerReportsEndsTheInboxPause(t *testing.T) {
+	h := newIsolationHarness(t)
+	h.fetcher.statusErrByMailbox["inbox"] = errors.New("provider throttled")
+	h.sync(t, "INBOX")
+	delete(h.fetcher.statusErrByMailbox, "inbox")
+	h.fetcher.messages[h.user.ID] = []syncer.FetchedMessage{testFetchedMessage("INBOX", 1, "arrived while waiting")}
+
+	ctx, cancel := context.WithCancel(h.ctx)
+	runner := syncer.NewRunnerWithContext(ctx, h.service)
+	defer func() {
+		cancel()
+		for deadline := time.Now().Add(10 * time.Second); runner.IsRunning(h.user.ID) && time.Now().Before(deadline); {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	if !runner.QueueWatchedMailbox(h.user.ID, h.account.ID, "INBOX") {
+		t.Fatal("the reported change was not queued")
+	}
+	for deadline := time.Now().Add(10 * time.Second); h.localMessageCount(t, "INBOX") != 1; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the new mail waited for the inbox's next attempt")
+		}
 	}
 }

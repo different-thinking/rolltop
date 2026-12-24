@@ -2,6 +2,7 @@ package syncer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -173,6 +174,7 @@ func TestBoundedGenerationRecoveryDoesNotLetDeferredInboxStarveNextBatch(t *test
 		releaseHealthy:    make(chan struct{}),
 	}
 	service := &Service{Store: db, Blobs: blob.New(dir), Fetcher: fetcher}
+	service.recordMailboxSyncFailure(user.ID, recoveryAccount.ID, recoveryMailbox.Name, errors.New("refused earlier"))
 	runner := NewRunnerWithContext(ctx, service)
 	runner.rebuildRecoveryInterval = time.Hour
 	nextAttemptObserved := make(chan bool, 1)
@@ -214,6 +216,9 @@ func TestBoundedGenerationRecoveryDoesNotLetDeferredInboxStarveNextBatch(t *test
 	// rescan arrives, and only a broken fairness rule makes it run out.
 	case <-time.After(waitForRecoveryPass):
 		t.Fatal("bounded recovery did not release and rescan pending work")
+	}
+	if wait, _ := service.mailboxSyncWait(user.ID, recoveryAccount.ID, recoveryMailbox.Name); wait > 0 {
+		t.Fatalf("the folder still waits %s although the server just answered for it", wait)
 	}
 	select {
 	case <-fetcher.healthyStarted:

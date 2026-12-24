@@ -51,6 +51,27 @@ type mailboxBackoffState struct {
 	lastError   string
 }
 
+const (
+	// lostConnectionFolders is how many folders in a row may lose their
+	// connection before the server is what is failing. A folder is synced in a
+	// job of its own, so without a limit a server that takes the login and then
+	// hangs up is logged in to once per folder.
+	lostConnectionFolders = 3
+	// lostConnectionPause is how long the account's folders then wait. It only
+	// has to outlast the jobs still queued behind the third one.
+	lostConnectionPause = 5 * time.Minute
+)
+
+type mailboxAccountKey struct{ userID, accountID int64 }
+
+// lostConnections counts the folders of one account that lost their connection
+// since the server last answered for any of them.
+type lostConnections struct {
+	folders     map[string]bool
+	pausedUntil time.Time
+	lastError   string
+}
+
 func newMailboxBackoffKey(userID, accountID int64, mailbox string) mailboxBackoffKey {
 	return mailboxBackoffKey{userID: userID, accountID: accountID, mailbox: strings.ToLower(strings.TrimSpace(mailbox))}
 }
@@ -60,21 +81,56 @@ func newMailboxBackoffKey(userID, accountID int64, mailbox string) mailboxBackof
 func (s *Service) mailboxSyncWait(userID, accountID int64, mailbox string) (time.Duration, string) {
 	s.mailboxBackoffMu.Lock()
 	defer s.mailboxBackoffMu.Unlock()
-	state, ok := s.mailboxBackoff[newMailboxBackoffKey(userID, accountID, mailbox)]
-	if !ok {
-		return 0, ""
+	state := s.mailboxBackoff[newMailboxBackoffKey(userID, accountID, mailbox)]
+	wait, reason := time.Until(state.nextAttempt), state.lastError
+	if lost, ok := s.lostConnections[mailboxAccountKey{userID, accountID}]; ok {
+		if pause := time.Until(lost.pausedUntil); pause > wait {
+			wait, reason = pause, lost.lastError
+		}
 	}
-	wait := time.Until(state.nextAttempt)
 	if wait <= 0 {
 		return 0, ""
 	}
-	return wait, state.lastError
+	return wait, reason
 }
 
 func (s *Service) recordMailboxSyncSuccess(userID, accountID int64, mailbox string) {
 	s.mailboxBackoffMu.Lock()
 	defer s.mailboxBackoffMu.Unlock()
 	delete(s.mailboxBackoff, newMailboxBackoffKey(userID, accountID, mailbox))
+	delete(s.lostConnections, mailboxAccountKey{userID, accountID})
+}
+
+// recordMailboxConnection notes how a folder's failure left the connection, and
+// reports whether so many folders in a row have now lost theirs that it is the
+// account that is failing. An answer about the folder, a refusal included, ends
+// the count.
+func (s *Service) recordMailboxConnection(userID, accountID int64, mailbox string, err error) bool {
+	account := mailboxAccountKey{userID, accountID}
+	s.mailboxBackoffMu.Lock()
+	defer s.mailboxBackoffMu.Unlock()
+	if ClassifyRemoteError(err) != RemoteErrorTransient {
+		delete(s.lostConnections, account)
+		return false
+	}
+	lost := s.lostConnections[account]
+	// The count starts over after a pause. Otherwise the one folder that is due
+	// first would earn the account its next pause alone, and the folders behind
+	// it that may well answer would never be asked.
+	if lost.folders == nil || (!lost.pausedUntil.IsZero() && time.Now().After(lost.pausedUntil)) {
+		lost = lostConnections{folders: map[string]bool{}}
+	}
+	lost.folders[newMailboxBackoffKey(userID, accountID, mailbox).mailbox] = true
+	failing := len(lost.folders) >= lostConnectionFolders
+	if failing {
+		lost.pausedUntil = time.Now().Add(lostConnectionPause)
+		lost.lastError = err.Error()
+	}
+	if s.lostConnections == nil {
+		s.lostConnections = map[mailboxAccountKey]lostConnections{}
+	}
+	s.lostConnections[account] = lost
+	return failing
 }
 
 // recordMailboxSyncFailure pushes the folder's next attempt out and returns the
@@ -99,10 +155,10 @@ func (s *Service) recordMailboxSyncFailure(userID, accountID int64, mailbox stri
 	return pause
 }
 
-// RetryMailboxesNow ends the pause of the reader's failing folders, because the
-// reader asked for them. How often they failed is kept, so an attempt that fails
-// again waits as long as it would have. No account means every account, no names
-// every folder.
+// RetryMailboxesNow ends the pause of failing folders, because the reader asked
+// for them or the server spoke up about them. How often they failed is kept, so
+// an attempt that fails again waits as long as it would have. No account means
+// every account, no names every folder.
 func (s *Service) RetryMailboxesNow(userID, accountID int64, mailboxes ...string) {
 	if s == nil {
 		return
@@ -117,6 +173,11 @@ func (s *Service) RetryMailboxesNow(userID, accountID int64, mailboxes ...string
 		}
 		state.nextAttempt = time.Time{}
 		s.mailboxBackoff[key] = state
+	}
+	for account := range s.lostConnections {
+		if account.userID == userID && (accountID == 0 || account.accountID == accountID) {
+			delete(s.lostConnections, account)
+		}
 	}
 }
 
@@ -213,7 +274,8 @@ type mailboxTurn struct {
 
 // isolate decides whether a folder's failure stays the folder's. It does when
 // the server answered for that folder and the turn itself is still alive; then
-// the folder waits and the turn goes on. madeProgress says the folder mirrored
+// the folder waits and the turn goes on. The third folder in a row to lose its
+// connection says that it is the account. madeProgress says the folder mirrored
 // something before it failed: a connection dropped in the middle of a large
 // mirror is not a folder that cannot be read, and the next turn resumes it.
 func (t *mailboxTurn) isolate(ctx context.Context, mailbox string, err error, madeProgress bool) bool {
@@ -235,6 +297,24 @@ func (t *mailboxTurn) isolate(ctx context.Context, mailbox string, err error, ma
 		// go on with.
 		return false
 	}
+	if !madeProgress && t.service.recordMailboxConnection(t.userID, t.accountID, mailbox, err) {
+		return false
+	}
 	t.failed = append(t.failed, mailbox+": "+err.Error())
 	return true
+}
+
+// note says on the run what happened to the folders that failed. A turn has many
+// ways out, so the run's own finish adds it.
+func (t *mailboxTurn) note(status, errText string) (string, string) {
+	if t == nil || len(t.failed) == 0 || (status != "ok" && status != "failed") {
+		return status, errText
+	}
+	failed := "These folders could not be synced: " + strings.Join(t.failed, "; ")
+	if status == "failed" {
+		return status, joinRunNotes(errText, failed)
+	}
+	// Not returned as an error, for the reason missing folders are not: the
+	// account answered, and a returned error would back all of it off.
+	return "failed", joinRunNotes(failed, errText)
 }

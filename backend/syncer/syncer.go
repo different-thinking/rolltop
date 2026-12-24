@@ -229,6 +229,7 @@ type Service struct {
 	// mailbox_backoff.go.
 	mailboxBackoffMu sync.Mutex
 	mailboxBackoff   map[mailboxBackoffKey]mailboxBackoffState
+	lostConnections  map[mailboxAccountKey]lostConnections
 }
 
 const (
@@ -567,6 +568,7 @@ func (s *Service) syncAccountTurn(ctx context.Context, userID int64, account sto
 	// A bounded turn that pauses on its own budget is a normal incremental pass,
 	// not an interruption: its checkpoint is durable and the next turn resumes.
 	paused := false
+	turn := &mailboxTurn{service: s, userID: userID, accountID: account.ID, recovery: options.generationRecovery}
 	defer func() {
 		if options.onRunFinished != nil {
 			defer options.onRunFinished(run.ID)
@@ -575,6 +577,7 @@ func (s *Service) syncAccountTurn(ctx context.Context, userID int64, account sto
 			status = "interrupted"
 			errText = "Server stopped before this sync finished."
 		}
+		status, errText = turn.note(status, errText)
 		if err := s.Store.FinishSyncRun(context.Background(), userID, run.ID, status, progress, errText); err != nil {
 			log.Printf("finish sync run user_id=%d run_id=%d: %v", userID, run.ID, err)
 		}
@@ -595,14 +598,13 @@ func (s *Service) syncAccountTurn(ctx context.Context, userID int64, account sto
 		errText = err.Error()
 		return run, err
 	}
-	turn := &mailboxTurn{service: s, userID: userID, accountID: account.ID, recovery: options.generationRecovery}
 	if !options.generationRecovery {
 		var waiting []string
 		mailboxNames, waiting = s.dropWaitingMailboxes(userID, account.ID, mailboxNames)
 		if len(waiting) > 0 {
 			// Said on the run, like the missing folders below: a run that left a
 			// folder out must not read as one that found nothing new in it.
-			errText = fmt.Sprintf("These folders failed before and are waiting for their next attempt: %s.", strings.Join(waiting, "; "))
+			errText = fmt.Sprintf("These folders are waiting for their next attempt: %s.", strings.Join(waiting, "; "))
 			if len(mailboxNames) == 0 {
 				return run, errMailboxesWaiting
 			}
@@ -1283,6 +1285,7 @@ func (s *Service) syncAccountTurn(ctx context.Context, userID int64, account sto
 			// next bounded history batch.
 			progress.CurrentMailbox = mailboxName
 			progress.CurrentUID = lastUIDs[mailboxName]
+			s.recordMailboxSyncSuccess(userID, account.ID, mailboxName)
 			if err := reportProgress.commit(ctx); err != nil {
 				status = "failed"
 				errText = err.Error()
@@ -1355,12 +1358,6 @@ func (s *Service) syncAccountTurn(ctx context.Context, userID int64, account sto
 					userID, account.ID, mailboxName, err)
 			}
 		}
-	}
-	if len(turn.failed) > 0 {
-		// Not returned, for the reason the missing folders are not: the account
-		// answered, and a returned error would back all of it off.
-		status = "failed"
-		errText = joinRunNotes("These folders could not be synced: "+strings.Join(turn.failed, "; "), errText)
 	}
 	return run, nil
 }
@@ -1731,6 +1728,7 @@ func maxUID(uids []uint32) uint32 {
 func (s *Service) planMailboxes(ctx context.Context, account store.MailAccount, names []string, lastUIDs map[string]uint32, heartbeat func(string)) ([]MailboxPlan, []string, error) {
 	plans := make([]MailboxPlan, 0, len(names))
 	var kept []string
+	lost := 0
 	for _, name := range names {
 		if heartbeat != nil {
 			heartbeat(name)
@@ -1756,8 +1754,18 @@ func (s *Service) planMailboxes(ctx context.Context, account store.MailAccount, 
 			if ctx.Err() != nil || !isMailboxRemoteFailure(err) {
 				return plans, kept, err
 			}
+			if ClassifyRemoteError(err) != RemoteErrorTransient {
+				lost = 0
+				continue
+			}
+			// The turn ends at the last of these (mailboxTurn.isolate), so
+			// asking on would only log in once more for every folder left.
+			if lost++; lost == lostConnectionFolders {
+				return plans, kept, nil
+			}
 			continue
 		}
+		lost = 0
 		pending := 0
 		if status.UIDNext > 0 {
 			highest := status.UIDNext - 1

@@ -512,6 +512,14 @@ func (r *Runner) QueueAccountMailboxes(userID, accountID int64, mailboxes []stri
 	return true
 }
 
+// QueueWatchedMailbox syncs a folder the server just reported a change in. The
+// report proves that the server answers for the folder, so a pause it is still
+// in ends: nothing else would fetch the mail before the next scheduled sync.
+func (r *Runner) QueueWatchedMailbox(userID, accountID int64, mailbox string) bool {
+	r.Service.RetryMailboxesNow(userID, accountID, mailbox)
+	return r.QueueAccountMailboxes(userID, accountID, []string{mailbox})
+}
+
 // StartMailboxMaintenance reserves one account/mailbox and runs local maintenance in the background.
 // Work on another mailbox of the same account may continue concurrently. A
 // pending generation recovery blocks admission and cancels active maintenance.
