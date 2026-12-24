@@ -97,12 +97,7 @@ func (s *Server) apiCompose(w http.ResponseWriter, r *http.Request) {
 			// a line as an error by its prefix, and an SMTP reply spans lines.
 			logging.Errorf("send compose failed user_id=%d client_gone=%t %s: %v",
 				cu.User.ID, r.Context().Err() != nil, progress.summary(), err)
-			var unknown *smtpclient.DeliveryUnknownError
-			if form.submissionID != "" && errors.As(err, &unknown) {
-				writeSendUnconfirmed(w)
-				return
-			}
-			writeAPIError(w, http.StatusBadRequest, err.Error())
+			writeSendFailure(w, form, err)
 			return
 		}
 		if progress.elapsed() >= composeSlowSendThreshold {
@@ -564,7 +559,7 @@ func (s *Server) sendComposeTracked(ctx context.Context, cu currentUser, form co
 	progress.enter("wait_for_background_work")
 	finishForeground, err := s.beginComposeForegroundOperation(ctx, cu.User.ID)
 	if err != nil {
-		return store.MessageRecord{}, fmt.Errorf("message was not sent because delivery could not be scheduled safely%s: %w",
+		return store.MessageRecord{}, fmt.Errorf("%w%s: %w", errSendNotScheduled,
 			s.foregroundBlockersSuffix(cu.User.ID), err)
 	}
 	defer finishForeground()

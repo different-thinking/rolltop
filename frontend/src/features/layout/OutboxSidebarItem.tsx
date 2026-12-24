@@ -10,8 +10,9 @@ export function OutboxSidebarItem({ userID, openCompose }: { userID: number; ope
   const mails = useMailOutbox(userID);
   const [toggled, setToggled] = useState<boolean | null>(null);
   if (mails.length === 0) return null;
-  // Mail that will not go by itself opens the list; the reader may still close it.
-  const open = toggled ?? mails.some((mail) => mail.state !== "waiting");
+  // Mail that will not go by itself, or did not go yet for a reason, opens the
+  // list; the reader may still close it.
+  const open = toggled ?? mails.some((mail) => mail.state !== "waiting" || mail.error !== "");
 
   async function discard(mail: QueuedMailSummary) {
     if (!window.confirm(`Discard "${mail.subject || "(no subject)"}"? It will not be sent, and its text is lost.`)) return;
@@ -56,7 +57,7 @@ export function OutboxSidebarItem({ userID, openCompose }: { userID: number; ope
 function stateText(mail: QueuedMailSummary): string {
   switch (mail.state) {
     case "waiting":
-      return "Waiting for a connection";
+      return mail.error ? `Not sent yet, tried again every minute: ${mail.error}` : "Waiting for a connection";
     case "held":
       return "Opened for editing - not sent until you send it";
     case "unconfirmed":

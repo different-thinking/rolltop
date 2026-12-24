@@ -19,7 +19,8 @@
 //   - The flush goes oldest first and stops at the first request nobody
 //     answered, so a flickering connection is not asked about the rest.
 //   - A message the server refused stays with the refusal on it and waits for the
-//     reader. One of which nobody knows whether it arrived ("unconfirmed") waits
+//     reader. One it could not pass on yet ("deferred": the outgoing server is
+//     down) keeps its place in line, with the reason on it. One of which nobody knows whether it arrived ("unconfirmed") waits
 //     too: only the reader can decide to risk sending it twice.
 //   - A message opened for editing is held: it is not sent behind the reader's
 //     back, and it stays here until its edited version is on its way.
@@ -28,6 +29,7 @@
 
 import { useEffect, useSyncExternalStore } from "react";
 import type { ComposeAttachmentUpload, ComposeForm } from "../types";
+import { clearComposeRecovery } from "./composeLocal";
 import { deleteOfflineEntries, listOfflineEntries, loadOfflineEntry, offlineStoreIsDurable, saveOfflineEntry } from "./offlineStore";
 import { newRequestID } from "./requestID";
 
@@ -38,8 +40,7 @@ export type QueuedMailSummary = {
   requestID: string;
   createdAt: number;
   state: QueuedMailState;
-  /** error is what the server said about the last attempt, for a message that is
-   * not simply waiting. */
+  /** error is what the server said about the last attempt, if it answered. */
   error: string;
   subject: string;
   recipients: string;
@@ -174,6 +175,13 @@ function store(userID: number, mail: QueuedMail, replaces = ""): Promise<boolean
   return saveOfflineEntry(userID, kind, mail.requestID, mail, { bytes: payloadBytes(mail), replaces });
 }
 
+/** drop deletes one message, and the composer's recovery copy of its edited
+ * version with it: what left the outbox leaves no text behind. */
+async function drop(userID: number, requestID: string): Promise<void> {
+  await deleteOfflineEntries(userID, kind, [requestID]);
+  clearComposeRecovery(userID, `outbox:${requestID}`);
+}
+
 /** update restates one stored message, unless it is gone or being sent. */
 async function update(userID: number, requestID: string, change: (mail: QueuedMail) => QueuedMail): Promise<QueuedMail | null> {
   const next = await exclusively(`mail:${requestID}`, async () => {
@@ -181,7 +189,7 @@ async function update(userID: number, requestID: string, change: (mail: QueuedMa
     if (!mail) return null;
     const changedMail = change(mail);
     if (!(await store(userID, changedMail, requestID))) return null;
-    if (changedMail.requestID !== requestID) await deleteOfflineEntries(userID, kind, [requestID]);
+    if (changedMail.requestID !== requestID) await drop(userID, requestID);
     return changedMail;
   });
   await changed(userID);
@@ -216,7 +224,7 @@ export async function enqueueMail(
     return false;
   }
   if (!kept) return false;
-  if (mail.replaces && mail.replaces !== requestID) await deleteOfflineEntries(userID, kind, [mail.replaces]);
+  if (mail.replaces && mail.replaces !== requestID) await drop(userID, mail.replaces);
   // A browser short of space may drop what a site stored unless it was asked not to.
   void navigator.storage?.persist?.().catch(() => false);
   await changed(userID);
@@ -227,7 +235,7 @@ export async function enqueueMail(
  * being sent: it may be out already. */
 export async function removeQueuedMail(userID: number, requestID: string): Promise<boolean> {
   const removed = await exclusively(`mail:${requestID}`, async () => {
-    await deleteOfflineEntries(userID, kind, [requestID]);
+    await drop(userID, requestID);
     return true;
   });
   await changed(userID);
@@ -245,18 +253,29 @@ export async function retryQueuedMail(userID: number, requestID: string): Promis
   }))) !== null;
 }
 
+const opening = new Map<string, Promise<QueuedMail | null>>();
+
 /** openQueuedMail hands a message to the composer and stops the flush from
  * sending it meanwhile. The edited version is a message with a name of its own,
  * so if the lost answer to the first attempt was "sent", both arrive: editing
- * offline cannot find that out. */
+ * offline cannot find that out. A composer that asks twice at once, as every
+ * effect does in a development build, gets one answer. */
 export function openQueuedMail(userID: number, requestID: string): Promise<QueuedMail | null> {
-  return update(userID, requestID, (mail) => (mail.state === "waiting" ? { ...mail, state: "held" } : mail));
+  const key = `${userID}:${requestID}`;
+  let open = opening.get(key);
+  if (!open) {
+    open = update(userID, requestID, (mail) => (mail.state === "waiting" ? { ...mail, state: "held" } : mail))
+      .finally(() => opening.delete(key));
+    opening.set(key, open);
+  }
+  return open;
 }
 
 // --- Sending ----------------------------------------------------------------
 
-/** MailFailure sorts a failed attempt: nobody answered, nobody knows, or no. */
-export type MailFailure = "undelivered" | "unconfirmed" | "refused";
+/** MailFailure sorts a failed attempt: nobody answered, not yet, nobody knows, or
+ * no. */
+export type MailFailure = "undelivered" | "deferred" | "unconfirmed" | "refused";
 export type MailFlushOutcome = { sent: number; warnings: string[]; refused: number; unconfirmed: number };
 
 let flushing: { userID: number; promise: Promise<MailFlushOutcome> } | null = null;
@@ -273,10 +292,16 @@ export function flushMailOutbox(
   const promise: Promise<MailFlushOutcome> = (async () => {
     const outcome: MailFlushOutcome = { sent: 0, warnings: [], refused: 0, unconfirmed: 0 };
     await exclusively(`user:${userID}`, async () => {
-      for (const { requestID } of (await storedQueue(userID)).filter((mail) => mail.state === "waiting")) {
+      // The queue is read anew each time, for the mail queued meanwhile. What is
+      // still waiting after its turn has had it.
+      const tried = new Set<string>();
+      for (;;) {
+        const next = (await storedQueue(userID)).find((mail) => mail.state === "waiting" && !tried.has(mail.requestID));
         // A sign-out in the middle: the next request would carry a session that
         // is no longer this reader's.
-        if (activeUserID !== userID) return;
+        if (!next || activeUserID !== userID) return;
+        const { requestID } = next;
+        tried.add(requestID);
         const goOn = await exclusively(`mail:${requestID}`, () => sendOne(userID, requestID, outcome, send, classify, describe));
         await changed(userID);
         if (goOn === false) return;
@@ -306,11 +331,11 @@ async function sendOne(
   } catch (err) {
     const failure = classify(err);
     if (failure === "undelivered") return false;
-    outcome[failure] += 1;
-    await store(userID, { ...mail, state: failure, error: describe(err) }, requestID);
+    if (failure !== "deferred") outcome[failure] += 1;
+    await store(userID, { ...mail, state: failure === "deferred" ? "waiting" : failure, error: describe(err) }, requestID);
     return true;
   }
-  await deleteOfflineEntries(userID, kind, [requestID]);
+  await drop(userID, requestID);
   outcome.sent += 1;
   if (result.warning) outcome.warnings.push(result.warning);
   return true;
@@ -323,4 +348,5 @@ export function resetMailOutboxForTests(): void {
   loaded = null;
   flushing = null;
   held.clear();
+  opening.clear();
 }

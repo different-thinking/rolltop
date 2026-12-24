@@ -3,14 +3,22 @@ package web
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
 	"strings"
+	"syscall"
 	"testing"
 
 	"rolltop/backend/blob"
+	"rolltop/backend/googletoken"
+	"rolltop/backend/netguard"
 	"rolltop/backend/smtpclient"
 	"rolltop/backend/store"
 	"rolltop/backend/store/storetest"
@@ -188,6 +196,53 @@ func TestNamedSendOfUnknownOutcomeIsNeverRepeated(t *testing.T) {
 	unconfirmed("a repeat")
 	f.restart()
 	unconfirmed("a repeat after a restart")
+}
+
+func TestSendIsAnsweredForWhatItWasRefusedOver(t *testing.T) {
+	f := newSubmissionFixture(t)
+	me := f.user("me@example.test")
+	refused := &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+	login := func(err error) error {
+		return googletoken.AuthError{Err: fmt.Errorf("authenticate to SMTP server: %w", err)}
+	}
+	for index, test := range []struct {
+		err  error
+		code any
+	}{
+		{fmt.Errorf("connect to SMTP server smtp.example.test:587: %w", refused), sendDeferredCode},
+		{fmt.Errorf("SMTP hello: %w", io.EOF), sendDeferredCode},
+		{fmt.Errorf("start SMTP TLS: %w", context.DeadlineExceeded), sendDeferredCode},
+		{&textproto.Error{Code: 421, Msg: "Service not available"}, sendDeferredCode},
+		{fmt.Errorf("SMTP RCPT TO: %w", &textproto.Error{Code: 451, Msg: "Try again later"}), sendDeferredCode},
+		{login(io.EOF), sendDeferredCode},
+		{fmt.Errorf("%w: %w", errSendNotScheduled, context.DeadlineExceeded), sendDeferredCode},
+
+		{fmt.Errorf("SMTP RCPT TO: %w", &textproto.Error{Code: 550, Msg: "No such user"}), nil},
+		{login(&textproto.Error{Code: 535, Msg: "Bad credentials"}), nil},
+		{login(&textproto.Error{Code: 454, Msg: "Temporary authentication failure"}), nil},
+		{fmt.Errorf("connect to SMTP server 10.0.0.1:25: %w", &net.OpError{Op: "dial", Net: "tcp", Err: netguard.ErrPrivateMailServer}), nil},
+		{fmt.Errorf("start SMTP TLS: %w", &tls.CertificateVerificationError{Err: errors.New("x509: certificate has expired")}), nil},
+		{errors.New("SMTP server does not advertise STARTTLS"), nil},
+	} {
+		f.sender.err = test.err
+		code, out := f.send(context.Background(), me.ID, fmt.Sprintf("submission-%d", index))
+		if code != http.StatusBadRequest || out["code"] != test.code || out["error"] == "" {
+			t.Errorf("%v = %d %v, want code %v", test.err, code, out, test.code)
+		}
+	}
+	// What waited is still the same message and goes out under the same name.
+	f.sender.err = nil
+	if code, out := f.send(context.Background(), me.ID, "submission-0"); code != http.StatusOK {
+		t.Fatalf("send after the outage = %d %v", code, out)
+	}
+}
+
+func TestTakenSendNameIsNotARefusal(t *testing.T) {
+	res := httptest.NewRecorder()
+	writeSendFailure(res, composeForm{submissionID: "submission-1"}, errSubmissionClaimed)
+	if res.Code != http.StatusConflict || !strings.Contains(res.Body.String(), sendUnconfirmedCode) {
+		t.Fatalf("answer = %d %s, want %s", res.Code, res.Body, sendUnconfirmedCode)
+	}
 }
 
 func TestComposeSubmissionIDTakesOnlyNamesItCanKeep(t *testing.T) {

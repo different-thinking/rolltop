@@ -18,10 +18,12 @@ export function sendUnconfirmed(err: unknown): boolean {
 }
 
 /** mailFailure sorts a failed attempt out of the outbox. A session that ran out,
- * a restarting server and a rate limit say nothing about the message, so it
- * keeps waiting; anything else is an answer to it. */
+ * a restarting server, a rate limit and an outgoing server that is down say
+ * nothing about the message, so it keeps waiting; anything else is an answer to
+ * it. */
 export function mailFailure(err: unknown): MailFailure {
   if (sendUnconfirmed(err)) return "unconfirmed";
+  if (err instanceof ApiError && err.payload.code === "send_deferred") return "deferred";
   if (sendUnanswered(err)) return "undelivered";
   if (err instanceof ApiError && (err.status >= 500 || [401, 403, 408, 429].includes(err.status))) return "undelivered";
   return "refused";

@@ -3,6 +3,7 @@ import { ApiError } from "../api";
 import { mailFailure, sendUnanswered } from "../features/compose/sendFailure";
 import type { ComposeAttachmentUpload, ComposeForm } from "../types";
 import { blankComposeForm } from "./composeLoad";
+import { loadComposeRecovery, saveComposeRecovery } from "./composeLocal";
 import {
   enqueueMail,
   flushMailOutbox,
@@ -103,6 +104,59 @@ describe("mail outbox", () => {
     expect(new Set(Object.values(states()))).toEqual(new Set(["waiting"]));
   });
 
+  it("keeps a message the outgoing server could not take yet in line, with the reason, and goes on", async () => {
+    await queueInOrder("m-late", "m-fine");
+    let down = true;
+    const send = async (mail: QueuedMail) => {
+      if (down && mail.requestID === "m-late") throw new ApiError(400, "connect to SMTP server: refused", { code: "send_deferred" });
+      return {};
+    };
+    expect(await flush(send)).toEqual({ sent: 1, warnings: [], refused: 0, unconfirmed: 0 });
+    expect(mailOutboxSnapshot().map(({ requestID, state, error }) => [requestID, state, error]))
+      .toEqual([["m-late", "waiting", "connect to SMTP server: refused"]]);
+    down = false;
+    expect(await flush(send)).toMatchObject({ sent: 1 });
+    expect(mailOutboxSnapshot()).toEqual([]);
+  });
+
+  it("sends mail queued while it is sending", async () => {
+    await queueInOrder("m-1");
+    const sent: string[] = [];
+    await flush(async (mail) => {
+      sent.push(mail.requestID);
+      if (mail.requestID === "m-1") await queueInOrder("m-2");
+      return {};
+    });
+    expect(sent).toEqual(["m-1", "m-2"]);
+  });
+
+  it("gives one answer to a composer that asks for its message twice at once", async () => {
+    await queueInOrder("m-1");
+    const [first, second] = await Promise.all([openQueuedMail(1, "m-1"), openQueuedMail(1, "m-1")]);
+    expect(first?.form.subject).toBe("m-1");
+    expect(second).toBe(first);
+    expect((await openQueuedMail(1, "m-1"))?.state).toBe("held");
+  });
+
+  it("leaves no recovery copy behind of a message that left the outbox", async () => {
+    localStorage.clear();
+    const edited = { to: "you@example.test", cc: "", bcc: "", subject: "edited", body: "secret", bodyHTML: "secret", fromIdentityID: 1 };
+    await queueInOrder("m-discarded", "m-replaced", "m-unknown", "m-sent");
+    for (const mail of mailOutboxSnapshot()) saveComposeRecovery(1, `outbox:${mail.requestID}`, edited);
+    saveComposeRecovery(1, "new", edited);
+    expect(localStorage.length).toBe(5);
+
+    await removeQueuedMail(1, "m-discarded");
+    await enqueueMail(1, { requestID: "m-new", form: form("edited"), attachments: [], replaces: "m-replaced" });
+    await flush(async (mail) => {
+      if (mail.requestID === "m-unknown") throw new ApiError(409, "may have arrived", { code: "send_unconfirmed" });
+      return {};
+    });
+    await retryQueuedMail(1, "m-unknown");
+    expect(loadComposeRecovery(1, "new")?.subject).toBe("edited");
+    expect(localStorage.length).toBe(1);
+  });
+
   it("holds a message that is open in the composer until its edited version replaces it", async () => {
     await queueInOrder("m-1");
     expect((await openQueuedMail(1, "m-1"))?.form.subject).toBe("m-1");
@@ -183,6 +237,7 @@ describe("mailFailure", () => {
   it("tells an answer about the message from one about the connection", () => {
     const outcome = (status: number) => mailFailure(new ApiError(status, "x"));
     expect(mailFailure(new TypeError("Failed to fetch"))).toBe("undelivered");
+    expect(mailFailure(new ApiError(400, "x", { code: "send_deferred" }))).toBe("deferred");
     expect([401, 403, 408, 429, 500, 502, 503].map(outcome)).toEqual(Array(7).fill("undelivered"));
     expect([400, 409, 413].map(outcome)).toEqual(Array(3).fill("refused"));
     expect([500, 502, 503, 504, 400].map((status) => sendUnanswered(new ApiError(status, "x")))).toEqual([false, true, true, true, false]);
