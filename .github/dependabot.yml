@@ -33,6 +33,8 @@ updates:
       default-days: 5
     open-pull-requests-limit: 5
     groups:
+      vite:
+        patterns: ["vite", "@vitejs/*"]
       npm:
         update-types: [minor, patch]
 

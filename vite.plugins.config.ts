@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import { browserTargets } from "./vite.config.ts";
 
 const fromRoot = (relative: string) => fileURLToPath(new URL(relative, import.meta.url));
 
@@ -131,15 +132,16 @@ export default defineConfig({
   build: {
     outDir: selected.outDir,
     emptyOutDir: true,
+    target: browserTargets,
     sourcemap,
     lib: {
       entry: selected.entry,
       formats: ["es"],
       fileName: () => "index.js"
     },
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        inlineDynamicImports: true,
+        codeSplitting: false,
         entryFileNames: "index.js",
         chunkFileNames: "chunks/[name]-[hash].js",
         assetFileNames: "assets/[name]-[hash][extname]"

@@ -11,12 +11,20 @@ import react from "@vitejs/plugin-react";
 // still debuggable without anyone remembering a flag.
 const sourcemap = process.env.ROLLTOP_BUILD_SOURCEMAPS !== "0";
 
+// The browsers the bundles are written for, named rather than left to Vite: its
+// default rises with every major, and the one Vite 8 brought rewrote each
+// `max-width` media query into a range syntax Safari reads only from 16.4. An
+// older iPhone then drew the desktop layout. `vite.plugins.config.ts` uses the
+// same list.
+export const browserTargets = ["es2020", "chrome87", "edge88", "firefox78", "safari14"];
+
 export default defineConfig({
   root: "frontend",
   plugins: [react()],
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    target: browserTargets,
     sourcemap,
     // Ship no inline module-preload polyfill. Its <script> in index.html was the
     // one executable inline script in the shell, and it forced script-src
