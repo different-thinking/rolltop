@@ -7,6 +7,7 @@ import { api } from "../../api";
 import type { LocationState, Toast } from "../../appTypes";
 import type { ContactAutocomplete, ComposeAttachmentUpload, ComposeExistingAttachment, ComposeForm, ComposeIdentity } from "../../types";
 import { Icon, LogoMark } from "../../components/Icon";
+import { EmailAddressText, EmailAddressWarning } from "../../components/EmailAddress";
 import { formatAddress, splitAddressList } from "../../lib/addresses";
 import { messageFromError } from "../../lib/errors";
 import { isSendChord } from "../../lib/keyboard";
@@ -1913,7 +1914,8 @@ function RecipientInput({
         <div className="recipient-chip-list">
           {recipients.map((recipient, index) => (
             <span className={`recipient-chip ${recipient.valid ? "" : "invalid"}`} key={`${recipient.emailKey || recipient.raw.toLowerCase()}:${index}`} title={recipient.valid ? recipient.email : "Invalid email address"}>
-              <span>{recipient.name || recipient.email || recipient.raw}</span>
+              <span><EmailAddressText value={recipient.name || recipient.email || recipient.raw} /></span>
+              <EmailAddressWarning value={recipient.raw} compact />
               <button type="button" title={`Remove ${recipient.name || recipient.email || "recipient"}`} aria-label={`Remove ${recipient.name || recipient.email || "recipient"}`} onClick={() => removeRecipient(index)}>
                 <Icon name="close" />
               </button>
@@ -1963,8 +1965,8 @@ function RecipientInput({
               }}
             >
               {contact.iconURL ? <img src={contact.iconURL} alt="" /> : <span>{(contact.name || contact.email).slice(0, 1).toUpperCase()}</span>}
-              <strong>{contact.name || contact.email}</strong>
-              <small>{contact.email}</small>
+              <strong><EmailAddressText value={contact.name || contact.email} /></strong>
+              <small><EmailAddressText value={contact.email} /></small>
             </button>
           ))}
           {nativeAvailable && nativeAccess === "permission_required" ? (
