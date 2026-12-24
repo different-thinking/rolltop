@@ -503,8 +503,10 @@ func persistRoutine(ctx context.Context, db *sql.DB, item routine) (routine, err
 		return routine{}, err
 	}
 	defer tx.Rollback()
+	// Saving ends the wait after a failure. The pause for a refused password can
+	// be two days, and the reader has just entered the right one.
 	res, err := tx.ExecContext(ctx, `UPDATE plugin_remote_imap_sync_routines SET
-		name = ?, enabled = ?, source_provider = ?, source_host = ?, source_port = ?,
+		last_error = '', next_retry_at = 0, name = ?, enabled = ?, source_provider = ?, source_host = ?, source_port = ?,
 		source_username = ?, encrypted_source_password = ?, source_use_tls = ?, source_mailbox = ?,
 		destination_account_id = ?, destination_mailbox_id = ?, after_date = ?, marker_secret = ?,
 		state = ?, updated_at = ? WHERE user_id = ? AND id = ?`, item.Name, boolInt(item.Enabled),

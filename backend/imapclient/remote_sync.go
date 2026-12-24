@@ -462,6 +462,11 @@ func (s *SyncDestinationSession) AppendMessageWithSyncMarkerAt(ctx context.Conte
 	if err := s.ready(ctx); err != nil {
 		return syncer.FetchedMessage{}, err
 	}
+	// go-imap commands take no context. Closing the held connection when the
+	// caller's deadline for this message passes is what interrupts an APPEND or a
+	// marker search the server never answers.
+	stopContext := watchClientContext(ctx, s.client)
+	defer stopContext()
 	marker, err := validateSyncMarker(marker)
 	if err != nil {
 		return syncer.FetchedMessage{}, err
@@ -475,7 +480,9 @@ func (s *SyncDestinationSession) AppendMessageWithSyncMarkerAt(ctx context.Conte
 	if err != nil {
 		return syncer.FetchedMessage{}, err
 	}
+	stopWaiting := watchLiteralWait(s.client)
 	appendErr := s.client.Append(s.mailbox, SafeAppendFlags(flags), date, bytes.NewReader(markedRaw))
+	stopWaiting()
 	confirmed, found, findErr := s.FindMessageBySyncMarker(ctx, marker)
 	if found && findErr == nil {
 		return confirmed, nil

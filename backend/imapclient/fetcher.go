@@ -1213,7 +1213,9 @@ func (f *Fetcher) AppendMessageWithFlags(ctx context.Context, account store.Mail
 		beforeUIDNext = status.UidNext
 		beforeUIDValidity = status.UidValidity
 	}
+	stopWaiting := watchLiteralWait(c)
 	receipt, err := executeAppend(c, mailbox, flags, date, bytes.NewReader(raw))
+	stopWaiting()
 	if err != nil {
 		return syncer.FetchedMessage{}, fmt.Errorf("append message to mailbox %q: %w", mailbox, err)
 	}

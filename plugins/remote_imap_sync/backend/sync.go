@@ -20,11 +20,14 @@ import (
 )
 
 const (
-	reconcileInterval                     = 30 * time.Second
-	pollInterval                          = 15 * time.Minute
-	runProgressWriteEvery                 = 25
-	remoteSyncChunkSize                   = 25
-	remoteSyncChunkYield                  = 500 * time.Millisecond
+	reconcileInterval     = 30 * time.Second
+	pollInterval          = 15 * time.Minute
+	runProgressWriteEvery = 25
+	remoteSyncChunkSize   = 25
+	remoteSyncChunkYield  = 500 * time.Millisecond
+	// One message may legitimately take long to upload, but a destination that
+	// stops answering must not hold the routine forever.
+	remoteSyncAppendTimeout               = 5 * time.Minute
 	mailboxGenerationRecoveryPollInterval = 2 * time.Second
 	remoteSyncForegroundAcquireTimeout    = 90 * time.Second
 )
@@ -268,9 +271,16 @@ type routineWorker struct {
 	triggers chan string
 	wg       sync.WaitGroup
 	stopOnce sync.Once
+	// authFailures counts the runs a server refused the credentials of since the
+	// last one that got through. Only the run loop touches it.
+	authFailures int
+	// recovered wakes the idle loop out of a long pause once a run got through:
+	// what refused it the login may be gone long before the pause is over.
+	recovered chan struct{}
 
 	recoveryPollInterval time.Duration
 	foregroundTimeout    time.Duration
+	appendTimeout        time.Duration
 	retryDelayFunc       func(int) time.Duration
 	watchSourceMailbox   func(context.Context, store.MailAccount, string, func()) error
 	searchSourceMailbox  func(context.Context, store.MailAccount, string, uint32, time.Time) (imapclient.MailboxUIDSearch, error)
@@ -279,7 +289,7 @@ type routineWorker struct {
 func newRoutineWorker(parent context.Context, host plugins.BackendStartHost, st *store.Store, fetcher *imapclient.Fetcher, item routine) *routineWorker {
 	ctx, cancel := context.WithCancel(parent)
 	return &routineWorker{host: host, store: st, fetcher: fetcher, item: item,
-		ctx: ctx, cancel: cancel, triggers: make(chan string, 1)}
+		ctx: ctx, cancel: cancel, triggers: make(chan string, 1), recovered: make(chan struct{}, 1)}
 }
 
 func (w *routineWorker) SameVersion(item routine) bool {
@@ -307,10 +317,7 @@ func (w *routineWorker) Start() {
 	// earned: next_retry_at used to be written for the UI only and never
 	// consulted, so every deploy restarted a failing routine hot against the
 	// server that had just been refusing it.
-	if wait := time.Until(w.item.NextRetryAt); !w.item.NextRetryAt.IsZero() && wait > 0 {
-		if wait > maxRetryDelay {
-			wait = maxRetryDelay
-		}
+	if wait := w.storedRetryWait(); wait > 0 {
 		w.wg.Add(1)
 		go func() {
 			defer w.wg.Done()
@@ -325,6 +332,24 @@ func (w *routineWorker) Start() {
 		return
 	}
 	w.Trigger("startup")
+}
+
+// storedRetryWait is how much of the pause recorded before a restart is left.
+func (w *routineWorker) storedRetryWait() time.Duration {
+	if w.item.NextRetryAt.IsZero() {
+		return 0
+	}
+	limit := maxRetryDelay
+	if w.pausedForCredentials() {
+		limit = remoteAuthenticationRetryDelay(len(remoteAuthenticationRetryDelays))
+	}
+	return min(max(time.Until(w.item.NextRetryAt), 0), limit)
+}
+
+// pausedForCredentials reports whether the routine was waiting out a refused
+// login when the process stopped.
+func (w *routineWorker) pausedForCredentials() bool {
+	return w.item.LastError != "" && isRemoteAuthenticationError(errors.New(w.item.LastError))
 }
 
 func (w *routineWorker) Stop() {
@@ -358,6 +383,11 @@ func (w *routineWorker) runLoop() {
 		err := w.runOnce(trigger, failures+1)
 		if err == nil {
 			failures = 0
+			w.authFailures = 0
+			select {
+			case w.recovered <- struct{}{}:
+			default:
+			}
 			continue
 		}
 		if errors.Is(err, context.Canceled) {
@@ -368,19 +398,49 @@ func (w *routineWorker) runLoop() {
 			w.Trigger("recovery")
 			continue
 		}
-		failures++
-		delay := w.retryDelay(failures)
+		delay := w.failureDelay(err, failures+1, w.authFailures+1)
+		if isRemoteAuthenticationError(err) {
+			w.authFailures++
+		} else {
+			failures++
+		}
+		if !w.waitToRetry(delay) {
+			return
+		}
+	}
+}
+
+// waitToRetry pauses the run loop after a failure and queues the retry. The
+// reader asking for a run ends the pause: it can be days long, and they press
+// the button because they changed something at the server.
+func (w *routineWorker) waitToRetry(delay time.Duration) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	for {
 		select {
 		case <-w.ctx.Done():
-			return
-		case <-time.After(delay):
+			return false
+		case <-timer.C:
 			w.Trigger("retry")
+			return true
+		case trigger := <-w.triggers:
+			if trigger == "manual" {
+				w.Trigger(trigger)
+				return true
+			}
 		}
 	}
 }
 
 func (w *routineWorker) idleLoop() {
-	failures := 0
+	failures, authFailures := 0, 0
+	// Watching logs in too, so a pause for refused credentials is kept here as
+	// well, or every restart would offer the server the wrong password again.
+	if wait := w.storedRetryWait(); wait > 0 && w.pausedForCredentials() {
+		if !w.waitToWatch(wait) {
+			return
+		}
+	}
 	for {
 		if w.ctx.Err() != nil {
 			return
@@ -405,18 +465,39 @@ func (w *routineWorker) idleLoop() {
 			return
 		}
 		if errors.Is(err, errRemoteSyncDeferredForRecovery) {
-			failures = 0
+			failures, authFailures = 0, 0
 			continue
 		}
-		failures++
+		delay := w.failureDelay(err, failures+1, authFailures+1)
+		if isRemoteAuthenticationError(err) {
+			authFailures++
+		} else {
+			failures++
+		}
 		log.Printf("remote imap sync idle user_id=%d routine_id=%d: %s",
 			w.item.UserID, w.item.ID, sanitizeRemoteError(err))
-		select {
-		case <-w.ctx.Done():
+		if !w.waitToWatch(delay) {
 			return
-		case <-time.After(w.retryDelay(failures)):
 		}
 	}
+}
+
+// waitToWatch pauses the idle loop, no longer than until a run gets through.
+func (w *routineWorker) waitToWatch(delay time.Duration) bool {
+	// A run that got through before this pause began says nothing about it.
+	select {
+	case <-w.recovered:
+	default:
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-w.ctx.Done():
+		return false
+	case <-timer.C:
+	case <-w.recovered:
+	}
+	return true
 }
 
 func (w *routineWorker) runOnce(trigger string, failureAttempt int) error {
@@ -480,19 +561,11 @@ func (w *routineWorker) runOnce(trigger string, failureAttempt int) error {
 		}
 		message := sanitizeRemoteError(runErr)
 		_ = finishRun(context.Background(), db, item.UserID, runID, "failed", message)
-		if isRemoteAuthenticationError(runErr) {
-			if err := suspendRoutineForCredentialError(context.Background(), db, item, message); err != nil {
-				// A transient SQLite lock must not leave this routine permanently
-				// active without a future chance to suspend it.
-				_ = failRoutineRun(context.Background(), db, item, message, time.Now().UTC().Add(retryDelay(failureAttempt)))
-			} else {
-				// The manager removes disabled workers on its next reconciliation. Stop
-				// this one immediately so neither its timer nor IDLE loop retries first.
-				w.stopOnce.Do(w.cancel)
-			}
-		} else {
-			_ = failRoutineRun(context.Background(), db, item, message, time.Now().UTC().Add(retryDelay(failureAttempt)))
-		}
+		// A refused login is retried like any other failure, only much later.
+		// Servers answer the same way while they are locked or restarting, and a
+		// routine switched off for it stayed off until somebody noticed.
+		delay := w.failureDelay(runErr, failureAttempt, w.authFailures+1)
+		_ = failRoutineRun(context.Background(), db, item, message, time.Now().UTC().Add(delay))
 		runStatus.Finish("failed", runErr)
 		return runErr
 	}
@@ -612,8 +685,17 @@ func (w *routineWorker) runOnce(trigger string, failureAttempt int) error {
 			}
 		} else {
 			syncedAt := time.Now().UTC().Truncate(time.Second)
-			appended, err := writer.AppendMessageWithSyncMarkerAt(w.ctx, message.Raw, marker, syncedAt,
+			appendCtx, cancelAppend := context.WithTimeout(w.ctx, w.destinationAppendTimeout())
+			appended, err := writer.AppendMessageWithSyncMarkerAt(appendCtx, message.Raw, marker, syncedAt,
 				message.InternalDate, message.Flags)
+			timedOut := err != nil && w.ctx.Err() == nil && errors.Is(appendCtx.Err(), context.DeadlineExceeded)
+			cancelAppend()
+			if timedOut {
+				// The command ends with whatever a closed socket reads like, which
+				// says nothing about the wait that closed it.
+				return fmt.Errorf("the destination did not take uid %d within %s: %w",
+					message.UID, w.destinationAppendTimeout(), context.DeadlineExceeded)
+			}
 			if err != nil {
 				return err
 			}
@@ -740,6 +822,23 @@ func (w *routineWorker) foregroundAcquireTimeout() time.Duration {
 		return w.foregroundTimeout
 	}
 	return remoteSyncForegroundAcquireTimeout
+}
+
+func (w *routineWorker) destinationAppendTimeout() time.Duration {
+	if w != nil && w.appendTimeout > 0 {
+		return w.appendTimeout
+	}
+	return remoteSyncAppendTimeout
+}
+
+// failureDelay picks the pause after a failed attempt. Refused logins are
+// counted apart from other failures, so a flaky network beforehand does not
+// make the first of them wait a day.
+func (w *routineWorker) failureDelay(err error, failures, authFailures int) time.Duration {
+	if isRemoteAuthenticationError(err) && (w == nil || w.retryDelayFunc == nil) {
+		return remoteAuthenticationRetryDelay(authFailures)
+	}
+	return w.retryDelay(failures)
 }
 
 func (w *routineWorker) retryDelay(failures int) time.Duration {
@@ -1025,4 +1124,13 @@ func retryDelay(failures int) time.Duration {
 		return maxRetryDelay
 	}
 	return delay
+}
+
+// remoteAuthenticationRetryDelays spaces the attempts after a refused login far
+// enough apart that no provider locks the account over them.
+var remoteAuthenticationRetryDelays = [...]time.Duration{time.Hour, 6 * time.Hour, 12 * time.Hour, 24 * time.Hour, 48 * time.Hour}
+
+func remoteAuthenticationRetryDelay(failures int) time.Duration {
+	index := min(max(failures, 1), len(remoteAuthenticationRetryDelays)) - 1
+	return remoteAuthenticationRetryDelays[index]
 }
