@@ -73,10 +73,14 @@ function summaryOf({ form: _form, attachments: _attachments, ...summary }: Queue
   return summary;
 }
 
+// How an attempt ended where the browser could not write it down. It counts in
+// this tab all the same, or the message would be offered again every minute.
+const unsaved = new Map<string, Pick<QueuedMail, "state" | "error">>();
+
 /** loadQueuedMail reads one message as the store holds it now. */
 export async function loadQueuedMail(userID: number, requestID: string): Promise<QueuedMail | null> {
   const stored = await loadOfflineEntry<unknown>(userID, kind, requestID);
-  return validItem(stored?.data) ? stored.data : null;
+  return validItem(stored?.data) ? { ...stored.data, ...unsaved.get(requestID) } : null;
 }
 
 async function storedQueue(userID: number): Promise<QueuedMailSummary[]> {
@@ -178,6 +182,7 @@ function store(userID: number, mail: QueuedMail, replaces = ""): Promise<boolean
 /** drop deletes one message, and the composer's recovery copy of its edited
  * version with it: what left the outbox leaves no text behind. */
 async function drop(userID: number, requestID: string): Promise<void> {
+  unsaved.delete(requestID);
   await deleteOfflineEntries(userID, kind, [requestID]);
   clearComposeRecovery(userID, `outbox:${requestID}`);
 }
@@ -189,6 +194,7 @@ async function update(userID: number, requestID: string, change: (mail: QueuedMa
     if (!mail) return null;
     const changedMail = change(mail);
     if (!(await store(userID, changedMail, requestID))) return null;
+    unsaved.delete(requestID);
     if (changedMail.requestID !== requestID) await drop(userID, requestID);
     return changedMail;
   });
@@ -363,7 +369,9 @@ async function sendOne(
     const failure = classify(err);
     if (failure === "undelivered") return false;
     if (failure !== "deferred") outcome[failure] += 1;
-    await store(userID, { ...mail, state: failure === "deferred" ? "waiting" : failure, error: describe(err) }, requestID);
+    const ended: Pick<QueuedMail, "state" | "error"> = { state: failure === "deferred" ? "waiting" : failure, error: describe(err) };
+    if (await store(userID, { ...mail, ...ended }, requestID)) unsaved.delete(requestID);
+    else unsaved.set(requestID, ended);
     return true;
   }
   await drop(userID, requestID);
@@ -381,4 +389,5 @@ export function resetMailOutboxForTests(): void {
   held.clear();
   opening.clear();
   editing.clear();
+  unsaved.clear();
 }

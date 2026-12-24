@@ -19,6 +19,11 @@ import {
 } from "./mailOutbox";
 import { clearOfflineUser, clearOtherOfflineUsers, saveOfflineEntry, useMemoryOfflineStoreForTests } from "./offlineStore";
 
+vi.mock("./offlineStore", async (load) => {
+  const real = await load<typeof import("./offlineStore")>();
+  return { ...real, saveOfflineEntry: vi.fn(real.saveOfflineEntry) };
+});
+
 const form = (subject: string, extra: Partial<ComposeForm> = {}): ComposeForm => ({
   ...blankComposeForm(new URLSearchParams()), to: "you@example.test", subject, body: subject, ...extra
 });
@@ -103,6 +108,20 @@ describe("mail outbox", () => {
     expect(names).not.toContain("m-unknown");
     expect(names).toHaveLength(2);
     expect(new Set(Object.values(states()))).toEqual(new Set(["waiting"]));
+  });
+
+  it("does not offer a refused message again when the browser cannot store the refusal", async () => {
+    await queueInOrder("m-1");
+    const send = vi.fn(async () => {
+      vi.mocked(saveOfflineEntry).mockResolvedValueOnce(false);
+      throw new ApiError(400, "no such recipient");
+    });
+    await flush(send);
+    await flush(send);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(mailOutboxSnapshot()).toMatchObject([{ state: "refused", error: "no such recipient" }]);
+    expect(await retryQueuedMail(1, "m-1")).toBe(true);
+    expect(states()).toEqual({ "m-1": "waiting" });
   });
 
   it("keeps a message the outgoing server could not take yet in line, with the reason, and goes on", async () => {
