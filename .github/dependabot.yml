@@ -49,6 +49,8 @@ updates:
       default-days: 5
     open-pull-requests-limit: 5
     groups:
+      android-build:
+        patterns: ["com.android.application", "org.jetbrains.kotlin.android", "gradle-wrapper"]
       android:
         update-types: [minor, patch]
 

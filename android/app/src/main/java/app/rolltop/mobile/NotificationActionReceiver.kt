@@ -9,7 +9,6 @@ import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequest
-import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 
 class NotificationActionReceiver : BroadcastReceiver() {
@@ -43,7 +42,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     .setRequiredNetworkType(NetworkType.CONNECTED)
                     .build()
             )
-            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+            .expeditedWhereSupported()
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork(
             UNIQUE_MARK_READ_WORK,
