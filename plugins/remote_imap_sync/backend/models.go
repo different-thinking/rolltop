@@ -284,7 +284,7 @@ func recordHandledMessage(ctx context.Context, db *sql.DB, item routine, uidVali
 }
 
 func recordHandledMessageAt(ctx context.Context, db *sql.DB, item routine, uidValidity, uid uint32, fingerprint, marker string, destinationUID uint32, status string, copiedAt time.Time, destinationUIDValidity uint32, destinationSHA256 string) error {
-	if status != "transferred" && status != "skipped" {
+	if status != "transferred" && status != "skipped" && status != "refused" {
 		return fmt.Errorf("invalid handled-message status %q", status)
 	}
 	now := time.Now().UTC().Unix()
@@ -325,13 +325,30 @@ func recordHandledMessageAt(ctx context.Context, db *sql.DB, item routine, uidVa
 	transferred, skipped := 0, 0
 	if inserted > 0 && status == "transferred" {
 		transferred = 1
-	} else if inserted > 0 {
+	} else if inserted > 0 && status == "skipped" {
 		skipped = 1
 	}
+	// What came of a refused message: left out for good, or taken after all.
+	refusal := `DELETE FROM plugin_remote_imap_sync_refusals
+		WHERE skipped_at < ? AND user_id = ? AND routine_id = ? AND source_uidvalidity = ? AND source_uid = ?`
+	refusalArg := int64(1)
+	if status == "refused" {
+		refusal = `UPDATE plugin_remote_imap_sync_refusals SET skipped_at = ?
+			WHERE user_id = ? AND routine_id = ? AND source_uidvalidity = ? AND source_uid = ?`
+		refusalArg = now
+	}
+	if _, err := tx.ExecContext(ctx, refusal, refusalArg, item.UserID, item.ID, uidValidity, uid); err != nil {
+		return err
+	}
 	result, err = tx.ExecContext(ctx, `UPDATE plugin_remote_imap_sync_routines SET
-		source_uidvalidity = ?, last_source_uid = CASE WHEN last_source_uid < ? THEN ? ELSE last_source_uid END,
+		source_uidvalidity = ?, last_source_uid = CASE WHEN last_source_uid < ? AND NOT EXISTS (
+			SELECT 1 FROM plugin_remote_imap_sync_refusals AS refusal
+			WHERE refusal.user_id = plugin_remote_imap_sync_routines.user_id
+			AND refusal.routine_id = plugin_remote_imap_sync_routines.id
+			AND refusal.source_uidvalidity = ? AND refusal.source_uid < ? AND refusal.skipped_at = 0
+		) THEN ? ELSE last_source_uid END,
 		last_activity_at = ?, transferred_total = transferred_total + ?, skipped_total = skipped_total + ?,
-		updated_at = ? WHERE user_id = ? AND id = ?`, uidValidity, uid, uid, now,
+		updated_at = ? WHERE user_id = ? AND id = ?`, uidValidity, uid, uidValidity, uid, uid, now,
 		transferred, skipped, now, item.UserID, item.ID)
 	if err != nil {
 		return err
@@ -387,6 +404,9 @@ func isRemoteAuthenticationError(err error) bool {
 
 func resetRoutineProgress(ctx context.Context, tx *sql.Tx, userID, routineID int64) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_remote_imap_sync_messages WHERE user_id = ? AND routine_id = ?`, userID, routineID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_remote_imap_sync_refusals WHERE user_id = ? AND routine_id = ?`, userID, routineID); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE plugin_remote_imap_sync_routines SET

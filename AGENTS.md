@@ -191,14 +191,26 @@ site and in review.
   for good. A LOGIN sends a literal too, as soon as the password holds a letter
   beyond ASCII. In `remote_imap_sync` a message the destination does not answer
   for costs its own time limit and not the routine's worker; the run ends there
-  and the next one starts at the same message, so one the destination always
-  refuses still holds up what is behind it. A refused login is tried again after
+  and the next one starts at the same message. A refused login is tried again after
   1, 6, 12, 24 and then every 48 hours (`remoteAuthenticationRetryDelays`),
   stored so that a restart goes on where the schedule stood, and only the reader
   cuts that pause short. A login the destination refuses is tried every hour,
   because its password belongs to the account and correcting it tells the
   routine nothing. A connection that broke during the login is not a refused one
   (`refusedLogin`; `googletoken.AuthError` wraps both).
+- **`remote_imap_sync` leaves a message out only when it is the message**
+  (`plugins/remote_imap_sync/backend/refusals.go`). One the destination never
+  takes would hold up everything behind it, so it is left out and listed on the
+  routine. Four conditions keep that from losing mail. Only the server's own NO
+  or BAD to that APPEND counts (`imapclient.AppendRefusedError`), never a
+  timeout or a lost connection. A refusal about the destination
+  (`NotTheMessage`: full, missing folder, temporary) never counts, whatever
+  comes after it. It takes five refusals over an hour. And the destination has to
+  accept a **later** message in the same run, because a server's wording is no
+  proof: one that takes nothing leaves nothing out. Until then the position
+  stays in front of the message. The upload is written by
+  `appendAndReadAnswer` because `client.Append` drops the response code, and
+  the whole answer of a server that refuses by size before it asks for the text.
 - A move of many messages is one IMAP command, not one per message. Each message
   used to pay its own SELECT, UID SEARCH and UID MOVE — three network round
   trips against a server that also rate limits them — which is why a

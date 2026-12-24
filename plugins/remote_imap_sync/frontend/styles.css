@@ -255,6 +255,38 @@
   height: 16px;
 }
 
+.remote-imap-sync-refused {
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.remote-imap-sync-refused summary {
+  color: var(--remote-sync-warning);
+  cursor: pointer;
+}
+
+.remote-imap-sync-refused ul {
+  display: grid;
+  gap: 8px;
+  max-height: 260px;
+  margin: 6px 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.remote-imap-sync-refused li {
+  display: grid;
+}
+
+.remote-imap-sync-refused li span,
+.remote-imap-sync-refused p {
+  margin: 0;
+  color: var(--muted);
+}
+
 .remote-imap-sync-switch {
   display: grid;
   grid-template-columns: 38px;

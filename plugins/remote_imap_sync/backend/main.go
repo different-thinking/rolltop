@@ -151,8 +151,12 @@ type routineView struct {
 	NextRetryAt      int64           `json:"next_retry_at"`
 	TransferredTotal int64           `json:"transferred_total"`
 	SkippedTotal     int64           `json:"skipped_total"`
-	LatestRun        *runRecord      `json:"latest_run"`
-	ActiveRun        *runRecord      `json:"active_run"`
+	// RefusedTotal counts the messages the destination refused, waiting or left
+	// out; Refused holds the latest of them.
+	RefusedTotal int64         `json:"refused_total"`
+	Refused      []refusalView `json:"refused"`
+	LatestRun    *runRecord    `json:"latest_run"`
+	ActiveRun    *runRecord    `json:"active_run"`
 }
 
 type destinationOption struct {
@@ -699,6 +703,10 @@ func presentRoutine(ctx context.Context, st *store.Store, db *sql.DB, item routi
 	if err != nil {
 		return routineView{}, err
 	}
+	view.Refused, view.RefusedTotal, err = listRefusals(ctx, db, item.UserID, item.ID)
+	if err != nil {
+		return routineView{}, err
+	}
 	view.LatestRun = latest
 	if latest != nil && (latest.Status == "running" || latest.Status == "queued") {
 		view.ActiveRun = latest
@@ -804,6 +812,9 @@ func securityName(useTLS bool) string {
 func sanitizeRemoteError(err error) string {
 	if err == nil {
 		return ""
+	}
+	if message := refusalMessage(err); message != "" {
+		return message
 	}
 	message := strings.ToLower(err.Error())
 	switch {

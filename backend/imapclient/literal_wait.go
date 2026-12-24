@@ -35,7 +35,7 @@ func watchLiteralWait(c *client.Client) func() {
 }
 
 // literalGoAhead reaches the channel the client keeps to itself, the way
-// setMaxLiteral reaches its reader. TestAppendWithSyncMarkerEndsWithItsContext
+// setMaxLiteral reaches its reader. TestLoginWithANonASCIIPasswordEndsWithItsConnection
 // fails if a release ever moves the field.
 func literalGoAhead(c *client.Client) (chan<- bool, bool) {
 	if c == nil {

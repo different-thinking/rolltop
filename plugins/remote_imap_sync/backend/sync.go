@@ -284,6 +284,15 @@ type routineWorker struct {
 	retryDelayFunc       func(int) time.Duration
 	watchSourceMailbox   func(context.Context, store.MailAccount, string, func()) error
 	searchSourceMailbox  func(context.Context, store.MailAccount, string, uint32, time.Time) (imapclient.MailboxUIDSearch, error)
+	fetchSourceMessages  func(context.Context, store.MailAccount, string, []uint32, func(syncer.FetchedMessage) error) error
+	openDestination      func(context.Context, store.MailAccount, string) (destinationSession, error)
+}
+
+// destinationSession is the part of an open destination folder a run needs.
+type destinationSession interface {
+	AppendMessageWithSyncMarkerAt(ctx context.Context, raw []byte, marker string, syncedAt, date time.Time, flags []string) (syncer.FetchedMessage, error)
+	UIDValidity() uint32
+	Close() error
 }
 
 func newRoutineWorker(parent context.Context, host plugins.BackendStartHost, st *store.Store, fetcher *imapclient.Fetcher, item routine) *routineWorker {
@@ -636,7 +645,11 @@ func (w *routineWorker) runOnce(trigger string, failureAttempt int) error {
 	if search.UIDValidity == 0 {
 		return fail(fmt.Errorf("source mailbox did not report UIDVALIDITY"))
 	}
-	if len(search.UIDs) == 0 {
+	settled, err := settleRefusals(w.ctx, db, item, search.UIDValidity, search.UIDs, time.Now())
+	if err != nil {
+		return fail(err)
+	}
+	if len(search.UIDs) == 0 || settled && trigger != "manual" {
 		if err := w.ctx.Err(); err != nil {
 			return fail(err)
 		}
@@ -650,7 +663,16 @@ func (w *routineWorker) runOnce(trigger string, failureAttempt int) error {
 		runStatus.Finish("completed", nil)
 		return nil
 	}
-	writer, err := w.fetcher.OpenSyncDestinationSession(w.ctx, destinationAccount, destinationMailbox.Name)
+	openDestination, fetchMessages := w.openDestination, w.fetchSourceMessages
+	if openDestination == nil {
+		openDestination = func(ctx context.Context, account store.MailAccount, mailbox string) (destinationSession, error) {
+			return w.fetcher.OpenSyncDestinationSession(ctx, account, mailbox)
+		}
+	}
+	if fetchMessages == nil {
+		fetchMessages = w.fetcher.FetchUIDs
+	}
+	writer, err := openDestination(w.ctx, destinationAccount, destinationMailbox.Name)
 	if err != nil {
 		if isRemoteAuthenticationError(err) {
 			err = destinationLoginError{err}
@@ -674,7 +696,9 @@ func (w *routineWorker) runOnce(trigger string, failureAttempt int) error {
 		unrefreshedCopies = false
 	}
 	totalUIDs := int64(len(search.UIDs))
-	err = w.fetcher.FetchUIDs(w.ctx, sourceAccount(item), item.SourceMailbox, search.UIDs, func(message syncer.FetchedMessage) error {
+	// refused holds what is left out once the destination takes a later message.
+	var refused []refusedMessage
+	err = fetchMessages(w.ctx, sourceAccount(item), item.SourceMailbox, search.UIDs, func(message syncer.FetchedMessage) error {
 		if w.mailboxGenerationRecoveryActive(item.UserID) {
 			return errRemoteSyncDeferredForRecovery
 		}
@@ -710,9 +734,29 @@ func (w *routineWorker) runOnce(trigger string, failureAttempt int) error {
 				return fmt.Errorf("the destination did not take uid %d within %s: %w",
 					message.UID, w.destinationAppendTimeout(), context.DeadlineExceeded)
 			}
+			var answer imapclient.AppendRefusedError
+			if errors.As(err, &answer) && !answer.NotTheMessage() {
+				enough, noteErr := noteRefusal(w.ctx, db, item, search.UIDValidity, message, answer, time.Now())
+				if noteErr != nil {
+					return noteErr
+				}
+				if enough && len(refused) < maxRefusedInARow {
+					refused = append(refused, refusedMessage{message.UID, fingerprint, marker})
+					return nil
+				}
+			}
 			if err != nil {
 				return err
 			}
+			for _, left := range refused {
+				if err := recordHandledMessage(w.ctx, db, item, search.UIDValidity, left.uid,
+					left.fingerprint, left.marker, 0, "refused"); err != nil {
+					return err
+				}
+				log.Printf("remote imap sync left out a message the destination refuses user_id=%d routine_id=%d uid=%d",
+					item.UserID, item.ID, left.uid)
+			}
+			refused = nil
 			transferred++
 			runStatus.Update(scanned, transferred, skipped, currentUID)
 			unrefreshedCopies = true
@@ -864,6 +908,12 @@ func (w *routineWorker) failureDelay(err error, failures, authFailures int) time
 			authFailures = 1
 		}
 		return remoteAuthenticationRetryDelay(authFailures)
+	}
+	var refused imapclient.AppendRefusedError
+	if errors.As(err, &refused) && (refused.Full() || !refused.NotTheMessage()) && failures > 1 && (w == nil || w.retryDelayFunc == nil) {
+		// Every attempt fetches the message anew, and a full mailbox or a message
+		// that is too large is still that in five minutes.
+		return pollInterval
 	}
 	return w.retryDelay(failures)
 }
