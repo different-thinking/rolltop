@@ -19,9 +19,9 @@ export function OutboxSidebarItem({ userID, openCompose }: { userID: number; ope
     if (!(await removeQueuedMail(userID, mail.requestID))) window.alert("This message is being sent right now.");
   }
 
-  function retry(mail: QueuedMailSummary) {
+  async function retry(mail: QueuedMailSummary) {
     if (mail.state === "unconfirmed" && !window.confirm("This message may have arrived already. Send it again?")) return;
-    void retryQueuedMail(userID, mail.requestID);
+    if (!(await retryQueuedMail(userID, mail.requestID))) window.alert("This message is open for editing or being sent right now.");
   }
 
   return (
@@ -39,7 +39,7 @@ export function OutboxSidebarItem({ userID, openCompose }: { userID: number; ope
               <span className="outbox-entry-state">{stateText(mail)}</span>
               <span className="outbox-entry-actions">
                 {mail.state !== "waiting" ? (
-                  <button className="ghost" type="button" onClick={() => retry(mail)}>{mail.state === "held" ? "Send" : "Send again"}</button>
+                  <button className="ghost" type="button" onClick={() => void retry(mail)}>{mail.state === "held" ? "Send" : "Send again"}</button>
                 ) : null}
                 {mail.editable ? (
                   <button className="ghost" type="button" onClick={() => openCompose(`outbox=${mail.requestID}`)}>Edit</button>

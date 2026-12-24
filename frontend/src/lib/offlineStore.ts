@@ -39,7 +39,8 @@ type OfflineEntry<T = unknown> = { meta: OfflineEntryMeta; data: T };
 
 type OfflineBackend = {
   get(key: string): Promise<OfflineEntry | null>;
-  put(entry: OfflineEntry): Promise<void>;
+  /** put writes an entry and drops the one it replaces, both or neither. */
+  put(entry: OfflineEntry, replaces?: string): Promise<void>;
   delete(keys: string[]): Promise<void>;
   list(userID: number): Promise<OfflineEntryMeta[]>;
   listAll(): Promise<OfflineEntryMeta[]>;
@@ -91,7 +92,8 @@ function memoryBackend(): OfflineBackend {
     async get(key) {
       return entries.get(key) || null;
     },
-    async put(entry) {
+    async put(entry, replaces) {
+      if (replaces) entries.delete(replaces);
       entries.set(entry.meta.key, entry);
     },
     async delete(keys) {
@@ -188,9 +190,13 @@ function indexedDBBackend(): OfflineBackend {
       if (!validMeta(meta) || data === undefined) return null;
       return { meta, data };
     },
-    async put(entry) {
+    async put(entry, replaces) {
       const connection = await db();
       const transaction = connection.transaction([metaStore, dataStore], "readwrite");
+      if (replaces) {
+        transaction.objectStore(metaStore).delete(replaces);
+        transaction.objectStore(dataStore).delete(replaces);
+      }
       transaction.objectStore(metaStore).put(entry.meta);
       transaction.objectStore(dataStore).put(entry.data, entry.meta.key);
       await transactionDone(transaction);
@@ -293,8 +299,8 @@ function sizeOf(data: unknown): number {
  * the same kind back under its limits, oldest first. It never throws: a copy
  * that could not be kept is a copy the network answers for next time. A kind in
  * `neverEvicted` answers false instead of trimming. `bytes` is the size of data
- * JSON cannot measure (files), and `replaces` an entry about to go, which does
- * not count against the limits.
+ * JSON cannot measure (files), and `replaces` an entry this one takes the place
+ * of: it goes in the same step and does not count against the limits.
  */
 export async function saveOfflineEntry(
   userID: number,
@@ -310,11 +316,12 @@ export async function saveOfflineEntry(
   const meta: OfflineEntryMeta = { key, user_id: userID, kind, name, saved_at: Date.now(), bytes };
   return withBackend(async (store) => {
     if (neverEvicted.has(kind)) {
-      const leaving = new Set([key, entryKey(userID, kind, options.replaces || "")]);
+      const replaced = options.replaces ? entryKey(userID, kind, options.replaces) : "";
+      const leaving = new Set([key, replaced]);
       const others = (await store.list(userID)).filter((entry) => entry.kind === kind && !leaving.has(entry.key));
       const total = others.reduce((sum, entry) => sum + entry.bytes, bytes);
       if (others.length >= limits[kind].entries || total > limits[kind].bytes) return false;
-      await store.put({ meta, data });
+      await store.put({ meta, data }, replaced);
       return true;
     }
     await store.put({ meta, data });

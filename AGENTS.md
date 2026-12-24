@@ -200,17 +200,20 @@ site and in review.
   (`refusedLogin`; `googletoken.AuthError` wraps both).
 - **`remote_imap_sync` leaves a message out only when it is the message**
   (`plugins/remote_imap_sync/backend/refusals.go`). One the destination never
-  takes would hold up everything behind it, so it is left out and listed on the
-  routine. Four conditions keep that from losing mail. Only the server's own NO
-  or BAD to that APPEND counts (`imapclient.AppendRefusedError`), never a
-  timeout or a lost connection. A refusal about the destination
-  (`NotTheMessage`: full, missing folder, temporary) never counts, whatever
-  comes after it. It takes five refusals over an hour. And the destination has to
-  accept a **later** message in the same run, because a server's wording is no
-  proof: one that takes nothing leaves nothing out. Until then the position
-  stays in front of the message. The upload is written by
-  `appendAndReadAnswer` because `client.Append` drops the response code, and
-  the whole answer of a server that refuses by size before it asks for the text.
+  takes would hold up everything behind it, so the mail behind it is copied while
+  it stays open, and it is left out and listed on the routine in the end. Four
+  conditions keep that from losing mail. Only the server's own NO or BAD to that
+  APPEND counts (`imapclient.AppendRefusedError`), never a timeout or a lost
+  connection. A refusal about the destination (`NotTheMessage`: full, missing
+  folder, temporary) never counts and ends the run. It takes five refusals over
+  an hour. And the destination has to take **other** mail between the last two
+  of them, because a server's wording is no proof: one that takes nothing
+  leaves nothing out, and stops the routine once `maxOpenRefusals` wait. The
+  position stays in front of the first open one, so what was copied behind it is
+  known from the ledger and not fetched again (`refusals.due`). The upload is
+  written by `appendAndReadAnswer` because `client.Append` drops the response
+  code, and the whole answer of a server that refuses by size before it asks for
+  the text.
 - A move of many messages is one IMAP command, not one per message. Each message
   used to pay its own SELECT, UID SEARCH and UID MOVE — three network round
   trips against a server that also rate limits them — which is why a
@@ -354,7 +357,8 @@ site and in review.
   a send that never got its turn (`sendCanWait`; a refused login is not one of
   them). The reason then stands on the message. A refused or unconfirmed message
   waits for the reader. A message open for editing is held, and leaves the
-  outbox only once its edited version is sent or queued. And text decrypted from
+  outbox only once its edited version is sent or queued. While a composer has
+  it open in any tab, the sidebar does not send it (`keepForEditing`). And text decrypted from
   an encrypted mail is never queued in the clear. Offline a new message opens
   with the identities of the last composer (`lib/composeLoad.ts`); a reply does
   not open, because its quote and the account it leaves from are the server's to

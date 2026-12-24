@@ -12,7 +12,7 @@ import { formatAddress, splitAddressList } from "../../lib/addresses";
 import { messageFromError } from "../../lib/errors";
 import { isSendChord } from "../../lib/keyboard";
 import { loadCompose, type ComposeStart } from "../../lib/composeLoad";
-import { enqueueMail, removeQueuedMail } from "../../lib/mailOutbox";
+import { enqueueMail, keepForEditing, removeQueuedMail } from "../../lib/mailOutbox";
 import { useServerReachable } from "../../lib/offline";
 import { newRequestID } from "../../lib/requestID";
 import { sendUnanswered, sendUnconfirmed } from "./sendFailure";
@@ -376,6 +376,8 @@ export function ComposeBox({
   // confidential -- initial.pgp_encrypted covers the reply-to-encrypted case even
   // if the user later toggles encryption off, since the quote is already present.
   const recoverySensitive = Boolean(initial.pgp_encrypted) || composeSecurity.encrypt;
+
+  useEffect(() => (outboxID ? keepForEditing(outboxID) : undefined), [outboxID]);
 
   useEffect(() => {
     const initialForm = {

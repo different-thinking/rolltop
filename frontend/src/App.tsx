@@ -2,7 +2,7 @@
 // toast lifecycle, server-sent events, browser-history navigation, and the compose overlay.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ApiError, api } from "./api";
+import { api } from "./api";
 import { notifyChromeEvent } from "./chromeEvents";
 import type { Bootstrap, ChromeEvent, FrontendPluginDefinition, SyncRun, ThemeDefinition } from "./types";
 import type { LocationState, MailCategoryTarget, MessageTransferAction, MoveTarget, SecurityUnlockState, Toast, ToastCommitReason, ToastUndo } from "./appTypes";
@@ -13,6 +13,7 @@ import { AppShell } from "./features/layout/AppShell";
 import { ComposeOverlay } from "./features/compose/ComposeViews";
 import { RouteView } from "./RouteView";
 import { whenSafeToReload } from "./lib/deliver";
+import { endSession } from "./lib/endSession";
 import { messageFromError } from "./lib/errors";
 import { recordFiledMessages, releaseFiledMessages } from "./lib/filedMessages";
 import { messageCountLabel } from "./lib/format";
@@ -246,16 +247,6 @@ async function unsubscribeWebPush(csrf: string) {
  * compose overlay. Feature views stay below RouteView so they can be remounted
  * by URL changes without taking the shell state with them.
  */
-/** endSession ends this browser's session on the server. A refused token is an
- * answer too: the session this page belongs to is gone, ended in another tab. */
-async function endSession(csrf: string): Promise<void> {
-  try {
-    await api.logout(csrf);
-  } catch (err) {
-    if (!(err instanceof ApiError && err.status === 403)) throw err;
-  }
-}
-
 export default function App() {
   const [location, setLocation] = useState<LocationState>(() => currentLocation());
   const [bootstrap, setBootstrap] = useState<Bootstrap | null>(() => {
@@ -1166,8 +1157,10 @@ export default function App() {
     }
     await Promise.allSettled(cleanup);
     const userID = bootstrap.user?.id;
+    let ended = false;
     try {
       await endSession(csrf);
+      ended = true;
       setSessionLeftOpen(false);
     } catch {
       // Said on the sign-in page, where it stays until the session is ended.
@@ -1186,13 +1179,16 @@ export default function App() {
       securityUnlockCallbackRef.current = null;
       setBootstrap((current) => (current ? { ...current, user: null, mailboxes: [] } : current));
       navigate("/login");
+      // The token here ended with the session; signing in again needs a new one.
+      if (ended) void refreshBootstrap();
     }
-  }, [applySecurityUnlock, bootstrap?.csrf, bootstrap?.user, navigate]);
+  }, [applySecurityUnlock, bootstrap?.csrf, bootstrap?.user, navigate, refreshBootstrap]);
 
   const endOpenSession = useCallback(async () => {
     await endSession(bootstrap?.csrf || "");
     setSessionLeftOpen(false);
-  }, [bootstrap?.csrf]);
+    await refreshBootstrap();
+  }, [bootstrap?.csrf, refreshBootstrap]);
 
   const openCompose = useCallback((query = "") => {
     setComposeOverlayQuery(query.replace(/^\?/, ""));

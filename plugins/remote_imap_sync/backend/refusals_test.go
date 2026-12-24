@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -72,24 +73,29 @@ func newRefusalFixture(t *testing.T, source ...uint32) *refusalFixture {
 	return f
 }
 
-// refuseForLong runs the routine until its first refused message has been
-// refused often enough.
-func (f *refusalFixture) refuseForLong(t *testing.T) error {
+// poll runs the routine once, that long after the run before.
+func (f *refusalFixture) poll(t *testing.T, after time.Duration) {
 	t.Helper()
-	var err error
-	for range refusalAttempts {
-		if err = f.worker.runOnce("scheduled", 1); err == nil {
-			t.Fatal("a run went through before the message was refused often enough")
-		}
+	f.age(t, after)
+	if err := f.worker.runOnce("scheduled", 1); err != nil {
+		t.Fatal(err)
 	}
-	f.age(t, 2*refusalPeriod)
-	return f.worker.runOnce("scheduled", 1)
+}
+
+func (f *refusalFixture) wantCopied(t *testing.T, copied string, position uint32) {
+	t.Helper()
+	if fmt.Sprint(f.copied) != copied || f.position(t) != position {
+		t.Fatalf("copied %v, position %d; want %s, %d", f.copied, f.position(t), copied, position)
+	}
 }
 
 func (f *refusalFixture) age(t *testing.T, by time.Duration) {
 	t.Helper()
 	if _, err := f.db.Exec(`UPDATE plugin_remote_imap_sync_refusals SET first_refused_at = first_refused_at - ?,
 		last_refused_at = last_refused_at - ?`, int64(by/time.Second), int64(by/time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.Exec(`UPDATE plugin_remote_imap_sync_messages SET copied_at = copied_at - ?`, int64(by/time.Second)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -119,26 +125,30 @@ func (f *refusalFixture) position(t *testing.T) uint32 {
 func TestRefusedMessageIsLeftOutAndShown(t *testing.T) {
 	f := newRefusalFixture(t, 1, 2, 3)
 	f.answers[2] = errTooLarge
-	if err := f.worker.runOnce("scheduled", 1); err == nil || f.position(t) != 1 {
-		t.Fatalf("first refusal: err=%v position=%d, want a failed run that stays in front of it", err, f.position(t))
-	}
-	if view := f.view(t); len(view.Refused) != 1 || view.Refused[0].SkippedAt != 0 || !strings.Contains(view.LastError, "refuses a message") {
+	f.poll(t, 0)
+	f.wantCopied(t, "[1 3]", 1)
+	if view := f.view(t); len(view.Refused) != 1 || view.Refused[0].SkippedAt != 0 || view.LastError != "" {
 		t.Fatalf("a message refused once is not shown as waiting: %+v", view)
 	}
-	for range refusalAttempts + 3 {
-		if err := f.worker.runOnce("scheduled", 1); err == nil {
-			t.Fatal("a message was left out within minutes")
-		}
+	// What was copied behind it is not downloaded again, and it is not either
+	// before its pause is over.
+	f.poll(t, time.Minute)
+	if f.fetched != 3 {
+		t.Fatalf("downloaded %d messages, want 3", f.fetched)
 	}
-	f.age(t, 2*refusalPeriod)
-	if err := f.worker.runOnce("scheduled", 1); err != nil {
-		t.Fatal(err)
+	for range refusalAttempts {
+		f.poll(t, pollInterval)
 	}
-	if fmt.Sprint(f.copied) != "[1 3]" || f.position(t) != 3 {
-		t.Fatalf("copied %v up to %d, want 1 and 3", f.copied, f.position(t))
+	if view := f.view(t); view.Refused[0].SkippedAt != 0 {
+		t.Fatalf("left out although nothing was accepted since: %+v", view.Refused)
 	}
+	f.source = append(f.source, 4)
+	f.poll(t, pollInterval)
+	f.wantCopied(t, "[1 3 4]", 1)
+	f.poll(t, pollInterval)
+	f.wantCopied(t, "[1 3 4]", 4)
 	view := f.view(t)
-	if view.RefusedTotal != 1 || len(view.Refused) != 1 || view.SkippedTotal != 0 || view.TransferredTotal != 2 || view.LastError != "" {
+	if view.RefusedTotal != 1 || len(view.Refused) != 1 || view.SkippedTotal != 0 || view.TransferredTotal != 3 || view.LastError != "" {
 		t.Fatalf("routine = %+v", view)
 	}
 	left := view.Refused[0]
@@ -165,24 +175,47 @@ func TestRefusedMessageIsLeftOutAndShown(t *testing.T) {
 	}
 }
 
-func TestDestinationThatTakesNothingLeavesNothingOut(t *testing.T) {
-	f := newRefusalFixture(t, 1, 2)
-	f.answers[1], f.answers[2] = errTooLarge, errTooLarge
-	for range 3 * refusalAttempts {
-		_ = f.worker.runOnce("scheduled", 1)
-		f.age(t, refusalPeriod)
+func TestMessagesRefusedInARowDoNotHoldUpWhatFollows(t *testing.T) {
+	f := newRefusalFixture(t)
+	for uid := uint32(1); uid <= 30; uid++ {
+		f.source, f.answers[uid] = append(f.source, uid), errTooLarge
 	}
-	if view := f.view(t); f.position(t) != 0 || len(view.Refused) != 2 || view.Refused[0].SkippedAt+view.Refused[1].SkippedAt != 0 {
-		t.Fatalf("position %d, refused %+v; want both to wait", f.position(t), view.Refused)
+	f.source = append(f.source, 31)
+	f.poll(t, 0)
+	f.wantCopied(t, "[31]", 0)
+	for range refusalAttempts {
+		f.poll(t, pollInterval)
+	}
+	f.source = append(f.source, 32)
+	f.poll(t, pollInterval)
+	f.poll(t, pollInterval)
+	f.wantCopied(t, "[31 32]", 32)
+	if view := f.view(t); view.RefusedTotal != 30 {
+		t.Fatalf("listed %d, want 30", view.RefusedTotal)
+	}
+}
+
+func TestDestinationThatTakesNothingLeavesNothingOut(t *testing.T) {
+	f := newRefusalFixture(t)
+	for uid := uint32(1); uid <= maxOpenRefusals+20; uid++ {
+		f.source, f.answers[uid] = append(f.source, uid), errTooLarge
+	}
+	for range 2 * refusalAttempts {
+		if err := f.worker.runOnce("scheduled", 1); !errors.Is(err, errDestinationTakesNothing) {
+			t.Fatalf("a destination that takes nothing reads as %v", err)
+		}
+		f.age(t, pollInterval)
+	}
+	view := f.view(t)
+	if f.position(t) != 0 || view.RefusedTotal != maxOpenRefusals || view.Refused[0].SkippedAt != 0 || !strings.Contains(view.LastError, "every message") {
+		t.Fatalf("position %d, refused %d, %q", f.position(t), view.RefusedTotal, view.LastError)
 	}
 	// Once it takes mail again, nothing is missing.
 	clear(f.answers)
-	f.age(t, refusalRest)
-	if err := f.worker.runOnce("scheduled", 1); err != nil {
-		t.Fatal(err)
-	}
-	if view := f.view(t); fmt.Sprint(f.copied) != "[1 2]" || len(view.Refused) != 0 || f.position(t) != 2 {
-		t.Fatalf("copied %v up to %d, still refused %+v", f.copied, f.position(t), view.Refused)
+	f.poll(t, refusalRest)
+	f.poll(t, pollInterval)
+	if view := f.view(t); len(f.copied) != maxOpenRefusals+20 || len(view.Refused) != 0 || f.position(t) != maxOpenRefusals+20 {
+		t.Fatalf("copied %d up to %d, still refused %d", len(f.copied), f.position(t), view.RefusedTotal)
 	}
 }
 
@@ -216,37 +249,34 @@ func TestOnlyRefusalsOfTheMessageCount(t *testing.T) {
 func TestRefusedMessageWithNothingBehindItRests(t *testing.T) {
 	f := newRefusalFixture(t, 1)
 	f.answers[1] = errTooLarge
-	if err := f.refuseForLong(t); err != nil {
-		t.Fatal(err)
+	f.poll(t, 0)
+	for range refusalAttempts {
+		f.poll(t, pollInterval)
 	}
 	fetched := f.fetched
-	if err := f.worker.runOnce("scheduled", 1); err != nil || f.fetched != fetched {
-		t.Fatalf("err=%v, downloaded %d times more", err, f.fetched-fetched)
+	f.poll(t, pollInterval)
+	if f.fetched != fetched {
+		t.Fatal("downloaded again although only other mail can decide about it")
 	}
 	if err := f.worker.runOnce("manual", 1); err != nil || f.fetched != fetched+1 {
 		t.Fatalf("Run now offered it %d times, %v", f.fetched-fetched, err)
 	}
-	f.source = append(f.source, 2)
-	if err := f.worker.runOnce("idle", 1); err != nil {
-		t.Fatal(err)
-	}
-	if view := f.view(t); fmt.Sprint(f.copied) != "[2]" || f.position(t) != 2 || view.Refused[0].SkippedAt == 0 {
-		t.Fatalf("copied %v up to %d, refused %+v", f.copied, f.position(t), view.Refused)
+	f.poll(t, refusalRest)
+	if f.fetched != fetched+2 {
+		t.Fatal("not offered again after its rest")
 	}
 }
 
 func TestRefusalOfDeletedMailStopsWaiting(t *testing.T) {
 	f := newRefusalFixture(t, 1, 2)
 	f.answers[1] = errTooLarge
-	if err := f.worker.runOnce("scheduled", 1); err == nil {
-		t.Fatal("the refusal went unnoticed")
-	}
-	f.source = []uint32{2}
-	if err := f.worker.runOnce("scheduled", 1); err != nil {
-		t.Fatal(err)
-	}
-	if view := f.view(t); f.position(t) != 2 || len(view.Refused) != 0 {
-		t.Fatalf("position %d, refused %+v", f.position(t), view.Refused)
+	f.poll(t, 0)
+	f.wantCopied(t, "[2]", 0)
+	f.source = []uint32{2, 3}
+	f.poll(t, pollInterval)
+	f.wantCopied(t, "[2 3]", 3)
+	if view := f.view(t); len(view.Refused) != 0 {
+		t.Fatalf("refused %+v", view.Refused)
 	}
 }
 
@@ -256,33 +286,10 @@ func TestRefusalsAreRetriedMoreSlowly(t *testing.T) {
 	if first, later := w.failureDelay(full, 1, 1), w.failureDelay(full, 2, 1); first != retryDelay(1) || later != pollInterval {
 		t.Fatalf("pauses = %s, %s", first, later)
 	}
+	if got := w.failureDelay(errDestinationTakesNothing, 2, 1); got != pollInterval {
+		t.Fatalf("pause after a destination that takes nothing = %s", got)
+	}
 	if got := w.failureDelay(imapclient.AppendRefusedError{Code: "UNAVAILABLE"}, 2, 1); got != retryDelay(2) {
 		t.Fatalf("pause after a temporary refusal = %s", got)
-	}
-}
-
-// TestHandledMailBehindARefusalDoesNotMoveThePosition covers mail an earlier
-// run copied: it is stepped over, and proves nothing about the destination.
-func TestHandledMailBehindARefusalDoesNotMoveThePosition(t *testing.T) {
-	f := newRefusalFixture(t, 1, 2)
-	f.answers[1] = errTooLarge
-	if _, err := f.db.Exec(`INSERT INTO plugin_remote_imap_sync_messages
-		(user_id, routine_id, source_uidvalidity, source_uid, source_fingerprint, marker, destination_uid, status, copied_at)
-		VALUES (?, ?, 7, 2, 'copied', 'copied', 102, 'transferred', 1)`, f.owner.ID, f.item.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.refuseForLong(t); err != nil {
-		t.Fatal(err)
-	}
-	if view := f.view(t); f.position(t) != 0 || len(view.Refused) != 1 || view.Refused[0].SkippedAt != 0 {
-		t.Fatalf("position %d, refused %+v; want it to wait", f.position(t), view.Refused)
-	}
-	fetched := f.fetched
-	if err := f.worker.runOnce("scheduled", 1); err != nil || f.fetched != fetched {
-		t.Fatalf("err=%v, downloaded %d times more", err, f.fetched-fetched)
-	}
-	f.source = append(f.source, 3)
-	if err := f.worker.runOnce("scheduled", 1); err != nil || fmt.Sprint(f.copied) != "[3]" || f.position(t) != 3 {
-		t.Fatalf("err=%v, copied %v up to %d", err, f.copied, f.position(t))
 	}
 }

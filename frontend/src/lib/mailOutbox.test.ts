@@ -7,6 +7,7 @@ import { loadComposeRecovery, saveComposeRecovery } from "./composeLocal";
 import {
   enqueueMail,
   flushMailOutbox,
+  keepForEditing,
   loadMailOutbox,
   loadQueuedMail,
   mailOutboxSnapshot,
@@ -166,6 +167,18 @@ describe("mail outbox", () => {
     expect(states()).toEqual({ "m-1": "held" });
     expect(await enqueueMail(1, { requestID: "m-2", form: form("edited"), attachments: [], replaces: "m-1" })).toBe(true);
     expect(states()).toEqual({ "m-2": "waiting" });
+  });
+
+  it("does not put a message back in line while a composer has it open", async () => {
+    await queueInOrder("m-1");
+    await openQueuedMail(1, "m-1");
+    const close = [keepForEditing("m-1"), keepForEditing("m-1")];
+    close[0]();
+    expect(await retryQueuedMail(1, "m-1")).toBe(false);
+    expect(states()).toEqual({ "m-1": "held" });
+    close[1]();
+    expect(await retryQueuedMail(1, "m-1")).toBe(true);
+    expect(states()).toEqual({ "m-1": "waiting" });
   });
 
   it("does not hand out or discard a message while it is being sent", async () => {

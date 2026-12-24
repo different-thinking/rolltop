@@ -242,9 +242,40 @@ export async function removeQueuedMail(userID: number, requestID: string): Promi
   return removed === true;
 }
 
+// Composers of this tab that have a message open, by its name.
+const editing = new Map<string, number>();
+const editLock = (requestID: string) => `rolltop-mail-outbox:edit:${requestID}`;
+
+/** keepForEditing says that a composer has a message open, to every tab, until
+ * the function it returns is called. */
+export function keepForEditing(requestID: string): () => void {
+  editing.set(requestID, (editing.get(requestID) || 0) + 1);
+  let release = () => {};
+  const closed = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  if (typeof navigator !== "undefined" && navigator.locks) {
+    void navigator.locks.request(editLock(requestID), { mode: "shared" }, () => closed);
+  }
+  return () => {
+    const left = (editing.get(requestID) || 1) - 1;
+    if (left > 0) editing.set(requestID, left);
+    else editing.delete(requestID);
+    release();
+  };
+}
+
+async function openInAComposer(requestID: string): Promise<boolean> {
+  if (editing.has(requestID)) return true;
+  if (typeof navigator === "undefined" || !navigator.locks) return false;
+  return navigator.locks.request(editLock(requestID), { ifAvailable: true }, async (granted) => granted === null);
+}
+
 /** retryQueuedMail puts a message back in line. One that may have arrived gets a
- * new name, because the server never mails the old one again. */
+ * new name, because the server never mails the old one again. One that is open
+ * in a composer stays: the reader would send it as it was and as edited. */
 export async function retryQueuedMail(userID: number, requestID: string): Promise<boolean> {
+  if (await openInAComposer(requestID)) return false;
   return (await update(userID, requestID, (mail) => ({
     ...mail,
     requestID: mail.state === "unconfirmed" ? newRequestID() : mail.requestID,
@@ -349,4 +380,5 @@ export function resetMailOutboxForTests(): void {
   flushing = null;
   held.clear();
   opening.clear();
+  editing.clear();
 }

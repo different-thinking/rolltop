@@ -341,14 +341,17 @@ func recordHandledMessageAt(ctx context.Context, db *sql.DB, item routine, uidVa
 		return err
 	}
 	result, err = tx.ExecContext(ctx, `UPDATE plugin_remote_imap_sync_routines SET
-		source_uidvalidity = ?, last_source_uid = CASE WHEN last_source_uid < ? AND NOT EXISTS (
-			SELECT 1 FROM plugin_remote_imap_sync_refusals AS refusal
-			WHERE refusal.user_id = plugin_remote_imap_sync_routines.user_id
-			AND refusal.routine_id = plugin_remote_imap_sync_routines.id
-			AND refusal.source_uidvalidity = ? AND refusal.source_uid < ? AND refusal.skipped_at = 0
-		) THEN ? ELSE last_source_uid END,
+		source_uidvalidity = ?, last_source_uid = GREATEST(last_source_uid, COALESCE((
+			SELECT MAX(done.source_uid) FROM plugin_remote_imap_sync_messages AS done
+			WHERE done.user_id = plugin_remote_imap_sync_routines.user_id
+			AND done.routine_id = plugin_remote_imap_sync_routines.id AND done.source_uidvalidity = ?
+			AND done.source_uid < COALESCE((
+				SELECT MIN(waiting.source_uid) FROM plugin_remote_imap_sync_refusals AS waiting
+				WHERE waiting.user_id = done.user_id AND waiting.routine_id = done.routine_id
+				AND waiting.source_uidvalidity = done.source_uidvalidity AND waiting.skipped_at = 0
+			), 4294967296)), 0)),
 		last_activity_at = ?, transferred_total = transferred_total + ?, skipped_total = skipped_total + ?,
-		updated_at = ? WHERE user_id = ? AND id = ?`, uidValidity, uid, uidValidity, uid, uid, now,
+		updated_at = ? WHERE user_id = ? AND id = ?`, uidValidity, uidValidity, now,
 		transferred, skipped, now, item.UserID, item.ID)
 	if err != nil {
 		return err
