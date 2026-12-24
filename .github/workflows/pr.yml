@@ -349,7 +349,7 @@ jobs:
           packages: platform-tools
 
       - name: Set Up Gradle
-        uses: gradle/actions/setup-gradle@v5
+        uses: gradle/actions/setup-gradle@v6
 
       # Unit tests and lint compile the debug variant, which is what an ordinary
       # change can break. Nothing packages an APK before the release job does, so

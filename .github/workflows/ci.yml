@@ -356,7 +356,7 @@ jobs:
         # version, so pinning one on the action only installs a standalone
         # Gradle the build never invokes. The action is kept for its
         # dependency caching.
-        uses: gradle/actions/setup-gradle@v5
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Install Frontend Dependencies
         run: npm ci
