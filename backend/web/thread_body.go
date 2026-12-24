@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"rolltop/backend/remoteimages"
 )
@@ -262,7 +263,7 @@ func clipHTMLQuote(bodyHTML string) (string, bool) {
 	if strings.TrimSpace(bodyHTML) == "" {
 		return bodyHTML, false
 	}
-	lower := strings.ToLower(bodyHTML)
+	lower := lowerSameLength(bodyHTML)
 	markers := []string{
 		`class="gmail_quote`,
 		`class='gmail_quote`,
@@ -302,6 +303,22 @@ func clipHTMLQuote(bodyHTML string) (string, bool) {
 		return bodyHTML, false
 	}
 	return strings.TrimSpace(bodyHTML[:best]), true
+}
+
+// lowerSameLength lowercases text so that every offset in the result is the same
+// place in the original. strings.ToLower does not promise that: a few letters,
+// such as U+023A, take another number of bytes in lower case. Those stay as they
+// are, and so do bytes that are no UTF-8.
+func lowerSameLength(text string) string {
+	out := []byte(text)
+	for i := 0; i < len(text); {
+		r, size := utf8.DecodeRuneInString(text[i:])
+		if lower := unicode.ToLower(r); lower != r && utf8.RuneLen(lower) == size {
+			utf8.EncodeRune(out[i:i+size], lower)
+		}
+		i += size
+	}
+	return string(out)
 }
 
 func htmlContainsForwardedMessage(lowerHTML string) bool {

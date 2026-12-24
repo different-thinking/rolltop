@@ -813,3 +813,22 @@ func TestClippedEmailBodyKeepsTextThatOnlyResemblesAGermanQuoteHeader(t *testing
 		}
 	}
 }
+
+// Some letters take another number of bytes in lower case, so an offset found in
+// the lowercased text is not one in the original.
+func TestLettersThatChangeLengthInLowerCaseMoveNoOffset(t *testing.T) {
+	for _, letter := range []string{"\u023a", "\u0130", "\u1e9e", "\u212a", "\xff"} {
+		text := strings.Repeat(letter, 400)
+		if got := len(lowerSameLength(text + "QUOTE\u00c4")); got != len(text)+7 {
+			t.Errorf("%q: lowercased length = %d, want %d", letter, got, len(text)+7)
+		}
+		body := "<p>My answer " + text + "</p><BLOCKQUOTE>their words</BLOCKQUOTE>"
+		clipped, hidden := clipHTMLQuote(body)
+		if want := "<p>My answer " + text + "</p>"; !hidden || clipped != want {
+			t.Errorf("%q: clipped = %t, %d bytes, want %d", letter, hidden, len(clipped), len(want))
+		}
+		if snippet := snippetAroundSearchTerm(text+" the \u00dcbergabe is on Monday", []string{"\u00fcbergabe"}); !strings.Contains(snippet, "\u00dcbergabe is on Monday") {
+			t.Errorf("%q: snippet = %q, want the passage that matched", letter, snippet)
+		}
+	}
+}
