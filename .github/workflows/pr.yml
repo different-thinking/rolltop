@@ -351,8 +351,9 @@ jobs:
       - name: Set Up Gradle
         uses: gradle/actions/setup-gradle@v5
 
-      # Unit tests and lint already compile the debug variant, so assembling an
-      # APK on a pull request would only repeat work `ci.yml` does on `main`.
+      # Unit tests and lint compile the debug variant, which is what an ordinary
+      # change can break. Nothing packages an APK before the release job does, so
+      # an update of the build tools needs a local `:app:assembleRelease`.
       - name: Run Android Unit Tests And Lint
         run: ./android/gradlew -p android :app:testDebugUnitTest :app:lintDebug --stacktrace
 

@@ -10,7 +10,6 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequest
-import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequest
 import androidx.work.WorkManager
 import androidx.work.Worker
@@ -76,7 +75,7 @@ class NewMailPollWorker(context: Context, params: WorkerParameters) : Worker(con
                 .build()
             val request = OneTimeWorkRequest.Builder(NewMailPollWorker::class.java)
                 .setConstraints(constraints)
-                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .expeditedWhereSupported()
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(
                 UNIQUE_IMMEDIATE_WORK_NAME,

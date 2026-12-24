@@ -74,7 +74,7 @@ internal object AgendaWidgetStore {
     }
 
     /** markFailed keeps the copy and notes that it could not be renewed. */
-    fun markFailed(context: Context, serverUrl: String, at: Long) = synchronized(lock) {
+    fun markFailed(context: Context, serverUrl: String, at: Long): Unit = synchronized(lock) {
         val current = load(context)?.takeIf { it.serverUrl == serverUrl } ?: return
         write(context, current.copy(failedAt = at))
     }

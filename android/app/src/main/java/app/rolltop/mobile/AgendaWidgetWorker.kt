@@ -6,7 +6,6 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequest
-import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequest
 import androidx.work.WorkManager
 import androidx.work.Worker
@@ -145,7 +144,7 @@ class AgendaWidgetWorker(context: Context, params: WorkerParameters) : Worker(co
         fun refreshNow(context: Context) {
             val request = OneTimeWorkRequest.Builder(AgendaWidgetWorker::class.java)
                 .setConstraints(networkConstraint())
-                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .expeditedWhereSupported()
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(
                 IMMEDIATE_WORK_NAME,
