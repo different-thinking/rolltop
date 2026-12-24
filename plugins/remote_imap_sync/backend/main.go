@@ -14,9 +14,11 @@ import (
 	"time"
 
 	mmcrypto "rolltop/backend/crypto"
+	"rolltop/backend/googletoken"
 	"rolltop/backend/imapclient"
 	"rolltop/backend/plugins"
 	"rolltop/backend/store"
+	"rolltop/backend/syncer"
 )
 
 const (
@@ -809,21 +811,54 @@ func sanitizeRemoteError(err error) string {
 		return "The destination folder is no longer available."
 	case strings.Contains(message, "destination account"):
 		return "The destination account is no longer available."
-	case strings.Contains(message, "authentication"), strings.Contains(message, "login"):
-		return "IMAP authentication failed. Check the username and app password."
 	case errors.Is(err, errRemoteSyncCoordinatorTimeout):
 		return "Local mailbox work is still finishing. The remote sync will retry shortly."
-	case errors.Is(err, context.DeadlineExceeded), strings.Contains(message, "timeout"), strings.Contains(message, "deadline"):
+	case errors.Is(err, context.DeadlineExceeded), strings.Contains(message, "timeout"),
+		strings.Contains(message, "timed out"), strings.Contains(message, "deadline"):
 		return "The IMAP server timed out."
-	case strings.Contains(message, "certificate"), strings.Contains(message, "tls"):
-		return "The IMAP server's TLS connection could not be verified."
-	case strings.Contains(message, "no such host"), strings.Contains(message, "connection refused"):
-		return "The IMAP server could not be reached."
+	case refusedLogin(err, message):
+		return "IMAP authentication failed. Check the username and app password."
 	case errors.Is(err, context.Canceled):
 		return "The IMAP operation was canceled."
+	case strings.Contains(message, "certificate"), strings.Contains(message, "tls: "):
+		return "The IMAP server's TLS connection could not be verified."
+	case strings.Contains(message, "no such host"), lostConnection(err):
+		return "The IMAP server could not be reached."
+	case strings.Contains(message, "tls"):
+		return "The IMAP server's TLS connection could not be verified."
 	default:
 		return "The IMAP server could not complete the request."
 	}
+}
+
+// refusedLogin reports whether the server refused the credentials. A connection
+// lost while logging in and a server that cannot check a login right now
+// (RFC 5530's UNAVAILABLE, a temporary failure) are neither, and pausing for
+// those the way a wrong password is paused for costs the reader hours.
+func refusedLogin(err error, message string) bool {
+	if lostConnection(err) {
+		return false
+	}
+	reason := message
+	if _, afterLogin, ok := strings.Cut(message, "login to imap server "); ok {
+		// Behind the server's address, which may hold any word itself.
+		_, reason, _ = strings.Cut(afterLogin, ": ")
+	} else if !strings.Contains(message, "authentication") && !strings.Contains(message, "invalid credentials") {
+		return false
+	}
+	// "Temporarily locked" and "too many attempts, try again later" are left out:
+	// they answer logins that came too often, which is what the long pause is for.
+	return !strings.Contains(reason, "unavailable") && !strings.Contains(reason, "temporary ")
+}
+
+// lostConnection looks behind googletoken.AuthError: imapclient puts it around
+// everything that goes wrong during a login, a connection that broke included.
+func lostConnection(err error) bool {
+	var login googletoken.AuthError
+	if errors.As(err, &login) {
+		err = login.Err
+	}
+	return syncer.ClassifyRemoteError(err) == syncer.RemoteErrorTransient
 }
 
 func writeScopedError(host plugins.APIHost, w http.ResponseWriter, err error, notFound string) {

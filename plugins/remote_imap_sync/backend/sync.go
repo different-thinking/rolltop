@@ -313,25 +313,9 @@ func (w *routineWorker) Start() {
 		defer w.wg.Done()
 		w.idleLoop()
 	}()
-	// A routine that was failing before a restart keeps the pause it had
-	// earned: next_retry_at used to be written for the UI only and never
-	// consulted, so every deploy restarted a failing routine hot against the
-	// server that had just been refusing it.
-	if wait := w.storedRetryWait(); wait > 0 {
-		w.wg.Add(1)
-		go func() {
-			defer w.wg.Done()
-			timer := time.NewTimer(wait)
-			defer timer.Stop()
-			select {
-			case <-w.ctx.Done():
-			case <-timer.C:
-				w.Trigger("startup")
-			}
-		}()
-		return
+	if w.storedRetryWait() <= 0 {
+		w.Trigger("startup")
 	}
-	w.Trigger("startup")
 }
 
 // storedRetryWait is how much of the pause recorded before a restart is left.
@@ -350,6 +334,20 @@ func (w *routineWorker) storedRetryWait() time.Duration {
 // login when the process stopped.
 func (w *routineWorker) pausedForCredentials() bool {
 	return w.item.LastError != "" && isRemoteAuthenticationError(errors.New(w.item.LastError))
+}
+
+// storedAuthFailures reads off the length of that pause how many logins had been
+// refused, so that the schedule goes on where the restart cut it off.
+func (w *routineWorker) storedAuthFailures() int {
+	if w.item.NextRetryAt.IsZero() || !w.pausedForCredentials() {
+		return 0
+	}
+	pause := w.item.NextRetryAt.Sub(w.item.LastStartedAt)
+	failures := 0
+	for failures < len(remoteAuthenticationRetryDelays) && pause >= remoteAuthenticationRetryDelays[failures] {
+		failures++
+	}
+	return failures
 }
 
 func (w *routineWorker) Stop() {
@@ -371,6 +369,14 @@ func (w *routineWorker) runLoop() {
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 	failures := 0
+	w.authFailures = w.storedAuthFailures()
+	// A routine that was failing before a restart keeps the pause it had earned,
+	// or every deploy would send it straight back to the server that had just
+	// been refusing it. It is waited out here, where nothing but the reader ends
+	// a pause; the ticker and the watch would both cut it short.
+	if wait := w.storedRetryWait(); wait > 0 && !w.waitToRetry(wait) {
+		return
+	}
 	for {
 		var trigger string
 		select {
@@ -399,9 +405,14 @@ func (w *routineWorker) runLoop() {
 			continue
 		}
 		delay := w.failureDelay(err, failures+1, w.authFailures+1)
-		if isRemoteAuthenticationError(err) {
+		var destination destinationLoginError
+		switch {
+		case errors.As(err, &destination):
+			// The source let this run in before the destination refused it.
+			w.authFailures = 0
+		case isRemoteAuthenticationError(err):
 			w.authFailures++
-		} else {
+		default:
 			failures++
 		}
 		if !w.waitToRetry(delay) {
@@ -433,7 +444,7 @@ func (w *routineWorker) waitToRetry(delay time.Duration) bool {
 }
 
 func (w *routineWorker) idleLoop() {
-	failures, authFailures := 0, 0
+	failures, authFailures := 0, w.storedAuthFailures()
 	// Watching logs in too, so a pause for refused credentials is kept here as
 	// well, or every restart would offer the server the wrong password again.
 	if wait := w.storedRetryWait(); wait > 0 && w.pausedForCredentials() {
@@ -641,6 +652,9 @@ func (w *routineWorker) runOnce(trigger string, failureAttempt int) error {
 	}
 	writer, err := w.fetcher.OpenSyncDestinationSession(w.ctx, destinationAccount, destinationMailbox.Name)
 	if err != nil {
+		if isRemoteAuthenticationError(err) {
+			err = destinationLoginError{err}
+		}
 		return fail(err)
 	}
 	defer writer.Close()
@@ -831,11 +845,24 @@ func (w *routineWorker) destinationAppendTimeout() time.Duration {
 	return remoteSyncAppendTimeout
 }
 
+// destinationLoginError is a login the destination refused. Its password belongs
+// to an account of this Rolltop and not to the routine, so correcting it tells
+// the routine nothing.
+type destinationLoginError struct{ err error }
+
+func (e destinationLoginError) Error() string { return e.err.Error() }
+func (e destinationLoginError) Unwrap() error { return e.err }
+
 // failureDelay picks the pause after a failed attempt. Refused logins are
 // counted apart from other failures, so a flaky network beforehand does not
-// make the first of them wait a day.
+// make the first of them wait a day. One the destination refused is tried again
+// every hour, because nothing says when its password was corrected.
 func (w *routineWorker) failureDelay(err error, failures, authFailures int) time.Duration {
 	if isRemoteAuthenticationError(err) && (w == nil || w.retryDelayFunc == nil) {
+		var destination destinationLoginError
+		if errors.As(err, &destination) {
+			authFailures = 1
+		}
 		return remoteAuthenticationRetryDelay(authFailures)
 	}
 	return w.retryDelay(failures)

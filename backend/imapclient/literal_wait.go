@@ -1,4 +1,4 @@
-// File overview: Ending an upload whose connection is gone.
+// File overview: Ending an upload, or a login, whose connection is gone.
 
 package imapclient
 
@@ -9,10 +9,11 @@ import (
 	"github.com/emersion/go-imap/client"
 )
 
-// watchLiteralWait covers one command that uploads a message. go-imap sends the
-// size, then waits for the server's go-ahead on a channel nothing answers once
-// the connection is closed: closing it, which ends every other command, left the
-// upload waiting forever. The returned function must run when the command ends.
+// watchLiteralWait covers one command that sends a literal: a message, or a user
+// name or password with letters beyond ASCII. go-imap sends the size, then waits
+// for the server's go-ahead on a channel nothing answers once the connection is
+// closed: closing it, which ends every other command, left this one waiting
+// forever. The returned function must run when the command ends.
 func watchLiteralWait(c *client.Client) func() {
 	continues, ok := literalGoAhead(c)
 	if !ok {

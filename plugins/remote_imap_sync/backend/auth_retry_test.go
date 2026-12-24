@@ -25,6 +25,72 @@ func TestRefusedLoginRetriesOnItsOwnSchedule(t *testing.T) {
 	if got := w.failureDelay(errors.New("connection reset"), 10, 3); got > maxRetryDelay {
 		t.Errorf("pause after a network failure = %s, want at most %s", got, maxRetryDelay)
 	}
+	// Nothing tells the routine that the destination account's password was
+	// corrected, so it keeps looking.
+	if got := w.failureDelay(destinationLoginError{errRefusedLogin}, 10, 5); got != time.Hour {
+		t.Errorf("pause after a login the destination refused = %s, want %s", got, time.Hour)
+	}
+}
+
+func TestRestartGoesOnWhereTheScheduleStood(t *testing.T) {
+	started := time.Now().Add(-time.Minute)
+	for refused := range len(remoteAuthenticationRetryDelays) {
+		pause := remoteAuthenticationRetryDelay(refused + 1)
+		worker := &routineWorker{item: routine{LastError: sanitizeRemoteError(errRefusedLogin), LastStartedAt: started,
+			NextRetryAt: started.Add(pause + 20*time.Second)}}
+		if got := worker.storedAuthFailures(); got != refused+1 {
+			t.Errorf("refused logins behind a pause of %s = %d, want %d", pause, got, refused+1)
+		}
+		worker.item.LastError = "The IMAP server timed out."
+		if got := worker.storedAuthFailures(); got != 0 {
+			t.Errorf("refused logins behind a network failure = %d, want none", got)
+		}
+	}
+}
+
+func TestRestartWaitsOutThePauseBeforeItLogsIn(t *testing.T) {
+	fixture := newBackendFixture(t)
+	item := createRecoveryDeferredRoutine(t, fixture)
+	item.LastError, item.LastStartedAt = sanitizeRemoteError(errRefusedLogin), time.Now()
+	item.NextRetryAt = item.LastStartedAt.Add(48*time.Hour + time.Second)
+	logins := make(chan string, 4)
+	worker := newRoutineWorker(context.Background(), newForegroundRecoveryHost(), fixture.store, nil, item)
+	worker.searchSourceMailbox = func(context.Context, store.MailAccount, string, uint32, time.Time) (imapclient.MailboxUIDSearch, error) {
+		logins <- "run"
+		return imapclient.MailboxUIDSearch{}, errRefusedLogin
+	}
+	worker.watchSourceMailbox = func(context.Context, store.MailAccount, string, func()) error {
+		logins <- "watch"
+		return errRefusedLogin
+	}
+	worker.Start()
+	defer worker.Stop()
+	for _, trigger := range []string{"scheduled", "idle"} {
+		worker.Trigger(trigger)
+		select {
+		case who := <-logins:
+			t.Fatalf("%s logged in during the pause, after the trigger %q", who, trigger)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	// The reader may ask, and a refusal then goes on with the longest pause.
+	worker.Trigger("manual")
+	select {
+	case <-logins:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a manual run waited for the pause")
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		current, err := getRoutine(context.Background(), fixture.db, item.UserID, item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if wait := time.Until(current.NextRetryAt); current.State == "retrying" && wait > 47*time.Hour {
+			return
+		} else if time.Now().After(deadline) {
+			t.Fatalf("state=%q wait=%s, want 48h", current.State, wait)
+		}
+	}
 }
 
 func TestRefusedLoginKeepsTheRoutineSwitchedOn(t *testing.T) {

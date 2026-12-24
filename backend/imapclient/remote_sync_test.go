@@ -4,6 +4,7 @@ package imapclient
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"io"
 	"log"
@@ -14,6 +15,9 @@ import (
 
 	"github.com/emersion/go-imap"
 	"github.com/emersion/go-imap/client"
+
+	mmcrypto "rolltop/backend/crypto"
+	"rolltop/backend/store"
 )
 
 // TestAppendWithSyncMarkerEndsWithItsContext covers a destination that accepts
@@ -68,5 +72,53 @@ func TestAppendWithSyncMarkerEndsWithItsContext(t *testing.T) {
 				t.Fatal("append outlived its context")
 			}
 		})
+	}
+}
+
+// TestLoginWithANonASCIIPasswordEndsWithItsConnection covers a server that hangs
+// up on the LOGIN line. Such a password goes out as a literal and waits for a
+// go-ahead that no longer comes.
+func TestLoginWithANonASCIIPasswordEndsWithItsConnection(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = io.WriteString(conn, "* OK [CAPABILITY IMAP4rev1] ready\r\n")
+		reader := bufio.NewReader(conn)
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil || strings.Contains(line, "LOGIN") {
+				return
+			}
+			tag, _, _ := strings.Cut(line, " ")
+			_, _ = io.WriteString(conn, "* CAPABILITY IMAP4rev1\r\n"+tag+" OK done\r\n")
+		}
+	}()
+	key := bytes.Repeat([]byte{7}, 32)
+	password, err := mmcrypto.EncryptString(key, "geheimü")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().(*net.TCPAddr)
+	done := make(chan error, 1)
+	go func() {
+		_, err := (&Fetcher{MasterKey: key}).login(store.MailAccount{Host: address.IP.String(), Port: address.Port,
+			Username: "reader", EncryptedPassword: password})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a login the server hung up on was reported as done")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the login outlived its connection")
 	}
 }

@@ -1650,6 +1650,9 @@ func (f *Fetcher) login(account store.MailAccount) (*client.Client, error) {
 		return nil, fmt.Errorf("decrypt IMAP password: %w", err)
 	}
 	return f.connectAndAuthenticate(account, func(c *client.Client, _ bool) error {
+		// A name or password with letters beyond ASCII is sent as a literal, and
+		// waits for the server's go-ahead like an upload does.
+		defer watchLiteralWait(c)()
 		return c.Login(account.Username, password)
 	})
 }
