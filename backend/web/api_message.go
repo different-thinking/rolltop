@@ -971,7 +971,13 @@ const moveRequestTimeout = 10 * time.Minute
 // working when the database closes. Anybody still connected has the drain to
 // finish in, as before.
 func (s *Server) moveRequestContext(r *http.Request) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), moveRequestTimeout)
+	return s.detachedRequestContext(r, moveRequestTimeout)
+}
+
+// detachedRequestContext is the context of work that outlives the browser that
+// asked for it, for at most timeout; see moveRequestContext.
+func (s *Server) detachedRequestContext(r *http.Request, timeout time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), timeout)
 	stopWatching := context.AfterFunc(r.Context(), func() {
 		release := context.AfterFunc(s.Lifetime(), cancel)
 		context.AfterFunc(ctx, func() { release() })

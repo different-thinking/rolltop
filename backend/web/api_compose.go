@@ -72,8 +72,14 @@ func (s *Server) apiCompose(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
+		form.submissionID = composeSubmissionID(r)
+		ctx, cancel := s.composeRequestContext(r, form.submissionID)
+		defer cancel()
+		if s.answerRecordedSubmission(ctx, w, r, cu.User.ID, form) {
+			return
+		}
 		progress := newComposeSendProgress()
-		sent, err := s.sendComposeTracked(r.Context(), cu, form, progress)
+		sent, err := s.sendComposeTracked(ctx, cu, form, progress)
 		var incomplete *composeSentIncompleteError
 		if err != nil && !errors.As(err, &incomplete) {
 			// A send failure otherwise exists only in the browser's console: the
@@ -91,13 +97,18 @@ func (s *Server) apiCompose(w http.ResponseWriter, r *http.Request) {
 			// a line as an error by its prefix, and an SMTP reply spans lines.
 			logging.Errorf("send compose failed user_id=%d client_gone=%t %s: %v",
 				cu.User.ID, r.Context().Err() != nil, progress.summary(), err)
+			var unknown *smtpclient.DeliveryUnknownError
+			if form.submissionID != "" && errors.As(err, &unknown) {
+				writeSendUnconfirmed(w)
+				return
+			}
 			writeAPIError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		if progress.elapsed() >= composeSlowSendThreshold {
 			log.Printf("send compose slow user_id=%d %s", cu.User.ID, progress.summary())
 		}
-		archived := s.archiveRepliedMessage(r.Context(), cu.User.ID, form)
+		archived := s.archiveRepliedMessage(ctx, cu.User.ID, form)
 		s.notifyUserChanged(cu.User.ID)
 		// The draft the message was composed from goes once the reader has
 		// their answer, not before: by now the mail is delivered, and anything
@@ -565,8 +576,12 @@ func (s *Server) sendComposeTracked(ctx context.Context, cu currentUser, form co
 	if err := s.store.RecordOutgoingMessageID(ctx, cu.User.ID, imapAccount.ID, msg.MessageID); err != nil {
 		return store.MessageRecord{}, err
 	}
+	if err := s.claimSubmission(ctx, cu.User.ID, form.submissionID, msg.MessageID); err != nil {
+		return store.MessageRecord{}, err
+	}
 	progress.enter("smtp")
 	raw, err := s.sender.Send(ctx, smtpEnvelopeForIdentity(identity, smtpAccount), msg)
+	s.settleSubmission(ctx, cu.User.ID, form.submissionID, err)
 	if err != nil {
 		return store.MessageRecord{}, err
 	}

@@ -298,6 +298,20 @@ func (c *conversation) rcpt(to string) error {
 	return nil
 }
 
+// DeliveryUnknownError is a send that ended between handing over the whole
+// message and hearing what the server made of it. The mail may be on its way, so
+// a caller must not send it again on its own.
+type DeliveryUnknownError struct{ err error }
+
+func (e *DeliveryUnknownError) Error() string {
+	if e.err == nil {
+		return "the SMTP server did not confirm the message"
+	}
+	return e.err.Error()
+}
+
+func (e *DeliveryUnknownError) Unwrap() error { return e.err }
+
 // data offers the message. The payload never enters the transcript; its size
 // does, because a server that refuses at the end of DATA is usually refusing
 // the size.
@@ -311,13 +325,18 @@ func (c *conversation) data(raw []byte) error {
 		return fmt.Errorf("write SMTP message: %w", err)
 	}
 	if err := writer.Close(); err != nil {
-		return fmt.Errorf("finish SMTP message: %w", err)
+		return &DeliveryUnknownError{err: fmt.Errorf("finish SMTP message: %w", err)}
 	}
 	c.trace.Body(len(raw))
 	code, message, err := c.readReply(250)
 	c.recordReply(code, message, err)
 	if err != nil {
-		return fmt.Errorf("finish SMTP message: %w", err)
+		err = fmt.Errorf("finish SMTP message: %w", err)
+		var refusal *textproto.Error
+		if !errors.As(err, &refusal) {
+			return &DeliveryUnknownError{err: err}
+		}
+		return err
 	}
 	return nil
 }
