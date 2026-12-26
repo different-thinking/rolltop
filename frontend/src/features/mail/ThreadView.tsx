@@ -14,7 +14,7 @@ import { messageFromError } from "../../lib/errors";
 import { reportFilingFailure } from "../../lib/filingFailures";
 import { recordFiledMessages, releaseFiledMessages } from "../../lib/filedMessages";
 import { applyEmailDocumentTheme, themedEmailDocument } from "../../lib/emailDocumentTheme";
-import { wrapLongRuns } from "../../lib/emailLongRuns";
+import { fitLongRuns, wrapLongRuns } from "../../lib/emailLongRuns";
 import { displayDateTime, displaySnoozeUntil, displayTime, formatBytes, messageCountLabel } from "../../lib/format";
 import { archiveMailboxForAccount, junkMailboxForAccount, trashMailboxesByAccount } from "../../lib/folders";
 import { shouldIgnoreMailShortcut } from "../../lib/keyboard";
@@ -2837,10 +2837,11 @@ function QuotedDetails({
 }
 
 // EmailFrame isolates message HTML in a sandboxed iframe, applies the active
-// Rolltop theme, lets over-long links wrap, highlights search terms inside the
-// iframe document, and tracks its height with a ResizeObserver so images and
-// fonts that settle after load keep the frame the right size.
-function EmailFrame({
+// Rolltop theme, highlights search terms inside the iframe document, lets
+// over-long links wrap where they do not fit, and tracks its height with a
+// ResizeObserver so images and fonts that settle after load keep the frame the
+// right size.
+export function EmailFrame({
   srcDoc,
   highlightQuery = "",
   highlightTerms = [],
@@ -2874,6 +2875,7 @@ function EmailFrame({
     const body = doc?.body;
     const html = doc?.documentElement;
     if (!frame || !body || !html) return;
+    fitLongRuns(doc);
     // Measure with the frame briefly collapsed so content sized to the viewport
     // (body{height:100%}, a min-height:100vh hero) reports its natural height
     // instead of echoing back the height we last applied. Without this the
@@ -2889,6 +2891,8 @@ function EmailFrame({
 
   return (
     <iframe
+      // Highlighting happens once per load, so other terms need another load.
+      key={highlightKey}
       ref={ref}
       className={`email-frame ${full ? "full" : ""}`}
       srcDoc={themedSrcDoc}
@@ -2899,8 +2903,8 @@ function EmailFrame({
       onLoad={() => {
         const doc = ref.current?.contentDocument;
         applyEmailDocumentTheme(doc);
-        wrapLongRuns(doc);
         highlightEmailDocument(doc, highlightQuery, highlightTerms);
+        wrapLongRuns(doc);
         resize();
         window.requestAnimationFrame(resize);
         // Tear down whatever the previous srcDoc wired up before observing the
