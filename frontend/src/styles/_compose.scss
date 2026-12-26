@@ -653,6 +653,13 @@
     color: var(--muted);
   }
 
+  // A phone hides what sticks out of the composer sideways, so a wide quote
+  // scrolls in itself.
+  .rolltop-reply-body {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
   .rolltop-forwarded-body {
     max-width: 100%;
     overflow-x: auto;

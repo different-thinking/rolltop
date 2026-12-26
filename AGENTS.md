@@ -646,6 +646,14 @@ site and in review.
   element created by the page loads the pictures put into it, attached or not.
 - **A `<link>` in a mail is a stylesheet or it is gone** (`removeLinkElements`):
   a connection hint is governed by no content policy.
+- **Only an over-long run of a message may break anywhere, and only while the
+  message is wider than its frame** (`wrapLongRuns` and `fitLongRuns`,
+  `lib/emailLongRuns.ts`). The message frame does not scroll, so a written-out
+  link of several hundred characters stretches its table and cuts off every line
+  of the mail. `overflow-wrap:anywhere` on the whole body is not the short way
+  to the same thing: it takes the minimum width from every column and breaks
+  prices and headings in the middle of a word. A run in a mail that fits loses
+  its column width the same way, so the width is asked again on every resize.
 - **Pictures of a mail are found and routed in the tree a browser builds, never
   in its text** (`remoteimages.Extract`, `remoteimages.Replace`). A comment, a
   text field, an end tag or an SVG style sheet shows a pattern another document

@@ -155,6 +155,8 @@ export function highlightEmailDocument(doc: Document | null | undefined, query: 
     acceptNode(node) {
       const parent = node.parentElement;
       if (!parent || blocked.has(parent.tagName)) return NodeFilter.FILTER_REJECT;
+      // An HTML mark inside SVG text is not drawn, so the hit would vanish.
+      if (parent.namespaceURI !== "http://www.w3.org/1999/xhtml") return NodeFilter.FILTER_REJECT;
       if (!node.nodeValue || !pattern.test(node.nodeValue)) return NodeFilter.FILTER_REJECT;
       pattern.lastIndex = 0;
       return NodeFilter.FILTER_ACCEPT;
