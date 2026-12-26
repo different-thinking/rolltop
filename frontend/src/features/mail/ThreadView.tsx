@@ -14,6 +14,7 @@ import { messageFromError } from "../../lib/errors";
 import { reportFilingFailure } from "../../lib/filingFailures";
 import { recordFiledMessages, releaseFiledMessages } from "../../lib/filedMessages";
 import { applyEmailDocumentTheme, themedEmailDocument } from "../../lib/emailDocumentTheme";
+import { wrapLongRuns } from "../../lib/emailLongRuns";
 import { displayDateTime, displaySnoozeUntil, displayTime, formatBytes, messageCountLabel } from "../../lib/format";
 import { archiveMailboxForAccount, junkMailboxForAccount, trashMailboxesByAccount } from "../../lib/folders";
 import { shouldIgnoreMailShortcut } from "../../lib/keyboard";
@@ -2836,9 +2837,9 @@ function QuotedDetails({
 }
 
 // EmailFrame isolates message HTML in a sandboxed iframe, applies the active
-// Rolltop theme, highlights search terms inside the iframe document, and tracks
-// its height with a ResizeObserver so images and fonts that settle after load
-// keep the frame the right size.
+// Rolltop theme, lets over-long links wrap, highlights search terms inside the
+// iframe document, and tracks its height with a ResizeObserver so images and
+// fonts that settle after load keep the frame the right size.
 function EmailFrame({
   srcDoc,
   highlightQuery = "",
@@ -2898,6 +2899,7 @@ function EmailFrame({
       onLoad={() => {
         const doc = ref.current?.contentDocument;
         applyEmailDocumentTheme(doc);
+        wrapLongRuns(doc);
         highlightEmailDocument(doc, highlightQuery, highlightTerms);
         resize();
         window.requestAnimationFrame(resize);
