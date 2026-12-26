@@ -193,8 +193,12 @@ export function fitLongRuns(doc: Document | null | undefined): void {
   const width = root.clientWidth;
   const tooWide = Math.max(root.scrollWidth, body.scrollWidth) > width;
   // A box that hides its overflow keeps a table that sticks out from being seen
-  // in the width of the document.
-  if (!tooWide && !marked.some((run) => run.getBoundingClientRect().right > width)) return;
+  // in the width of the document. Right-to-left text sticks out on the left.
+  const sticksOut = (run: Element) => {
+    const { left, right } = run.getBoundingClientRect();
+    return right > width || left < 0;
+  };
+  if (!tooWide && !marked.some(sticksOut)) return;
   const shortened = marked.map(isShortened);
   marked.forEach((run, index) => run.toggleAttribute(shortenedAttribute, shortened[index]));
   root.setAttribute(breakAttribute, "");

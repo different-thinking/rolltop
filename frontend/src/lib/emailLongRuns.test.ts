@@ -156,6 +156,18 @@ describe("fitLongRuns", () => {
     expect(mayBreak(doc)).toBe(false);
   });
 
+  it.each([
+    ["right", { left: 18, right: 2600 }],
+    ["left, as right-to-left text does", { left: -2256, right: 341 }]
+  ])("sees a run that sticks out of a box hiding its overflow to the %s", (_side, rect) => {
+    const doc = messageDocument(`<div style="overflow:hidden">${link}</div>`);
+    wrapLongRuns(doc);
+    setWidths(doc, 362, 362);
+    runs(doc)[0].getBoundingClientRect = () => rect as DOMRect;
+    fitLongRuns(doc);
+    expect(mayBreak(doc)).toBe(true);
+  });
+
   it("does nothing for a wide message without an over-long run", () => {
     const doc = messageDocument(`<p>Hallo</p>`);
     wrapLongRuns(doc);
