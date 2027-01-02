@@ -6,6 +6,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -861,5 +862,30 @@ func TestSameCalendarEventMatchesOneCalendarOfOneUser(t *testing.T) {
 	mustEvent(t, db, ctx, user, placeholder)
 	if found, err := db.SameCalendarEvent(ctx, user, second.ID, event); !IsNotFound(err) {
 		t.Fatalf("found = %+v, err = %v, want not found", found, err)
+	}
+}
+
+// A file may ask about hundreds of events at once. A series the calendar holds
+// answers with a few occurrences all the same, those asked about first.
+func TestListCalendarEventsByICalUIDBoundsTheRowsOfASeries(t *testing.T) {
+	db, ctx := openCalendarStore(t)
+	userID := mustUser(t, db, ctx, "series@example.test")
+	calendar := mustCalendar(t, db, ctx, userID, 1, "primary")
+	first := time.Date(2020, 1, 6, 9, 0, 0, 0, time.UTC)
+	starts := []time.Time{}
+	for i := range 2 * maxRowsPerICalUID {
+		start := first.AddDate(0, 0, 7*i)
+		mustEvent(t, db, ctx, userID, CalendarEvent{
+			CalendarID: calendar.ID, ExternalID: "e" + strconv.Itoa(i), ICalUID: "series", StartAt: start, EndAt: start.Add(time.Hour),
+		})
+		starts = append(starts, start.AddDate(50, 0, 0))
+	}
+	last := first.AddDate(0, 0, 7*(2*maxRowsPerICalUID-1))
+	events, err := db.ListCalendarEventsByICalUID(ctx, userID, []string{"series"}, append(starts, last))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != maxRowsPerICalUID || !events[len(events)-1].StartAt.Equal(last) {
+		t.Fatalf("%d rows, the last at %v", len(events), events[len(events)-1].StartAt)
 	}
 }

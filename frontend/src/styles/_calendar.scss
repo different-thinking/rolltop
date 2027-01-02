@@ -1444,6 +1444,9 @@ $calendar-day-columns: var(--calendar-day-columns, repeat(7, minmax(0, 1fr)));
 
 .message-calendar-title {
   font-weight: 600;
+  min-width: 0;
+  // A title may be one long link, which would push the page wider than a phone.
+  overflow-wrap: anywhere;
 
   &.struck {
     text-decoration: line-through;
@@ -1495,6 +1498,7 @@ $calendar-day-columns: var(--calendar-day-columns, repeat(7, minmax(0, 1fr)));
 // A calendar file the reader opened (`CalendarFileView.tsx`).
 .calendar-file {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
 
   p {
@@ -1520,7 +1524,10 @@ $calendar-day-columns: var(--calendar-day-columns, repeat(7, minmax(0, 1fr)));
 // All events of the file into one calendar (`CalendarImport.tsx`).
 .calendar-import {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
+  // A refused event is named by its title, which may be one long link.
+  overflow-wrap: anywhere;
 
   &:empty {
     display: none;

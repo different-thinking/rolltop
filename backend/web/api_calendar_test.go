@@ -32,6 +32,10 @@ type fakeCalendarAPI struct {
 	deleted []string
 	// event is what a read of an event answers with.
 	event map[string]any
+	// items are the events a read of the calendar answers with.
+	items []map[string]any
+	// onCreate runs while a create is being answered.
+	onCreate func()
 }
 
 func (f *fakeCalendarAPI) handler() http.Handler {
@@ -51,6 +55,9 @@ func (f *fakeCalendarAPI) handler() http.Handler {
 		switch {
 		case eventID == "" && r.Method == http.MethodPost:
 			f.created++
+			if f.onCreate != nil {
+				f.onCreate()
+			}
 			var write map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&write)
 			copied := map[string]any{}
@@ -65,7 +72,7 @@ func (f *fakeCalendarAPI) handler() http.Handler {
 			write["status"] = "confirmed"
 			_ = json.NewEncoder(w).Encode(write)
 		case eventID == "":
-			_ = json.NewEncoder(w).Encode(map[string]any{"nextSyncToken": "events-1"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"nextSyncToken": "events-1", "items": f.items})
 		case r.Method == http.MethodDelete:
 			f.deleted = append(f.deleted, eventID)
 			w.WriteHeader(http.StatusNoContent)
@@ -362,6 +369,91 @@ func TestCreateEventSkipsWhatTheCalendarHolds(t *testing.T) {
 	defer fake.mu.Unlock()
 	if fake.created != 5 {
 		t.Fatalf("Google was asked to create %d events, want 5", fake.created)
+	}
+}
+
+// A calendar switched off in the calendar view is not polled, so what its mirror
+// holds may be long gone at Google, and what Google holds may be missing here.
+// An import asks Google first, and not again for every event.
+func TestCreateEventAsksACurrentMirrorWhatTheCalendarHolds(t *testing.T) {
+	env := newGoogleTestEnv(t)
+	connection := env.connect(t, env.owner)
+	calendar := storedCalendar(t, env, env.owner, connection.ID, store.CalendarAccessRoleOwner)
+	gone := storedEvent(t, env, env.owner, calendar.ID, time.Date(2027, 1, 14, 9, 0, 0, 0, time.UTC))
+	fake := &fakeCalendarAPI{items: []map[string]any{{
+		"id": "elsewhere", "etag": "etag-2", "status": "confirmed", "summary": "Bio-Tonne",
+		"start": map[string]any{"date": "2027-01-15"}, "end": map[string]any{"date": "2027-01-16"},
+	}}}
+	withCalendarSync(t, env, fake, true)
+
+	create := func(input map[string]any) bool {
+		t.Helper()
+		input["calendar_id"], input["skip_existing"] = calendar.ID, true
+		body, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := env.send(t, env.owner, http.MethodPost, "/api/calendar/events", body)
+		if response.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+		}
+		var payload struct {
+			Existing bool `json:"existing"`
+		}
+		if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		return payload.Existing
+	}
+	standup := func() map[string]any {
+		return map[string]any{
+			"summary": gone.Summary, "start_at": gone.StartAt.Format(time.RFC3339), "end_at": gone.EndAt.Format(time.RFC3339),
+		}
+	}
+	if create(standup()) {
+		t.Fatal("an event deleted at Google was taken for held")
+	}
+	if !create(map[string]any{
+		"summary": "Bio-Tonne", "all_day": true, "start_at": "2027-01-15T00:00:00Z", "end_at": "2027-01-16T00:00:00Z",
+	}) {
+		t.Fatal("an event Google holds was entered again")
+	}
+	// The mirror is current now. Read again, the list above would take the
+	// event just created out of it.
+	if !create(standup()) {
+		t.Fatal("the calendar was read again for the next event")
+	}
+}
+
+// The browser may go away while Google answers. The event is in the calendar by
+// then, so it has to reach the mirror, or the next attempt enters it again.
+func TestCreateEventIsMirroredWhenTheBrowserLeaves(t *testing.T) {
+	env := newGoogleTestEnv(t)
+	connection := env.connect(t, env.owner)
+	calendar := storedCalendar(t, env, env.owner, connection.ID, store.CalendarAccessRoleOwner)
+	fake := &fakeCalendarAPI{}
+	withCalendarSync(t, env, fake, true)
+
+	start := time.Date(2027, 1, 14, 0, 0, 0, 0, time.UTC)
+	body, err := json.Marshal(map[string]any{
+		"calendar_id": calendar.ID, "summary": "Restabfall", "all_day": true, "skip_existing": true,
+		"start_at": start.Format(time.RFC3339), "end_at": start.AddDate(0, 0, 1).Format(time.RFC3339),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := env.request(t, env.owner, http.MethodPost, "/api/calendar/events", body)
+	ctx, leave := context.WithCancel(request.Context())
+	defer leave()
+	fake.onCreate = leave
+	env.server.handleAPI(httptest.NewRecorder(), request.WithContext(ctx))
+	if ctx.Err() == nil {
+		t.Fatal("Google was not asked")
+	}
+	if _, err := env.db.SameCalendarEvent(context.Background(), env.owner.ID, calendar.ID, store.CalendarEvent{
+		Summary: "Restabfall", StartAt: start, EndAt: start.AddDate(0, 0, 1), AllDay: true,
+	}); err != nil {
+		t.Fatalf("the created event is not in the mirror: %v", err)
 	}
 }
 

@@ -388,6 +388,9 @@ export type MessageCalendarEvent = {
   time_zone?: string;
   status?: string;
   recurring?: boolean;
+  /** first_gone says a repeating event does not take place at start_at: that
+   * date was moved, cancelled or left out of the series. */
+  first_gone?: boolean;
   organizer?: MessageCalendarPerson;
   attendees: MessageCalendarPerson[];
   in_calendars: MessageCalendarMatch[];

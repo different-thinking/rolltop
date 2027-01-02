@@ -280,7 +280,93 @@ describe("adding a whole calendar file", () => {
     await press("Add 134 events");
     expect(mocks.createCalendarEvent).toHaveBeenCalledTimes(43);
     expect(host.textContent).toContain("40 events added to Work. 94 events not added yet.");
+    expect(host.textContent).toContain("3 events in a row were refused, so the rest was not tried.");
     expect(button("Add 94 events")?.disabled).toBe(false);
+  });
+
+  it("gets past events that are refused every time", async () => {
+    const faulty = ["Collection 0", "Collection 1", "Collection 2", "Collection 3"];
+    const asked = () => mocks.createCalendarEvent.mock.calls.map((call) => (call[1] as CalendarEventInput).summary);
+    mocks.createCalendarEvent.mockImplementation(async (_csrf: string, input: CalendarEventInput) => {
+      if (faulty.includes(input.summary)) throw new Error("refused");
+      return created(input);
+    });
+    await openFile(collections);
+    await choose(1);
+    await press("Add 134 events");
+    expect(mocks.createCalendarEvent).toHaveBeenCalledTimes(3);
+
+    await press("Add 134 events");
+    expect(host.textContent).toContain("130 events added to Work. 4 events not added yet.");
+
+    // The one that waited longest comes first, so none is left untried.
+    mocks.createCalendarEvent.mockClear();
+    await press("Add 4 events");
+    expect(asked()).toEqual(["Collection 3", "Collection 0", "Collection 1"]);
+    mocks.createCalendarEvent.mockClear();
+    await press("Add 4 events");
+    expect(asked()[0]).toBe("Collection 2");
+  });
+
+  it("counts an event the reader added from its card afterwards", async () => {
+    mocks.createCalendarEvent.mockImplementation(async (_csrf: string, input: CalendarEventInput) => {
+      if (input.summary === "Collection 3" && input.skip_existing) throw new Error("Google refused it");
+      return created(input);
+    });
+    await openFile(collections);
+    await choose(1);
+    await press("Add 134 events");
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("1 event not added yet.");
+    await press("Add to calendar");
+    const save = Array.from(document.querySelectorAll("button")).find((item) => item.textContent === "Save")!;
+    await act(async () => save.click());
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.textContent).not.toContain("not added yet");
+  });
+
+  it("does not open an event's dialog over a running import", async () => {
+    await openFile(collections);
+    await choose(1);
+    const lists: (() => void)[] = [];
+    mocks.calendars.mockImplementation(() => new Promise((resolve) => lists.push(() => resolve({ calendars: [work, home] }))));
+    mocks.createCalendarEvent.mockImplementation(() => new Promise(() => undefined));
+    await press("Add to calendar");
+    await press("Add 134 events");
+    await act(async () => lists[0]());
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("leaves out what a calendar holds and says so", async () => {
+    const held = { event_id: 9, calendar_id: 1, calendar_name: "Work", start_at: "2026-12-21T00:00:00Z" };
+    await openFile({
+      ...collections,
+      events: collections.events.map((event, index) => (index < 4 ? { ...event, in_calendars: [held] } : event))
+    });
+    expect(button("Add 130 events")).toBeDefined();
+    expect(host.textContent).toContain("4 events are already in one of your calendars and are not added again.");
+  });
+
+  it("leaves a series without its first date to the reader", async () => {
+    await openFile({
+      ...collections,
+      events: collections.events.slice(0, 4).map((event, index) => ({ ...event, recurring: index === 1, first_gone: index === 1 }))
+    });
+    expect(button("Add 3 events")).toBeDefined();
+    expect(host.textContent).toContain("1 repeating event is not added with the others");
+    expect(host.textContent).toContain("its first date was moved or cancelled. Adding it enters one date only");
+    await choose(1);
+    await press("Add 3 events");
+    expect(mocks.createCalendarEvent.mock.calls.map((call) => (call[1] as CalendarEventInput).summary)).toEqual([
+      "Collection 0",
+      "Collection 2",
+      "Collection 3"
+    ]);
+  });
+
+  it("warns of events too old to be found again", async () => {
+    const old = { start_at: "2020-01-01T00:00:00Z", end_at: "2020-01-02T00:00:00Z" };
+    await openFile({ ...collections, events: collections.events.slice(0, 5).map((event, index) => (index < 2 ? { ...event, ...old } : event)) });
+    expect(host.textContent).toContain("2 events ended over a year ago. Adding this file again later could enter them twice.");
   });
 
   it("stops when the reader says so or leaves the page", async () => {
@@ -294,7 +380,11 @@ describe("adding a whole calendar file", () => {
     expect(host.textContent).toContain("0 of 134");
     expect(button("Choose another file")).toBeUndefined();
     expect(button("Add to calendar")?.disabled).toBe(true);
+    // The second click of a double click on Add lands on Stop.
+    await act(async () => button("Stop")!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 })));
+    expect(button("Stop")?.disabled).toBe(false);
     await press("Stop");
+    expect(button("Stopping…")?.disabled).toBe(true);
     await act(async () => waiting[0]());
     expect(mocks.createCalendarEvent).toHaveBeenCalledTimes(1);
     expect(host.textContent).toContain("1 event added to Work. 133 events not added yet.");
@@ -304,6 +394,20 @@ describe("adding a whole calendar file", () => {
     await act(async () => waiting[1]());
     expect(mocks.createCalendarEvent).toHaveBeenCalledTimes(2);
     expect(addToast).toHaveBeenCalledWith(expect.stringContaining("The import was stopped. 1 event added to Work."), "error");
+  });
+
+  it("does not call an import stopped that got to its end", async () => {
+    const waiting: (() => void)[] = [];
+    mocks.createCalendarEvent.mockImplementation(
+      (_csrf: string, input: CalendarEventInput) => new Promise((resolve) => waiting.push(() => resolve(created(input))))
+    );
+    await openFile({ ...collections, events: collections.events.slice(0, 2) });
+    await choose(2);
+    await press("Add 2 events");
+    await act(async () => waiting[0]());
+    await act(async () => root.render(null));
+    await act(async () => waiting[1]());
+    expect(addToast).toHaveBeenCalledWith("2 events added to Home.", "success");
   });
 
   it("says that a repeating event is added once", async () => {

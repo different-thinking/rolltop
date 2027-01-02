@@ -17,7 +17,7 @@ import { Icon } from "../../components/Icon";
 import { loadAndroidSharedFiles, SharedFileTooLargeError } from "../../lib/androidNative";
 import { messageFromError } from "../../lib/errors";
 import { organizerURL } from "../../lib/routes";
-import { CalendarCard, offersAdding } from "../mail/MessageCalendarCard";
+import { CalendarCard, offersAdding, takesPlace } from "../mail/MessageCalendarCard";
 import type { AddedEvent } from "../mail/MessageCalendarCard";
 import { CalendarImport } from "./CalendarImport";
 
@@ -108,14 +108,22 @@ export function CalendarFileView({
     };
   }, [shareID, read]);
 
-  /** offered are the events a calendar could take, added by now or not. */
+  /** offered are the events a calendar could take, added by now or not. A
+   * series whose first date does not take place is not among them: that date is
+   * all an import could enter, so the reader picks one in the dialog. */
   const offered = useMemo(
     () =>
       (calendar?.events || [])
         .map((event, index) => ({ event, index }))
-        .filter(({ event }) => calendar && offersAdding(calendar, event) && !Number.isNaN(new Date(event.start_at).getTime())),
+        .filter(
+          ({ event }) =>
+            calendar && offersAdding(calendar, event) && !event.first_gone && !Number.isNaN(new Date(event.start_at).getTime())
+        ),
     [calendar]
   );
+  const importable = Boolean(calendar?.can_add) && offered.length > 1;
+  const held = calendar ? calendar.events.filter((event) => takesPlace(calendar, event) && event.in_calendars.length > 0).length : 0;
+  const withoutFirst = calendar ? calendar.events.filter((event) => offersAdding(calendar, event) && event.first_gone).length : 0;
   const noteAdded = useCallback((index: number, entry: AddedEvent) => setAdded((current) => ({ ...current, [index]: entry })), []);
 
   return (
@@ -136,7 +144,7 @@ export function CalendarFileView({
         {!file && !loading && !problem ? <p className="muted">Choose an .ics file to see its events and add them to your calendar.</p> : null}
         {calendar ? (
           <>
-            {calendar.can_add && offered.length > 1 ? (
+            {importable ? (
               <CalendarImport
                 key={`import-${reading.current}`}
                 events={offered.filter(({ index }) => !added[index])}
@@ -146,6 +154,20 @@ export function CalendarFileView({
                 onAdded={noteAdded}
                 onRunningChange={setImporting}
               />
+            ) : null}
+            {held > 0 && calendar.events.length > 1 ? (
+              <p className="muted">
+                {held === 1
+                  ? "1 event is already in one of your calendars and is not added again."
+                  : `${held} events are already in one of your calendars and are not added again.`}
+              </p>
+            ) : null}
+            {importable && withoutFirst > 0 ? (
+              <p className="muted">
+                {withoutFirst === 1
+                  ? "1 repeating event is not added with the others, because its first date was moved or cancelled. Add it from its own card."
+                  : `${withoutFirst} repeating events are not added with the others, because their first dates were moved or cancelled. Add them from their own cards.`}
+              </p>
             ) : null}
             <CalendarCard
               key={reading.current}

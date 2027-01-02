@@ -386,6 +386,10 @@ func (s *Store) CalendarEvent(ctx context.Context, userID, eventID int64) (Calen
 		FROM calendar_events WHERE user_id = ? AND id = ?`, userID, eventID))
 }
 
+// maxRowsPerICalUID bounds the occurrences of one series a calendar answers an
+// invitation's or a file's UID with.
+const maxRowsPerICalUID = 26
+
 // ListCalendarEventsByICalUID returns the reader's events that carry one of
 // the given iCalendar UIDs: the meeting a mailed invitation names, as the
 // calendars it already reached hold it. A calendar the reader hid is left out:
@@ -395,7 +399,9 @@ func (s *Store) CalendarEvent(ctx context.Context, userID, eventID int64) (Calen
 // A series holds one row per occurrence, so each calendar answers with a few
 // rows per UID: those at one of the given starts first, then the next to come,
 // then the oldest. The bound is per UID, or one long series would leave no room
-// for the other events that were asked about.
+// for the other events that were asked about, and it does not grow with the
+// starts past maxRowsPerICalUID: a file of hundreds of events would otherwise
+// bring back every occurrence of every series it names.
 func (s *Store) ListCalendarEventsByICalUID(ctx context.Context, userID int64, uids []string, starts []time.Time) ([]CalendarEvent, error) {
 	clean := make([]string, 0, len(uids))
 	seen := map[string]bool{}
@@ -422,7 +428,7 @@ func (s *Store) ListCalendarEventsByICalUID(ctx context.Context, userID int64, u
 	for _, uid := range clean {
 		args = append(args, uid)
 	}
-	args = append(args, userID, len(starts)+1)
+	args = append(args, userID, min(len(starts)+1, maxRowsPerICalUID))
 	rows, err := s.mustDataDB(ctx, userID).QueryContext(ctx, `SELECT `+calendarEventSelectColumns+`
 		FROM (
 			SELECT `+calendarEventSelectColumns+`, ROW_NUMBER() OVER (
@@ -457,6 +463,8 @@ func (s *Store) CalendarEventByExternalID(ctx context.Context, userID, calendarI
 // the provider's own UID and not the file's, so this is the only thing that
 // tells a second import of the file from the first. Travel blocks and busy
 // placeholders are Rolltop's own rows beside an event, never the event itself.
+// It knows what the mirror knows: an event that ended before the synced window
+// is not found, which the page importing a file says.
 func (s *Store) SameCalendarEvent(ctx context.Context, userID, calendarID int64, event CalendarEvent) (CalendarEvent, error) {
 	if userID <= 0 || calendarID <= 0 {
 		return CalendarEvent{}, ErrNotFound

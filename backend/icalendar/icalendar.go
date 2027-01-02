@@ -72,6 +72,10 @@ type Event struct {
 	Attendees []Person
 	// Recurring marks an event that repeats; Start is its first occurrence.
 	Recurring bool
+	// FirstGone marks a repeating event that does not take place at Start:
+	// the object excludes that date (EXDATE), or another entry of the series
+	// moves or cancels it (RECURRENCE-ID).
+	FirstGone bool
 	// Occurrence marks a VEVENT that changes one occurrence of a series
 	// (RECURRENCE-ID) rather than describing the series.
 	Occurrence bool
@@ -134,10 +138,35 @@ func (c *component) all(name string) []property {
 func Parse(data []byte) (Calendar, error) {
 	for _, child := range parseComponents(data).children {
 		if child.name == "VCALENDAR" {
-			return readCalendar(child, maxEvents), nil
+			out := readCalendar(child, maxEvents)
+			markGoneStarts(out.Events)
+			return out, nil
 		}
 	}
 	return Calendar{}, ErrNoCalendar
+}
+
+// markGoneStarts finds the series whose first date another entry stands in
+// for. It looks at all events read together, because a file may hold one object
+// per event.
+func markGoneStarts(events []Event) {
+	type occurrence struct {
+		uid            string
+		at             int64
+		date, floating bool
+	}
+	replaced := map[occurrence]bool{}
+	for _, event := range events {
+		if at := event.recurrenceID; at != nil && event.UID != "" {
+			replaced[occurrence{event.UID, at.at.Unix(), at.date, at.floating}] = true
+		}
+	}
+	for i := range events {
+		event := &events[i]
+		if event.Recurring && !event.Occurrence && replaced[occurrence{event.UID, event.Start.Unix(), event.AllDay, event.Floating}] {
+			event.FirstGone = true
+		}
+	}
 }
 
 // ParseFile reads the events of every VCALENDAR in data as one calendar: an
@@ -181,6 +210,7 @@ func parseFile(data []byte, limit int) (Calendar, error) {
 	if objects == 0 {
 		return Calendar{}, ErrNoCalendar
 	}
+	markGoneStarts(out.Events)
 	return out, nil
 }
 
@@ -408,6 +438,7 @@ func readEvent(c *component, zones map[string]*vtimezone) (Event, bool) {
 	_, hasRule := c.first("RRULE")
 	_, hasDates := c.first("RDATE")
 	event.Recurring = hasRule || hasDates
+	event.FirstGone = event.Recurring && excludes(c.all("EXDATE"), start, zones)
 	if recurrence, ok := c.first("RECURRENCE-ID"); ok {
 		event.Occurrence = true
 		if at, ok := readDateTime(recurrence, zones); ok {
@@ -454,6 +485,21 @@ func readEvent(c *component, zones map[string]*vtimezone) (Event, bool) {
 		event.Attendees = append(event.Attendees, person)
 	}
 	return event, true
+}
+
+// excludes says whether one of the EXDATE properties, each of which may list
+// several dates, names the given start.
+func excludes(props []property, start resolvedTime, zones map[string]*vtimezone) bool {
+	for _, prop := range props {
+		for _, value := range strings.Split(prop.value, ",") {
+			prop.value = value
+			at, ok := readDateTime(prop, zones)
+			if ok && at.date == start.date && at.floating == start.floating && at.at.Equal(start.at) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func firstValue(c *component, name string) string {
