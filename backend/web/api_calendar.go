@@ -830,6 +830,11 @@ func (in calendarEventInput) toStoreEvent() (store.CalendarEvent, string) {
 // polled at all, and an import may still go into it.
 const importMirrorAge = time.Minute
 
+// createTimeout ends a create nobody waits for any more. The sync before it may
+// take ten minutes and each provider write half a minute by their own limits;
+// this lies above both, so that it never cuts between a write and the mirror.
+const createTimeout = 15 * time.Minute
+
 // heldCalendarEvent finds the event of a calendar that a create with
 // skip_existing would repeat. The mirror is brought up to date first: an old one
 // would keep an event out that the reader has since deleted at the provider, or
@@ -880,8 +885,9 @@ func (s *Server) calendarEventCreate(w http.ResponseWriter, r *http.Request, use
 	}
 	// A browser that goes away must not end the create between the provider,
 	// which then holds the event, and the mirror, which would not: the next
-	// attempt would enter it again. The provider writes bound their own time.
-	ctx := context.WithoutCancel(r.Context())
+	// attempt would enter it again.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), createTimeout)
+	defer cancel()
 	if in.SkipExisting && calendar.ID > 0 {
 		held, err := s.heldCalendarEvent(ctx, userID, calendar, event)
 		if err == nil {
