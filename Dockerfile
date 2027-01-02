@@ -71,7 +71,7 @@ ARG ROLLTOP_COMMIT=
 # for what that trades away.
 RUN sh scripts/build-go.sh /out
 
-FROM alpine:3.24
+FROM alpine:3.25
 
 # Everything installed here that reads attachments does so before anybody opened
 # the message, so a reader without a maintainer does not belong in this list.
