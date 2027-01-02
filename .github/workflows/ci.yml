@@ -186,7 +186,7 @@ jobs:
       # render its report, so it follows the same condition.
       - name: Set Up Node
         if: steps.classify.outputs.go_suite == 'true'
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -330,7 +330,7 @@ jobs:
           cache: true
 
       - name: Set Up Node
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
