@@ -758,6 +758,11 @@ type calendarEventInput struct {
 	// neither -- and zero takes that side away.
 	TravelBeforeMinutes *int `json:"travel_before_minutes"`
 	TravelAfterMinutes  *int `json:"travel_after_minutes"`
+	// SkipExisting asks a create to leave the calendar alone when it already
+	// holds this very event, and to answer with that one. Adding a whole
+	// calendar file asks for it, so that a file added twice, or again after an
+	// interruption, enters only what is missing.
+	SkipExisting bool `json:"skip_existing"`
 }
 
 // travelRequest reads what the submission asks of the event's travel time.
@@ -820,6 +825,30 @@ func (in calendarEventInput) toStoreEvent() (store.CalendarEvent, string) {
 	return event, ""
 }
 
+// importMirrorAge is how old the mirror of a calendar may be when a create asks
+// it for the same event. A calendar switched off in the calendar view is not
+// polled at all, and an import may still go into it.
+const importMirrorAge = time.Minute
+
+// createTimeout ends a create nobody waits for any more. The sync before it may
+// take ten minutes and each provider write half a minute by their own limits;
+// this lies above both, so that it never cuts between a write and the mirror.
+const createTimeout = 15 * time.Minute
+
+// heldCalendarEvent finds the event of a calendar that a create with
+// skip_existing would repeat. The mirror is brought up to date first: an old one
+// would keep an event out that the reader has since deleted at the provider, or
+// not know one that is there. A sync that fails is not fatal -- the create that
+// follows meets the same provider and says what is wrong.
+func (s *Server) heldCalendarEvent(ctx context.Context, userID int64, calendar store.Calendar, event store.CalendarEvent) (store.CalendarEvent, error) {
+	if time.Since(calendar.LastSyncAt) >= importMirrorAge {
+		if err := s.calendarRouter().SyncCalendar(ctx, userID, calendar.ID); err != nil {
+			log.Printf("calendar sync before import user_id=%d calendar_id=%d: %v", userID, calendar.ID, err)
+		}
+	}
+	return s.store.SameCalendarEvent(ctx, userID, calendar.ID, event)
+}
+
 func (s *Server) calendarEventCreate(w http.ResponseWriter, r *http.Request, userID int64) {
 	if !s.verifyCSRF(w, r) {
 		return
@@ -846,12 +875,33 @@ func (s *Server) calendarEventCreate(w http.ResponseWriter, r *http.Request, use
 	// The picker only offers listed calendars; this is for a form a tab kept
 	// open while the calendar was hidden in another one. A calendar that is not
 	// found is left to the router, which answers for it as it always has.
-	if calendar, err := s.store.Calendar(r.Context(), userID, in.CalendarID); err == nil && !calendar.Listed {
+	calendar, err := s.store.Calendar(r.Context(), userID, in.CalendarID)
+	if err == nil && !calendar.Listed {
 		writeAPIError(w, http.StatusBadRequest, "This calendar is hidden in the calendar view. Show it there first, or choose another calendar.")
 		return
 	} else if err != nil && !store.IsNotFound(err) {
 		s.serverError(w, r, err)
 		return
+	}
+	// A browser that goes away must not end the create between the provider,
+	// which then holds the event, and the mirror, which would not: the next
+	// attempt would enter it again.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), createTimeout)
+	defer cancel()
+	if in.SkipExisting && calendar.ID > 0 {
+		held, err := s.heldCalendarEvent(ctx, userID, calendar, event)
+		if err == nil {
+			writeJSON(w, map[string]any{
+				"event":    s.presentCalendarEvent(r.Context(), userID, held),
+				"existing": true,
+				"warnings": []string{},
+			})
+			return
+		}
+		if !store.IsNotFound(err) {
+			s.serverError(w, r, err)
+			return
+		}
 	}
 	travel, problem := in.travelRequest()
 	if problem != "" {
@@ -862,7 +912,7 @@ func (s *Server) calendarEventCreate(w http.ResponseWriter, r *http.Request, use
 	if !ok {
 		return
 	}
-	created, problems, err := calendarlink.CreateWithTravel(r.Context(), s.calendarRouter(), userID, in.CalendarID, targets, travel, event)
+	created, problems, err := calendarlink.CreateWithTravel(ctx, s.calendarRouter(), userID, in.CalendarID, targets, travel, event)
 	if err != nil {
 		s.writeCalendarError(w, r, err)
 		return

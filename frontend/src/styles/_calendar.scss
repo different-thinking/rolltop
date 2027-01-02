@@ -1444,6 +1444,9 @@ $calendar-day-columns: var(--calendar-day-columns, repeat(7, minmax(0, 1fr)));
 
 .message-calendar-title {
   font-weight: 600;
+  min-width: 0;
+  // A title may be one long link, which would push the page wider than a phone.
+  overflow-wrap: anywhere;
 
   &.struck {
     text-decoration: line-through;
@@ -1495,6 +1498,7 @@ $calendar-day-columns: var(--calendar-day-columns, repeat(7, minmax(0, 1fr)));
 // A calendar file the reader opened (`CalendarFileView.tsx`).
 .calendar-file {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
 
   p {
@@ -1515,6 +1519,63 @@ $calendar-day-columns: var(--calendar-day-columns, repeat(7, minmax(0, 1fr)));
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+// All events of the file into one calendar (`CalendarImport.tsx`).
+.calendar-import {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  // A refused event is named by its title, which may be one long link.
+  overflow-wrap: anywhere;
+
+  &:empty {
+    display: none;
+  }
+
+  ul {
+    margin: 6px 0 0;
+    padding-left: 18px;
+  }
+}
+
+.calendar-import-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+
+  label {
+    margin: 0;
+  }
+
+  // A calendar's name with its account is long; it gives way, not the button.
+  select {
+    flex: 1 1 220px;
+    min-width: 0;
+    max-width: 420px;
+  }
+
+  button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+}
+
+.calendar-import-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  color: var(--text-soft);
+  font-size: 13px;
+
+  progress {
+    flex: 1 1 200px;
+    max-width: 420px;
+    accent-color: var(--accent);
+  }
 }
 
 // The calendar on a phone (`mobileModel.ts`, `MobileCalendarViews.tsx`). Seven

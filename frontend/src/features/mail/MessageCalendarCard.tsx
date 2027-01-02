@@ -10,7 +10,7 @@
  * them would invite every one of them a second time from the reader's account.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../../api";
 import type { AddToast, DatePrefs } from "../../appTypes";
@@ -122,14 +122,22 @@ function eventMethod(calendar: MessageCalendar, event: MessageCalendarEvent): st
   return event.method || calendar.method || "";
 }
 
-/** offersAdding says whether an event could be entered in a calendar: it takes
- * place, it is no answer to an invitation, and no calendar holds it yet. */
-export function offersAdding(calendar: MessageCalendar, event: MessageCalendarEvent): boolean {
+/** takesPlace says whether an event is one a calendar could hold: it was not
+ * cancelled, and it is no answer to an invitation. */
+export function takesPlace(calendar: MessageCalendar, event: MessageCalendarEvent): boolean {
   const method = eventMethod(calendar, event);
-  return method !== "CANCEL" && method !== "REPLY" && event.status !== "CANCELLED" && event.in_calendars.length === 0;
+  return method !== "CANCEL" && method !== "REPLY" && event.status !== "CANCELLED";
 }
 
-type Added = { calendarName: string; start: string };
+/** offersAdding says whether an event could be entered in a calendar: it takes
+ * place, and no calendar holds it yet. */
+export function offersAdding(calendar: MessageCalendar, event: MessageCalendarEvent): boolean {
+  return takesPlace(calendar, event) && event.in_calendars.length === 0;
+}
+
+/** AddedEvent says where an event of the card went. existing marks one the
+ * calendar held already, so that nothing was entered. */
+export type AddedEvent = { calendarName: string; start: string; existing?: boolean };
 
 /** answerWords says an attendee's answer as the card reads it. */
 const answerWords: Record<string, string> = {
@@ -213,6 +221,10 @@ export function CalendarCard({
   addToast,
   onDialogOpenChange,
   limit,
+  onShowAll,
+  addedElsewhere,
+  onAdded,
+  addingDisabled,
   answerByMail
 }: {
   calendar: MessageCalendar;
@@ -223,6 +235,14 @@ export function CalendarCard({
   onDialogOpenChange?: (open: boolean) => void;
   /** limit bounds how many events are drawn; without one, all of them are. */
   limit?: number;
+  /** onShowAll offers to draw the events past the limit. */
+  onShowAll?: () => void;
+  /** addedElsewhere are the events, by their place, that were added from
+   * outside the card: all at once, above it (CalendarImport). */
+  addedElsewhere?: Record<number, AddedEvent>;
+  /** onAdded hears of an event added through the card's own dialog. */
+  onAdded?: (index: number, added: AddedEvent) => void;
+  addingDisabled?: boolean;
   /** answerByMail answers an invitation no calendar holds, by mail to its
    * organizer. Without a message there is nothing to answer, and the server
    * offers it for none of the events (`can_reply`). */
@@ -232,13 +252,16 @@ export function CalendarCard({
   const [dialogFor, setDialogFor] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState("");
-  const [added, setAdded] = useState<Record<number, Added>>({});
+  const [added, setAdded] = useState<Record<number, AddedEvent>>({});
   /** answers holds what the reader answered here, by event; an answer given
    * through the calendar also updates the copy that calendar holds. */
   const [answers, setAnswers] = useState<Record<number, string>>({});
   const [answering, setAnswering] = useState<number | null>(null);
   const locale = datePrefs?.date_locale?.trim() || undefined;
   const dialogOpen = dialogFor !== null;
+  /** What was added outside the card by now, not when a button was pressed. */
+  const outside = useRef({ addingDisabled, addedElsewhere });
+  outside.current = { addingDisabled, addedElsewhere };
 
   useEffect(() => {
     if (!dialogOpen) return;
@@ -284,6 +307,9 @@ export function CalendarCard({
         addToast("There is no calendar to add this event to. Connect one under Settings first.", "error");
         return;
       }
+      // An import may have started while the calendars were loading, and would
+      // enter the event beside the dialog.
+      if (outside.current.addingDisabled || outside.current.addedElsewhere?.[index]) return;
       setDialogFor(index);
     } catch (err) {
       addToast(messageFromError(err), "error");
@@ -298,7 +324,9 @@ export function CalendarCard({
       const data = await api.createCalendarEvent(csrf, input);
       const target = (calendars || []).find((item) => item.id === input.calendar_id);
       const calendarName = target?.name || "your calendar";
-      setAdded((current) => ({ ...current, [dialogFor]: { calendarName, start: data.event.start_at } }));
+      const entered: AddedEvent = { calendarName, start: data.event.start_at };
+      setAdded((current) => ({ ...current, [dialogFor]: entered }));
+      onAdded?.(dialogFor, entered);
       setDialogFor(null);
       if (data.warnings && data.warnings.length > 0) {
         for (const warning of data.warnings) addToast(warning, "error");
@@ -324,7 +352,7 @@ export function CalendarCard({
         const invitation = method === "REQUEST";
         const reply = method === "REPLY";
         const zoneNote = writtenZoneNote(event);
-        const done = added[index];
+        const done = added[index] || addedElsewhere?.[index];
         const held = event.in_calendars[0];
         const invited = guestCopy(event);
         const guests = event.attendees.length;
@@ -379,7 +407,11 @@ export function CalendarCard({
               ) : null}
             </dl>
             {event.recurring && addable ? (
-              <p className="message-calendar-hint">This event repeats. Adding it enters the first date only.</p>
+              <p className="message-calendar-hint">
+                {event.first_gone
+                  ? "This event repeats, but its first date was moved or cancelled. Adding it enters one date only: choose another one."
+                  : "This event repeats. Adding it enters the first date only."}
+              </p>
             ) : null}
             {answerable ? (
               <div className="calendar-rsvp message-calendar-rsvp">
@@ -405,7 +437,7 @@ export function CalendarCard({
                 <>
                   <span className="message-calendar-held">
                     <Icon name="check" />
-                    {done ? `Added to ${done.calendarName}` : `Already in ${held?.calendar_name || "your calendar"}`}
+                    {done && !done.existing ? `Added to ${done.calendarName}` : `Already in ${done?.calendarName || held?.calendar_name || "your calendar"}`}
                   </span>
                   <button
                     className="secondary"
@@ -419,7 +451,7 @@ export function CalendarCard({
                 </>
               ) : null}
               {addable ? (
-                <button className="secondary" type="button" onClick={() => void openDialog(index)}>
+                <button className="secondary" type="button" disabled={addingDisabled} onClick={() => void openDialog(index)}>
                   <Icon name="add" />
                   Add to calendar
                 </button>
@@ -428,7 +460,14 @@ export function CalendarCard({
           </div>
         );
       })}
-      {hidden > 0 ? (
+      {hidden > 0 && onShowAll ? (
+        <div className="message-calendar-actions">
+          <button className="secondary" type="button" onClick={onShowAll}>
+            Show all {calendar.events.length} events
+          </button>
+        </div>
+      ) : null}
+      {hidden > 0 && !onShowAll ? (
         <p className="message-calendar-hint">
           {/* With more events than were read, their number is not known. */}
           {calendar.more ? "More events" : hidden === 1 ? "One more event" : `${hidden} more events`} in the attached calendar file.

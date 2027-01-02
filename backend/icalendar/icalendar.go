@@ -19,9 +19,12 @@ import (
 
 // Limits on what one object may make the reader carry. An invitation holds one
 // event; a published calendar (a school's holidays) holds a few dozen, and
-// nothing a mail view shows needs more than the first of them.
+// nothing a mail view shows needs more than the first of them. A file the reader
+// opened themselves is there to be entered in a calendar, all of it: a year of
+// bin collections holds well over a hundred (ParseOpenedFile).
 const (
 	maxEvents     = 25
+	maxFileEvents = 500
 	maxAttendees  = 200
 	maxTextBytes  = 16 * 1024
 	maxShortBytes = 1024
@@ -69,6 +72,10 @@ type Event struct {
 	Attendees []Person
 	// Recurring marks an event that repeats; Start is its first occurrence.
 	Recurring bool
+	// FirstGone marks a repeating event that does not take place at Start:
+	// the object excludes that date (EXDATE), or another entry of the series
+	// moves or cancels it (RECURRENCE-ID).
+	FirstGone bool
 	// Occurrence marks a VEVENT that changes one occurrence of a series
 	// (RECURRENCE-ID) rather than describing the series.
 	Occurrence bool
@@ -87,7 +94,8 @@ type Calendar struct {
 	// cancellation, PUBLISH for a plain shared event -- upper case, or empty.
 	Method string
 	Events []Event
-	// More says there are events beyond the ones read (maxEvents).
+	// More says there are events beyond the ones read (maxEvents, or
+	// maxFileEvents for an opened file).
 	More bool
 }
 
@@ -130,10 +138,35 @@ func (c *component) all(name string) []property {
 func Parse(data []byte) (Calendar, error) {
 	for _, child := range parseComponents(data).children {
 		if child.name == "VCALENDAR" {
-			return readCalendar(child, maxEvents), nil
+			out := readCalendar(child, maxEvents)
+			markGoneStarts(out.Events)
+			return out, nil
 		}
 	}
 	return Calendar{}, ErrNoCalendar
+}
+
+// markGoneStarts finds the series whose first date another entry stands in
+// for. It looks at all events read together, because a file may hold one object
+// per event.
+func markGoneStarts(events []Event) {
+	type occurrence struct {
+		uid            string
+		at             int64
+		date, floating bool
+	}
+	replaced := map[occurrence]bool{}
+	for _, event := range events {
+		if at := event.recurrenceID; at != nil && event.UID != "" {
+			replaced[occurrence{event.UID, at.at.Unix(), at.date, at.floating}] = true
+		}
+	}
+	for i := range events {
+		event := &events[i]
+		if event.Recurring && !event.Occurrence && replaced[occurrence{event.UID, event.Start.Unix(), event.AllDay, event.Floating}] {
+			event.FirstGone = true
+		}
+	}
 }
 
 // ParseFile reads the events of every VCALENDAR in data as one calendar: an
@@ -141,6 +174,16 @@ func Parse(data []byte) (Calendar, error) {
 // objects share one limit on the events read. The method is the one all of
 // them name, and none when they differ; each event keeps its own.
 func ParseFile(data []byte) (Calendar, error) {
+	return parseFile(data, maxEvents)
+}
+
+// ParseOpenedFile is ParseFile for a file the reader opened in order to enter
+// its events, which reads far more of them than a mail view would show.
+func ParseOpenedFile(data []byte) (Calendar, error) {
+	return parseFile(data, maxFileEvents)
+}
+
+func parseFile(data []byte, limit int) (Calendar, error) {
 	out := Calendar{}
 	objects, methods := 0, 0
 	for _, child := range parseComponents(data).children {
@@ -151,7 +194,7 @@ func ParseFile(data []byte) (Calendar, error) {
 		if out.More {
 			break
 		}
-		cal := readCalendar(child, maxEvents-len(out.Events))
+		cal := readCalendar(child, limit-len(out.Events))
 		out.More = out.More || cal.More
 		if len(cal.Events) == 0 {
 			continue
@@ -167,6 +210,7 @@ func ParseFile(data []byte) (Calendar, error) {
 	if objects == 0 {
 		return Calendar{}, ErrNoCalendar
 	}
+	markGoneStarts(out.Events)
 	return out, nil
 }
 
@@ -394,6 +438,7 @@ func readEvent(c *component, zones map[string]*vtimezone) (Event, bool) {
 	_, hasRule := c.first("RRULE")
 	_, hasDates := c.first("RDATE")
 	event.Recurring = hasRule || hasDates
+	event.FirstGone = event.Recurring && excludes(c.all("EXDATE"), start, zones)
 	if recurrence, ok := c.first("RECURRENCE-ID"); ok {
 		event.Occurrence = true
 		if at, ok := readDateTime(recurrence, zones); ok {
@@ -440,6 +485,21 @@ func readEvent(c *component, zones map[string]*vtimezone) (Event, bool) {
 		event.Attendees = append(event.Attendees, person)
 	}
 	return event, true
+}
+
+// excludes says whether one of the EXDATE properties, each of which may list
+// several dates, names the given start.
+func excludes(props []property, start resolvedTime, zones map[string]*vtimezone) bool {
+	for _, prop := range props {
+		for _, value := range strings.Split(prop.value, ",") {
+			prop.value = value
+			at, ok := readDateTime(prop, zones)
+			if ok && at.date == start.date && at.floating == start.floating && at.at.Equal(start.at) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func firstValue(c *component, name string) string {

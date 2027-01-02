@@ -97,13 +97,16 @@ type apiMessageCalendarEvent struct {
 	// StartAt and EndAt are RFC 3339 instants. For an all-day event they are
 	// the UTC midnights the calendar stores one with, the end exclusive; for a
 	// floating event they carry no offset and are read in the viewer's zone.
-	StartAt     string                     `json:"start_at"`
-	EndAt       string                     `json:"end_at"`
-	AllDay      bool                       `json:"all_day"`
-	Floating    bool                       `json:"floating,omitempty"`
-	TimeZone    string                     `json:"time_zone,omitempty"`
-	Status      string                     `json:"status,omitempty"`
-	Recurring   bool                       `json:"recurring,omitempty"`
+	StartAt   string `json:"start_at"`
+	EndAt     string `json:"end_at"`
+	AllDay    bool   `json:"all_day"`
+	Floating  bool   `json:"floating,omitempty"`
+	TimeZone  string `json:"time_zone,omitempty"`
+	Status    string `json:"status,omitempty"`
+	Recurring bool   `json:"recurring,omitempty"`
+	// FirstGone says a repeating event does not take place at StartAt: that
+	// date was moved, cancelled or left out of the series.
+	FirstGone   bool                       `json:"first_gone,omitempty"`
 	Organizer   *apiMessageCalendarPerson  `json:"organizer,omitempty"`
 	Attendees   []apiMessageCalendarPerson `json:"attendees"`
 	InCalendars []apiMessageCalendarMatch  `json:"in_calendars"`
@@ -197,8 +200,14 @@ func (s *Server) writeCalendarCard(w http.ResponseWriter, r *http.Request, user 
 	if byMail {
 		own = s.ownAddresses(r.Context(), user)
 	}
+	// Looked up by UID: an opened file may hold hundreds of events, and each of
+	// them searching everything held would grow with the square of that.
+	heldByUID := map[string][]store.CalendarEvent{}
+	for _, event := range held {
+		heldByUID[event.ICalUID] = append(heldByUID[event.ICalUID], event)
+	}
 	for _, event := range events {
-		presented := presentMessageCalendarEvent(event, held, names)
+		presented := presentMessageCalendarEvent(event, heldByUID[event.UID], names)
 		presented.CanReply = byMail && invitationAnswerable(calendarEventMethod(object, event), event, own)
 		out.Events = append(out.Events, presented)
 	}
@@ -276,6 +285,7 @@ func presentMessageCalendarEvent(event icalendar.Event, held []store.CalendarEve
 		TimeZone:    event.TimeZone,
 		Status:      event.Status,
 		Recurring:   event.Recurring,
+		FirstGone:   event.FirstGone,
 		Attendees:   []apiMessageCalendarPerson{},
 		InCalendars: []apiMessageCalendarMatch{},
 	}

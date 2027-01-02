@@ -1436,7 +1436,31 @@ site and in review.
   address alone, so a signed-out reader's address is kept past the sign-in
   (`lib/signInLanding.ts`). A file may hold one VCALENDAR per event, and the
   cards read all of them (`icalendar.ParseFile`); `Parse` stays with the first,
-  which is what the ticket reader's rules were written for.
+  which is what the ticket reader's rules were written for. An opened file is
+  read much further than a mail's (`ParseOpenedFile`, 500 events to 25), because
+  a year of bin collections is there to be entered and not to be looked at.
+- **A file of several events is added as a whole, one ordinary create at a
+  time** (`CalendarImport`). The browser walks the list, so it can be watched and
+  stopped and no request lasts for minutes; it ends when the page is left, and
+  after three refusals in a row. What was refused waits behind the rest on the
+  next attempt, or three faulty events would end every one. A series whose first
+  date was moved, cancelled or excluded (`FirstGone`) is left to the dialog,
+  because that date is all an import could enter. With more than one calendar to
+  write to, none is preselected: a hundred events in the wrong one come out one
+  by one. Guests are
+  left out as they are in the dialog, and so are the file's own reminders, since
+  Rolltop writes none. Every create asks for `skip_existing`, and the server then
+  enters nothing when that calendar already holds an event with the same title,
+  place and time (`Store.SameCalendarEvent`). This is the one comparison by title
+  and time there is, and it is no "already in your calendar": an entered event
+  carries the provider's UID and not the file's, so nothing else tells a second
+  import, or one resumed after an interruption, from the first. The card goes on
+  asking the UID alone. The comparison is only as good as the mirror, so three
+  things keep it true: a calendar not synced within the last minute is synced
+  before it is asked (`heldCalendarEvent`; one switched off in the calendar view
+  is never polled), the create runs on when the browser goes away, or the
+  provider would hold an event the mirror does not know, and the page warns of
+  events that ended over a year ago, which the mirror drops.
 - **An invitation is answered where the event lives.** When a connected
   calendar holds the event with the reader as a guest (`my_response` on the
   match), the card answers through `/api/calendar/events/:id/respond`, so the

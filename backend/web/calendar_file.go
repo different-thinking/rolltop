@@ -3,8 +3,9 @@
 // mailed invitation gets.
 //
 // The file is read and forgotten: nothing of it is stored, and nothing is
-// written to a calendar. Adding goes through the event dialog and the ordinary
-// create route, exactly as for a message's calendar (message_calendar.go).
+// written to a calendar. Adding goes through the ordinary create route, from the
+// event dialog exactly as for a message's calendar (message_calendar.go), or
+// one event after the other when the reader adds all of them (CalendarImport).
 
 package web
 
@@ -42,7 +43,7 @@ func (s *Server) apiCalendarFile(w http.ResponseWriter, r *http.Request, user st
 		writeAPIError(w, http.StatusBadRequest, "The calendar file could not be read.")
 		return
 	}
-	calendar, err := icalendar.ParseFile(mailparse.DecodeCalendar(data, ""))
+	calendar, err := icalendar.ParseOpenedFile(mailparse.DecodeCalendar(data, ""))
 	if err != nil {
 		writeAPIError(w, http.StatusUnprocessableEntity, "This is not a calendar file.")
 		return

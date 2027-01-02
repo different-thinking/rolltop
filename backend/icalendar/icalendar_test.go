@@ -364,3 +364,49 @@ func TestParseFileReadsEveryObject(t *testing.T) {
 		t.Fatalf("not a calendar: %v", err)
 	}
 }
+
+// A series is read as its first date. Where the object itself says nothing
+// happens then, whoever enters the event has to be told.
+func TestParseFileKnowsASeriesWithoutItsFirstDate(t *testing.T) {
+	series := func(extra string) string {
+		return "BEGIN:VEVENT\r\nUID:weekly\r\nSUMMARY:Jour fixe\r\nDTSTART;TZID=Europe/Berlin:20270104T090000\r\n" +
+			"RRULE:FREQ=WEEKLY\r\n" + extra + "END:VEVENT\r\n"
+	}
+	override := func(uid, recurrence, extra string) string {
+		return "BEGIN:VEVENT\r\nUID:" + uid + "\r\nRECURRENCE-ID" + recurrence + "\r\nDTSTART:20270105T080000Z\r\n" + extra + "END:VEVENT\r\n"
+	}
+	object := func(events string) string { return "BEGIN:VCALENDAR\r\n" + events + "END:VCALENDAR\r\n" }
+	for name, tc := range map[string]struct {
+		file string
+		gone bool
+	}{
+		"as it is":                    {object(series("")), false},
+		"first date excluded":         {object(series("EXDATE;TZID=Europe/Berlin:20270111T090000,20270104T090000\r\n")), true},
+		"another date excluded":       {object(series("EXDATE;TZID=Europe/Berlin:20270111T090000\r\n")), false},
+		"first date moved":            {object(series("") + override("weekly", ";TZID=Europe/Berlin:20270104T090000", "")), true},
+		"first date moved, in UTC":    {object(series("") + override("weekly", ":20270104T080000Z", "")), true},
+		"first date cancelled":        {object(series("") + override("weekly", ":20270104T080000Z", "STATUS:CANCELLED\r\n")), true},
+		"moved in an object before":   {object(override("weekly", ":20270104T080000Z", "")) + object(series("")), true},
+		"another date moved":          {object(series("") + override("weekly", ":20270111T080000Z", "")), false},
+		"first date of another moved": {object(series("") + override("other", ":20270104T080000Z", "")), false},
+	} {
+		cal, err := ParseFile([]byte(tc.file))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		found := false
+		for _, event := range cal.Events {
+			if event.Recurring {
+				found = true
+				if event.FirstGone != tc.gone {
+					t.Errorf("%s: gone = %v", name, event.FirstGone)
+				}
+			} else if event.FirstGone {
+				t.Errorf("%s: a single event is marked", name)
+			}
+		}
+		if !found {
+			t.Fatalf("%s: no series in %+v", name, cal.Events)
+		}
+	}
+}
