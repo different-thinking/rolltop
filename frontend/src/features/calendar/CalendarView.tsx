@@ -1233,7 +1233,9 @@ export function CalendarView({
           csrf={csrf}
           datePrefs={datePrefs}
           addToast={addToast}
-          onEnded={() => void reload("events").catch((err) => addToast(messageFromError(err), "error"))}
+          // All of it: the calendars may still be loading, and this load replaces
+          // that one.
+          onEnded={() => void reload("all").catch((err) => addToast(messageFromError(err), "error"))}
         />
         {savedCopyAt > 0 && !loading ? (
           <p className="calendar-offline-notice" role="status">

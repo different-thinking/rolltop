@@ -54,6 +54,8 @@ export function CalendarImport({
   datePrefs?: DatePrefs;
   addToast: AddToast;
   onAdded: (index: number, added: AddedEvent) => void;
+  /** onRunningChange is told of any running import, whoever started it: it may
+   * be entering the events of this very file. */
   onRunningChange: (running: boolean) => void;
 }) {
   const [calendars, setCalendars] = useState<CalendarSummary[] | null>(null);
@@ -107,7 +109,6 @@ export function CalendarImport({
     setOutcome(null);
     setRefusal("");
     setOwn({ id, calendarName: target.name || "your calendar", events: queue, started: false });
-    onRunningChange(true);
     try {
       await start(csrf, {
         id,
@@ -120,7 +121,6 @@ export function CalendarImport({
       if (!mounted.current) return;
       setOwn(null);
       setRefusal(messageFromError(err));
-      onRunningChange(false);
     }
   };
 
@@ -142,16 +142,23 @@ export function CalendarImport({
     }
     setOwn(null);
     setOutcome({ status: mine, lost: gone });
-    onRunningChange(false);
     if (!gone && mine.entered.length === own.events.length) addToast(outcomeText(mine, 0), "success");
     // Told here, it need not be told again in the calendar.
     void dismiss(csrf, mine.id).catch(() => undefined);
-  }, [mine, lost, own, csrf, addToast, dismiss, onAdded, onRunningChange]);
+  }, [mine, lost, own, csrf, addToast, dismiss, onAdded]);
 
   /** other is an import this page did not start: of another file, or of this one
    * before the page was loaded again. */
   const other = own || status?.id === outcome?.status.id ? null : status;
   const busy = own !== null || Boolean(other?.running);
+  useEffect(() => {
+    onRunningChange(busy);
+  }, [busy, onRunningChange]);
+  const blocked = Boolean(other?.running);
+  useEffect(() => {
+    // What the refusal asked the reader to wait for is over.
+    if (blocked) return () => setRefusal("");
+  }, [blocked]);
   const running = mine || other;
   const repeating = events.filter(({ event }) => event.recurring).length;
   const old = events.filter(({ event }) => prefillFor(event).end.getTime() < Date.now() - mirroredFor).length;
@@ -238,7 +245,7 @@ export function CalendarImport({
         <ImportOutcome
           status={other}
           left={other.total - other.entered.length}
-          again="Open that file again to go on."
+          again="Add that file again to go on."
           datePrefs={datePrefs}
           onDismiss={() => void dismiss(csrf, other.id).catch((err) => addToast(messageFromError(err), "error"))}
         />

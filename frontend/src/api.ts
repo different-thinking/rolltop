@@ -933,8 +933,12 @@ export const api = {
       })
     ),
   /** calendarImport is the import of a whole calendar file the server is running
-   * for the reader, or the last one. */
-  calendarImport: () => getJSON<{ import: CalendarImportStatus | null }>("/api/calendar/import"),
+   * for the reader, or the last one. Not getJSON, which hands out the answer of a
+   * question already under way: one from before the start knows no import. */
+  calendarImport: async () =>
+    parse<{ import: CalendarImportStatus | null }>(
+      await fetchGET("/api/calendar/import", { headers: { Accept: "application/json" } })
+    ),
   startCalendarImport: (csrf: string, input: CalendarImportInput) =>
     deliverRequest(() => postJSON<{ import: CalendarImportStatus | null }>("/api/calendar/import", csrf, input)),
   stopCalendarImport: (csrf: string, id: string) =>

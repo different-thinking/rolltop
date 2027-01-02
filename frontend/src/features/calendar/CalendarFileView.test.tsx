@@ -491,6 +491,55 @@ describe("adding a whole calendar file", () => {
     expect(button("Add 134 events")?.disabled).toBe(false);
   });
 
+  it("takes over an import whose start was not answered", async () => {
+    server.held = true;
+    const start = mocks.startCalendarImport.getMockImplementation()!;
+    mocks.startCalendarImport.mockImplementation(async (...args) => {
+      await start(...args);
+      throw new Error("502");
+    });
+    await openFile(collections);
+    await choose(1);
+    await press("Add 134 events");
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.textContent).toContain("0 of 134");
+    server.work();
+    await comeBack();
+    expect(host.textContent).toContain("134 events added to Work.");
+    expect(host.textContent).toContain("Added to Work");
+  });
+
+  it("shows the import that is in the way, and forgets the refusal once it is over", async () => {
+    mocks.startCalendarImport.mockImplementation(async () => {
+      server.job = running;
+      throw new Error("Another file is still being added.");
+    });
+    await openFile(collections);
+    await choose(1);
+    await press("Add 134 events");
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Another file is still being added.");
+    expect(host.textContent).toContain("1 of 134. Events of a file are being added to Home.");
+    await press("Stop");
+    expect(mocks.stopCalendarImport).toHaveBeenCalledWith("token", "earlier");
+    server.job = { ...running, running: false };
+    await comeBack();
+    expect(host.textContent).not.toContain("Another file is still being added.");
+    expect(button("Add 134 events")?.disabled).toBe(false);
+  });
+
+  it("goes on after another import took the place of its own", async () => {
+    server.held = true;
+    await openFile(collections);
+    await choose(1);
+    await press("Add 134 events");
+    // Entered and read in another window while this one was in the background.
+    server.job = { ...running, running: false, dismissed: true };
+    await comeBack();
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("or began another import");
+    expect(button("Add 134 events")?.disabled).toBe(false);
+    expect(button("Choose another file")).toBeDefined();
+  });
+
   it("finds an import again after the app was closed", async () => {
     server.job = running;
     await open("");
@@ -510,9 +559,13 @@ describe("adding a whole calendar file", () => {
     await openFile(collections);
     expect(button("Add 134 events")).toBeUndefined();
     expect(host.textContent).toContain("Events of a file are being added to Home.");
-    server.job = { ...running, running: false };
+    // It may be this very file, so no event is added beside it either.
+    expect(button("Add to calendar")?.disabled).toBe(true);
+    server.job = { ...running, running: false, gave_up: true };
     await comeBack();
     expect(host.textContent).toContain("1 event added to Home. 133 events not added yet.");
+    expect(host.textContent).toContain("Add that file again to go on.");
+    expect(button("Add to calendar")?.disabled).toBe(false);
     await choose(1);
     expect(button("Add 134 events")?.disabled).toBe(false);
   });

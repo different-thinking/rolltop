@@ -48,7 +48,8 @@ export function ImportOutcome({
   onDismiss
 }: {
   status: CalendarImportStatus;
-  /** lost says that the server forgot the import while it was running. */
+  /** lost says that the server stopped answering with the import while it was
+   * running, and nothing tells why. */
   lost?: boolean;
   left: number;
   failures?: CalendarImportStatus["failures"];
@@ -62,7 +63,10 @@ export function ImportOutcome({
   return (
     <div className={bad ? "error" : "calendar-import-outcome"} role={bad ? "alert" : "status"}>
       {lost ? (
-        <p>The server was restarted while it was adding the events. {again} What is already there is not added twice.</p>
+        <p>
+          The server was restarted or began another import, so this page does not know how this one ended. {again} What is
+          already there is not added twice.
+        </p>
       ) : (
         <p>{outcomeText(status, left)}</p>
       )}

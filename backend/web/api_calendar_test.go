@@ -34,8 +34,11 @@ type fakeCalendarAPI struct {
 	event map[string]any
 	// items are the events a read of the calendar answers with.
 	items []map[string]any
-	// onCreate runs while a create is being answered.
-	onCreate func()
+	// onCreate runs while a create is being answered, and onRead while the
+	// calendar is read.
+	onCreate, onRead func()
+	// refuseReads and refuseCreates are the status to refuse with, or zero.
+	refuseReads, refuseCreates int
 }
 
 func (f *fakeCalendarAPI) handler() http.Handler {
@@ -58,6 +61,10 @@ func (f *fakeCalendarAPI) handler() http.Handler {
 			if f.onCreate != nil {
 				f.onCreate()
 			}
+			if f.refuseCreates != 0 {
+				w.WriteHeader(f.refuseCreates)
+				return
+			}
 			var write map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&write)
 			copied := map[string]any{}
@@ -72,6 +79,13 @@ func (f *fakeCalendarAPI) handler() http.Handler {
 			write["status"] = "confirmed"
 			_ = json.NewEncoder(w).Encode(write)
 		case eventID == "":
+			if f.onRead != nil {
+				f.onRead()
+			}
+			if f.refuseReads != 0 {
+				w.WriteHeader(f.refuseReads)
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"nextSyncToken": "events-1", "items": f.items})
 		case r.Method == http.MethodDelete:
 			f.deleted = append(f.deleted, eventID)

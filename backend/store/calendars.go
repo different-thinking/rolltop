@@ -348,7 +348,8 @@ func (s *Store) CalendarByMicrosoftID(ctx context.Context, userID, connectionID 
 }
 
 // MarkCalendarFullRead records that the whole window of a Microsoft calendar
-// was just read, which is what paces the next full read.
+// was just read, which is what paces the next full read. The zero time asks the
+// next sync for one.
 func (s *Store) MarkCalendarFullRead(ctx context.Context, userID, calendarID int64, at time.Time) error {
 	if userID <= 0 || calendarID <= 0 {
 		return ErrNotFound

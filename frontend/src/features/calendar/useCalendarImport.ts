@@ -16,7 +16,7 @@ type Answer = { import: CalendarImportStatus | null };
 export type CalendarImportWatch = {
   status: CalendarImportStatus | null;
   /** lost is the import that was running when last seen and that the server no
-   * longer knows, because it was restarted meanwhile. */
+   * longer answers with: it was restarted meanwhile, or another import followed. */
   lost: CalendarImportStatus | null;
   start: (csrf: string, input: CalendarImportInput) => Promise<void>;
   stop: (csrf: string, id: string) => Promise<void>;
@@ -35,9 +35,9 @@ export function useCalendarImport(): CalendarImportWatch {
   const take = useCallback((next: CalendarImportStatus | null) => {
     setSeen((current) => {
       const before = current.status;
+      if (before?.running && next?.id !== before.id) return { status: next?.dismissed ? null : next, lost: before };
       // Read elsewhere, so news only where it was last seen running.
-      if (next?.dismissed && !(before?.running && before.id === next.id)) return { status: null, lost: current.lost };
-      if (before?.running && next?.id !== before.id) return { status: next, lost: before };
+      if (next?.dismissed && !before?.running) return { status: null, lost: current.lost };
       return { status: next, lost: next?.running ? null : current.lost };
     });
   }, []);
@@ -55,9 +55,8 @@ export function useCalendarImport(): CalendarImportWatch {
   }, [take]);
 
   /** What the reader asked for is newer than every question still out. */
-  const act = useCallback(
-    async (request: Promise<Answer>) => {
-      const answer = await request;
+  const settle = useCallback(
+    (answer: Answer) => {
       taken.current = asked.current;
       take(answer.import);
     },
@@ -92,16 +91,29 @@ export function useCalendarImport(): CalendarImportWatch {
   }, [ask, running]);
 
   const start = useCallback(
-    (csrf: string, input: CalendarImportInput) =>
+    async (csrf: string, input: CalendarImportInput) => {
+      let answer: Answer;
+      try {
+        answer = await api.startCalendarImport(csrf, input);
+      } catch (err) {
+        // The start may have arrived although its answer did not. And if another
+        // import is in the way, it has to be on the page to be stopped.
+        const known = await api.calendarImport().catch(() => null);
+        if (!known?.import || known.import.id !== input.id) {
+          if (known) settle(known);
+          throw err;
+        }
+        answer = known;
+      }
       // The page that started it has not shown how it ended, whoever else has.
-      act(
-        api.startCalendarImport(csrf, input).then((answer) => ({
-          import: answer.import && { ...answer.import, dismissed: false }
-        }))
-      ),
-    [act]
+      settle({ import: answer.import && { ...answer.import, dismissed: false } });
+    },
+    [settle]
   );
-  const stop = useCallback((csrf: string, id: string) => act(api.stopCalendarImport(csrf, id)), [act]);
+  const stop = useCallback(
+    async (csrf: string, id: string) => settle(await api.stopCalendarImport(csrf, id)),
+    [settle]
+  );
   const dismiss = useCallback(
     async (csrf: string, id: string) => {
       // Gone from the page at once: nothing is left to do with it.
@@ -109,9 +121,9 @@ export function useCalendarImport(): CalendarImportWatch {
         status: current.status?.id === id ? null : current.status,
         lost: current.lost?.id === id ? null : current.lost
       }));
-      await act(api.dismissCalendarImport(csrf, id));
+      settle(await api.dismissCalendarImport(csrf, id));
     },
-    [act]
+    [settle]
   );
   return { ...seen, start, stop, dismiss };
 }

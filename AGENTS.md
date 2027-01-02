@@ -1463,11 +1463,14 @@ site and in review.
   an entered event carries the provider's UID and not the file's, so nothing else
   tells a second import, or one resumed after an interruption, from the first.
   The card goes on asking the UID alone. The comparison is only as good as the
-  mirror, so three things keep it true: the calendar is synced before the first
-  event and again whenever its last sync is over a minute old
-  (`heldCalendarEvent`; one switched off in the calendar view is never polled), no
-  create is cut off between the provider and the mirror, and the page warns of
-  events that ended over a year ago, which the mirror drops.
+  mirror, so three things keep it true. Each import reads the calendar itself
+  before its first event and then every minute (`readImportMirror`), whatever the
+  last poll did: one switched off in the calendar view is never polled, and a
+  Microsoft one is polled four months ahead only. While it cannot be read, its
+  events are refused and not entered. No create is cut off between the provider
+  and the mirror by a browser that leaves; a restart can do that, since nothing
+  waits for the import, and that first read makes up for it. And the page warns
+  of events that ended over a year ago, which the mirror drops.
 - **An invitation is answered where the event lives.** When a connected
   calendar holds the event with the reader as a guest (`my_response` on the
   match), the card answers through `/api/calendar/events/:id/respond`, so the

@@ -739,7 +739,10 @@ type calendarEventInput struct {
 	EndAt       string `json:"end_at"`
 	AllDay      bool   `json:"all_day"`
 	TimeZone    string `json:"time_zone"`
-	Attendees   []struct {
+	// SkipExisting is sent by a file page opened before the server took over
+	// adding whole files. See calendarEventCreate.
+	SkipExisting bool `json:"skip_existing"`
+	Attendees    []struct {
 		Email    string `json:"email"`
 		Name     string `json:"name"`
 		Optional bool   `json:"optional"`
@@ -837,6 +840,12 @@ func (s *Server) calendarEventCreate(w http.ResponseWriter, r *http.Request, use
 	}
 	var in calendarEventInput
 	if !decodeJSON(w, r, &in) {
+		return
+	}
+	// Refused rather than ignored: the page goes on with a file it has entered
+	// part of, and would enter that part once more.
+	if in.SkipExisting {
+		writeAPIError(w, http.StatusConflict, "Rolltop was updated since this page was opened. Reload it and open the file again.")
 		return
 	}
 	event, problem := in.toStoreEvent()
@@ -1002,6 +1011,8 @@ func linkedProblemReason(err error) string {
 		return "its " + provider + " account has not granted access to calendars."
 	case errors.Is(err, calendarlink.ErrProviderUnavailable):
 		return "its provider is not available on this server."
+	case errors.Is(err, calendarlink.ErrRejected):
+		return provider + " did not accept it."
 	case errors.Is(err, calendarlink.ErrUpstream), errors.Is(err, context.DeadlineExceeded):
 		return provider + " could not be reached."
 	default:
@@ -1359,6 +1370,10 @@ func calendarErrorAnswer(err error) (status int, message string) {
 		return http.StatusConflict, "This " + provider + " account needs to be authorized again."
 	case errors.Is(err, calendarlink.ErrNotFound), store.IsNotFound(err):
 		return http.StatusNotFound, ""
+	// Before the failed call it is a kind of: "could not be reached" sends the
+	// reader, and the queue of events entered offline, into trying again in vain.
+	case errors.Is(err, calendarlink.ErrRejected):
+		return http.StatusUnprocessableEntity, provider + " did not accept this. Trying again without a change does not help."
 	case errors.Is(err, calendarlink.ErrUpstream), errors.Is(err, googlecalendar.ErrSyncTokenExpired):
 		return http.StatusBadGateway, provider + " could not be reached."
 	case errors.Is(err, context.DeadlineExceeded):

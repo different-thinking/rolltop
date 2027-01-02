@@ -458,7 +458,7 @@ func statusError(status int, reason string) error {
 		if reason == "fullSyncRequired" {
 			return fmt.Errorf("%w", ErrSyncTokenExpired)
 		}
-		return fmt.Errorf("%w: HTTP 400 %s", ErrUpstream, orUnknown(reason))
+		return fmt.Errorf("%w: %w: HTTP 400 %s", ErrUpstream, calendarlink.ErrRejected, orUnknown(reason))
 	}
 	return fmt.Errorf("%w: HTTP %d %s", ErrUpstream, status, orUnknown(reason))
 }

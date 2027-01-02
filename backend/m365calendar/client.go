@@ -72,7 +72,7 @@ var (
 	// errBadRequest is the 400 Graph answers a query it does not support
 	// with. It is kept apart so a read that asked for the link properties can
 	// fall back to one that does not.
-	errBadRequest = fmt.Errorf("%w: bad request", ErrUpstream)
+	errBadRequest = fmt.Errorf("%w: %w", ErrUpstream, calendarlink.ErrRejected)
 )
 
 // Client performs Graph calls. Every method takes the access token to use

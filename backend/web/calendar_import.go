@@ -5,7 +5,7 @@
 // watches: a phone suspends a page the moment the reader leaves the app, and a
 // list walked there stood still or was lost with it. Each reader has one import
 // at a time. It is kept in memory: one a restart ends is not taken up again, and
-// adding the file once more enters only what is missing (heldCalendarEvent).
+// adding the file once more enters only what is missing (readImportMirror).
 
 package web
 
@@ -13,6 +13,7 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -29,13 +30,16 @@ const (
 	// were refused: one may be at fault itself, several mean the connection or
 	// the calendar is.
 	calendarImportGiveUpAfter = 3
-	// importMirrorAge is how old the mirror of a calendar may be when an import
-	// asks it for the same event. A calendar switched off in the calendar view
-	// is not polled at all, and an import may still go into it.
+	// importMirrorAge is how long an import goes by what it last read of the
+	// calendar. One switched off in the calendar view is not polled at all, and
+	// an import may still go into it.
 	importMirrorAge = time.Minute
 	// calendarGoneMessage is for a calendar that was there when the page listed
 	// it.
 	calendarGoneMessage = "This calendar is no longer there."
+	// calendarImportFailedMessage is for a failure of Rolltop's own, which the
+	// log explains.
+	calendarImportFailedMessage = "The event could not be saved."
 )
 
 // calendarImports holds each reader's running import, or the last one.
@@ -213,6 +217,15 @@ func (s *Server) calendarImportStart(w http.ResponseWriter, r *http.Request, use
 	writeJSON(w, map[string]any{"import": job})
 }
 
+// calendarImportRun is an import at work.
+type calendarImportRun struct {
+	userID, calendarID int64
+	timeZone           string
+	job                *apiCalendarImport
+	// mirrorReadAt is when this import last read the calendar at its provider.
+	mirrorReadAt time.Time
+}
+
 // runCalendarImport enters the events one after the other until they are through,
 // the reader stops it, too many in a row are refused, or the server ends.
 func (s *Server) runCalendarImport(userID, calendarID int64, timeZone string, events []calendarImportEvent) {
@@ -220,23 +233,23 @@ func (s *Server) runCalendarImport(userID, calendarID int64, timeZone string, ev
 	imports.mu.Lock()
 	job := imports.byUser[userID]
 	imports.mu.Unlock()
+	run := &calendarImportRun{userID: userID, calendarID: calendarID, timeZone: timeZone, job: job}
 	refused := 0
 	for place, event := range events {
-		// The first one asks for a fresh mirror whatever its age: an import that
-		// a restart ended may have left an event only the provider knows.
-		existing, reason := s.importCalendarEvent(userID, calendarID, timeZone, event, place == 0)
-		if reason == "" && !existing {
+		entry, reason := s.importCalendarEvent(run, event)
+		if entry != nil && !entry.Existing {
 			s.notifyCalendarChanged(userID)
 		}
 		imports.mu.Lock()
-		if reason == "" {
-			refused = 0
-			job.Entered = append(job.Entered, apiCalendarImportEntry{Index: event.Index, Existing: existing})
-		} else {
+		switch {
+		case reason != "":
 			refused++
 			job.Failures = append(job.Failures, apiCalendarImportFailure{
 				Index: event.Index, Summary: event.Summary, StartAt: event.StartAt, EndAt: event.EndAt, AllDay: event.AllDay, Reason: reason,
 			})
+		case entry != nil:
+			refused = 0
+			job.Entered = append(job.Entered, *entry)
 		}
 		last := place == len(events)-1
 		job.GaveUp = refused >= calendarImportGiveUpAfter && !last
@@ -250,48 +263,70 @@ func (s *Server) runCalendarImport(userID, calendarID int64, timeZone string, ev
 	}
 }
 
+// calendarImportEnds says whether the import is to enter nothing more, because
+// the reader stopped it or the server ends.
+func (s *Server) calendarImportEnds(job *apiCalendarImport) bool {
+	s.calendarImports.mu.Lock()
+	defer s.calendarImports.mu.Unlock()
+	return job.Stopping || s.backgroundContext().Err() != nil
+}
+
 // importCalendarEvent enters one event, or finds that the calendar holds it.
-// reason says in the reader's words why neither was possible.
-func (s *Server) importCalendarEvent(userID, calendarID int64, timeZone string, in calendarImportEvent, freshMirror bool) (existing bool, reason string) {
+// reason says in the reader's words why neither was possible. Without an entry
+// and a reason the event was not tried: the import was ended before it.
+func (s *Server) importCalendarEvent(run *calendarImportRun, in calendarImportEvent) (entry *apiCalendarImportEntry, reason string) {
+	// net/http catches a panic in a request. Nothing does in this goroutine, and
+	// one event would end the server for everybody.
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			// Its type only: the value may quote the event.
+			log.Printf("calendar import panicked user_id=%d calendar_id=%d panic_type=%T\n%s", run.userID, run.calendarID, recovered, debug.Stack())
+			entry, reason = nil, calendarImportFailedMessage
+		}
+	}()
 	event, problem := calendarEventInput{
 		Summary: in.Summary, Description: in.Description, Location: in.Location,
-		StartAt: in.StartAt, EndAt: in.EndAt, AllDay: in.AllDay, TimeZone: timeZone,
+		StartAt: in.StartAt, EndAt: in.EndAt, AllDay: in.AllDay, TimeZone: run.timeZone,
 	}.toStoreEvent()
 	if problem != "" {
-		return false, problem
+		return nil, problem
 	}
 	// A shutdown lets the event at hand finish if it can, for the reason a
 	// browser that leaves does not end a create.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.backgroundContext()), createTimeout)
 	defer cancel()
-	// Read for every event: the calendar may be hidden or gone by now, and its
-	// last sync decides whether it is asked again.
-	calendar, err := s.store.Calendar(ctx, userID, calendarID)
+	// Read for every event: the calendar may be hidden or gone by now.
+	calendar, err := s.store.Calendar(ctx, run.userID, run.calendarID)
 	switch {
 	case store.IsNotFound(err):
-		return false, calendarGoneMessage
+		return nil, calendarGoneMessage
 	case err != nil:
-		return false, s.calendarImportError(userID, calendarID, err)
+		return nil, s.calendarImportError(run, err)
 	case !calendar.Listed:
-		return false, calendarHiddenMessage
+		return nil, calendarHiddenMessage
 	}
-	if freshMirror {
-		calendar.LastSyncAt = time.Time{}
+	if err := s.readImportMirror(ctx, run, calendar); err != nil {
+		return nil, s.calendarImportError(run, err)
 	}
-	if _, err := s.heldCalendarEvent(ctx, userID, calendar, event); err == nil {
-		return true, ""
+	// That may have taken minutes, and whoever noticed the wrong calendar
+	// meanwhile wants nothing entered there.
+	if s.calendarImportEnds(run.job) {
+		return nil, ""
+	}
+	if _, err := s.store.SameCalendarEvent(ctx, run.userID, run.calendarID, event); err == nil {
+		return &apiCalendarImportEntry{Index: in.Index, Existing: true}, ""
 	} else if !store.IsNotFound(err) {
-		return false, s.calendarImportError(userID, calendarID, err)
+		return nil, s.calendarImportError(run, err)
 	}
-	if _, _, err := calendarlink.CreateWithTravel(ctx, s.calendarRouter(), userID, calendarID, nil, calendarlink.TravelRequest{}, event); err != nil {
-		return false, s.calendarImportError(userID, calendarID, err)
+	if _, _, err := calendarlink.CreateWithTravel(ctx, s.calendarRouter(), run.userID, run.calendarID, nil, calendarlink.TravelRequest{}, event); err != nil {
+		return nil, s.calendarImportError(run, err)
 	}
-	return false, ""
+	return &apiCalendarImportEntry{Index: in.Index}, ""
 }
 
 // calendarImportError words a failure for the reader, and logs the one that is
 // Rolltop's own.
-func (s *Server) calendarImportError(userID, calendarID int64, err error) string {
+func (s *Server) calendarImportError(run *calendarImportRun, err error) string {
 	status, message := calendarErrorAnswer(err)
 	if message != "" {
 		return message
@@ -299,20 +334,30 @@ func (s *Server) calendarImportError(userID, calendarID int64, err error) string
 	if status == http.StatusNotFound {
 		return calendarGoneMessage
 	}
-	log.Printf("calendar import user_id=%d calendar_id=%d: %v", userID, calendarID, err)
-	return "The event could not be saved."
+	log.Printf("calendar import user_id=%d calendar_id=%d: %v", run.userID, run.calendarID, err)
+	return calendarImportFailedMessage
 }
 
-// heldCalendarEvent finds the event of a calendar that an import would repeat.
-// The mirror is brought up to date first: an old one would keep an event out
-// that the reader has since deleted at the provider, or not know one that is
-// there. A sync that fails is not fatal -- the create that follows meets the same
-// provider and says what is wrong.
-func (s *Server) heldCalendarEvent(ctx context.Context, userID int64, calendar store.Calendar, event store.CalendarEvent) (store.CalendarEvent, error) {
-	if time.Since(calendar.LastSyncAt) >= importMirrorAge {
-		if err := s.calendarRouter().SyncCalendar(ctx, userID, calendar.ID); err != nil {
-			log.Printf("calendar sync before import user_id=%d calendar_id=%d: %v", userID, calendar.ID, err)
+// readImportMirror brings the mirror up to date that an import compares its
+// events with: an old one would keep an event out that the reader has since
+// deleted at the provider, or not know one that is there. An import reads it
+// itself before its first event, whatever the last poll did: one that a restart
+// ended may have left an event only the provider knows. A calendar that cannot be
+// read takes no event, or everything in it would be entered once more.
+func (s *Server) readImportMirror(ctx context.Context, run *calendarImportRun, calendar store.Calendar) error {
+	if time.Since(run.mirrorReadAt) < importMirrorAge {
+		return nil
+	}
+	if run.mirrorReadAt.IsZero() && calendar.IsMicrosoft() {
+		// Its ordinary sync reads the next four months, and a file may hold a
+		// whole year.
+		if err := s.store.MarkCalendarFullRead(ctx, run.userID, calendar.ID, time.Time{}); err != nil {
+			return err
 		}
 	}
-	return s.store.SameCalendarEvent(ctx, userID, calendar.ID, event)
+	if err := s.calendarRouter().SyncCalendar(ctx, run.userID, calendar.ID); err != nil {
+		return err
+	}
+	run.mirrorReadAt = time.Now()
+	return nil
 }
