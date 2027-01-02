@@ -41,7 +41,7 @@ COPY plugins ./plugins
 RUN ROLLTOP_BUILD_SOURCEMAPS=0 npm run build \
 	&& node scripts/assemble-plugin-dist.mjs /out/plugins
 
-FROM golang:1.26-alpine AS build
+FROM golang:1.27-alpine AS build
 RUN apk add --no-cache build-base
 
 WORKDIR /src
