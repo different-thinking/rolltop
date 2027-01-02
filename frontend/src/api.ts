@@ -8,6 +8,8 @@ import type {
   Bootstrap,
   CalendarEvent,
   CalendarEventInput,
+  CalendarImportInput,
+  CalendarImportStatus,
   CalendarSummary,
   Shipment,
   Trip,
@@ -930,6 +932,15 @@ export const api = {
         body: file
       })
     ),
+  /** calendarImport is the import of a whole calendar file the server is running
+   * for the reader, or the last one. */
+  calendarImport: () => getJSON<{ import: CalendarImportStatus | null }>("/api/calendar/import"),
+  startCalendarImport: (csrf: string, input: CalendarImportInput) =>
+    deliverRequest(() => postJSON<{ import: CalendarImportStatus | null }>("/api/calendar/import", csrf, input)),
+  stopCalendarImport: (csrf: string, id: string) =>
+    postJSON<{ import: CalendarImportStatus | null }>("/api/calendar/import/stop", csrf, { id }),
+  dismissCalendarImport: (csrf: string, id: string) =>
+    postJSON<{ import: CalendarImportStatus | null }>("/api/calendar/import/dismiss", csrf, { id }),
   messageCalendarReply: (csrf: string, id: number, answer: { event_index: number; uid: string; response: string }) =>
     postJSON<MessageCalendarReplyResult>(`/api/messages/${id}/calendar/reply`, csrf, answer),
   searchExplanation: (id: number, query: string, hitID = 0) => {
@@ -1113,10 +1124,9 @@ export const api = {
   // server-side, so the client never has to keep a second copy of that choice.
   calendarEvents: loadCalendarEvents,
   // warnings name the copies in other calendars a write could not bring
-  // along; the event itself was saved. existing says nothing was created, because
-  // skip_existing was asked and the calendar holds this very event.
+  // along; the event itself was saved.
   createCalendarEvent: (csrf: string, input: CalendarEventInput) =>
-    postJSON<{ event: CalendarEvent; warnings?: string[]; existing?: boolean }>("/api/calendar/events", csrf, input),
+    postJSON<{ event: CalendarEvent; warnings?: string[] }>("/api/calendar/events", csrf, input),
   updateCalendarEvent: (csrf: string, id: number, input: CalendarEventInput) =>
     putJSON<{ event: CalendarEvent; warnings?: string[] }>(`/api/calendar/events/${id}`, csrf, input),
   deleteCalendarEvent: (csrf: string, id: number) =>

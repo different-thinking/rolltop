@@ -6,7 +6,8 @@
  * whole above the card (CalendarImport).
  *
  * The file is held by this page alone. A reload, or the app coming back after
- * Android ended it, finds none, and the page then asks for one instead.
+ * Android ended it, finds none, and the page then asks for one instead. An import
+ * started from it runs on regardless (CalendarImportNotice).
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -20,6 +21,7 @@ import { organizerURL } from "../../lib/routes";
 import { CalendarCard, offersAdding, takesPlace } from "../mail/MessageCalendarCard";
 import type { AddedEvent } from "../mail/MessageCalendarCard";
 import { CalendarImport } from "./CalendarImport";
+import { CalendarImportNotice } from "./CalendarImportReport";
 
 /** maxCalendarFileBytes is the server's limit (backend/web/calendar_file.go),
  * asked here first because a refused upload may only show as a lost
@@ -138,6 +140,7 @@ export function CalendarFileView({
         </button>
       </div>
       <section className="panel calendar-file">
+        {importable ? null : <CalendarImportNotice csrf={csrf} datePrefs={datePrefs} addToast={addToast} />}
         {file ? <p className="calendar-file-name">{file.name}</p> : null}
         {loading ? <p className="muted">Reading the file…</p> : null}
         {problem ? <div className="error" role="alert">{problem}</div> : null}

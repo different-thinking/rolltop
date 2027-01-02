@@ -1443,9 +1443,39 @@ export type CalendarEventInput = {
    * takes that side away. */
   travel_before_minutes?: number;
   travel_after_minutes?: number;
-  /** skip_existing asks a create to enter nothing when the calendar already
-   * holds an event with this title, place and time. */
-  skip_existing?: boolean;
+};
+
+/** CalendarImportEvent is one event of a calendar file to enter; index is its
+ * place in the file. */
+export type CalendarImportEvent = Pick<
+  CalendarEventInput,
+  "summary" | "description" | "location" | "start_at" | "end_at" | "all_day"
+> & { index: number };
+
+/** CalendarImportInput starts an import. The browser names it, so a start sent
+ * again after its answer was lost does not become a second one. */
+export type CalendarImportInput = { id: string; calendar_id: number; time_zone: string; events: CalendarImportEvent[] };
+
+export type CalendarImportFailure = Pick<CalendarImportEvent, "index" | "summary" | "start_at" | "end_at" | "all_day"> & {
+  reason: string;
+};
+
+/** CalendarImportStatus is the reader's import on the server, running or over.
+ * entered and failures together are what was tried so far. */
+export type CalendarImportStatus = {
+  id: string;
+  calendar_id: number;
+  calendar_name: string;
+  running: boolean;
+  stopping: boolean;
+  gave_up: boolean;
+  /** dismissed says the reader has read how it ended. */
+  dismissed: boolean;
+  total: number;
+  /** existing says the calendar held the event already: the same title, place
+   * and time. */
+  entered: { index: number; existing: boolean }[];
+  failures: CalendarImportFailure[];
 };
 
 /** DuplicateAccountSummary is one account's share of the hidden duplicate copies. */

@@ -1539,6 +1539,35 @@ $calendar-day-columns: var(--calendar-day-columns, repeat(7, minmax(0, 1fr)));
   }
 }
 
+// An import on a page that did not start it: in the calendar, above the week.
+.calendar-import-notice {
+  margin: 0 0 8px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-subtle);
+
+  .calendar-import-form {
+    justify-content: space-between;
+  }
+
+  .error,
+  .calendar-import-outcome {
+    margin: 0;
+    // A hundred refusals leave the week its place.
+    max-height: 40vh;
+    overflow-y: auto;
+
+    p {
+      margin: 0;
+    }
+
+    .secondary {
+      margin-top: 8px;
+    }
+  }
+}
+
 .calendar-import-form {
   display: flex;
   flex-wrap: wrap;

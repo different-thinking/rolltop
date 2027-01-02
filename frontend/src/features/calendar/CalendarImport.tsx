@@ -1,70 +1,43 @@
 /**
  * File overview: Every event of an opened calendar file into one calendar, in
- * one go: the reader picks the calendar, presses once, and the events are
- * created one after the other through the ordinary create route.
- *
- * The browser walks the list rather than the server, because a file of a
- * hundred events is a hundred calls to the provider: this way it can be watched
- * and stopped, and no single request lasts for minutes. What was entered before
- * an interruption stays, leaves the list, and is not entered a second time
- * (`skip_existing`).
+ * one go: the reader picks the calendar and presses once. The server then enters
+ * them one after the other (backend/web/calendar_import.go) and goes on when the
+ * app is left; this page watches (useCalendarImport) and marks what is in.
  */
 
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../api";
 import type { AddToast, DatePrefs } from "../../appTypes";
-import type { CalendarEventInput, CalendarSummary, MessageCalendarEvent } from "../../types";
+import type { CalendarImportEvent, CalendarImportStatus, CalendarSummary, MessageCalendarEvent } from "../../types";
 import { Icon } from "../../components/Icon";
 import { messageFromError } from "../../lib/errors";
-import { eventWhen, prefillFor } from "../mail/MessageCalendarCard";
+import { newRequestID } from "../../lib/requestID";
+import { prefillFor } from "../mail/MessageCalendarCard";
 import type { AddedEvent } from "../mail/MessageCalendarCard";
-
-/** giveUpAfter ends an import once this many events in a row were refused: one
- * may be at fault itself, several mean the connection or the calendar is. */
-const giveUpAfter = 3;
+import { eventCount, ImportOutcome, ImportProgress, outcomeText } from "./CalendarImportReport";
+import { useCalendarImport } from "./useCalendarImport";
 
 /** mirroredFor is how far back the server knows what a calendar holds: what
- * ended earlier leaves its copy, and `skip_existing` no longer finds it. */
+ * ended earlier leaves its copy, and a second import no longer finds it. */
 const mirroredFor = 365 * 24 * 60 * 60 * 1000;
 
 /** FileEvent is an event with its place in the file. */
 export type FileEvent = { index: number; event: MessageCalendarEvent };
 
-type Failure = { index: number; title: string; when: string; reason: string };
-/** Outcome is what an import did. How many events are left is not part of it:
- * the reader may add one from its card afterwards. */
-type Outcome = { calendarName: string; added: number; existing: number; failures: Failure[]; gaveUp: boolean };
-
-/** importInput is the event as it is entered: what the dialog would submit if
+/** importEvent is the event as it is entered: what the dialog would submit if
  * the reader saved it unchanged, so without the guests, who are the
  * organizer's. An event needs a title, and the file may hold one without. */
-export function importInput(event: MessageCalendarEvent, calendarID: number): CalendarEventInput {
+export function importEvent({ index, event }: FileEvent): CalendarImportEvent {
   const prefill = prefillFor(event);
   return {
-    calendar_id: calendarID,
+    index,
     summary: (prefill.summary || "").trim() || "(no title)",
     description: prefill.description || "",
     location: (prefill.location || "").trim(),
     start_at: prefill.start.toISOString(),
     end_at: prefill.end.toISOString(),
-    all_day: Boolean(prefill.allDay),
-    time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone || "",
-    attendees: [],
-    skip_existing: true
+    all_day: Boolean(prefill.allDay)
   };
-}
-
-function eventCount(count: number): string {
-  return count === 1 ? "1 event" : `${count} events`;
-}
-
-function outcomeText(outcome: Outcome, left: number): string {
-  const parts = [`${eventCount(outcome.added)} added to ${outcome.calendarName}.`];
-  if (outcome.existing > 0) {
-    parts.push(outcome.existing === 1 ? "1 was already there." : `${outcome.existing} were already there.`);
-  }
-  if (left > 0) parts.push(`${eventCount(left)} not added yet.`);
-  return parts.join(" ");
 }
 
 export function CalendarImport({
@@ -86,19 +59,17 @@ export function CalendarImport({
   const [calendars, setCalendars] = useState<CalendarSummary[] | null>(null);
   const [problem, setProblem] = useState("");
   const [calendarID, setCalendarID] = useState(0);
-  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
-  const [outcome, setOutcome] = useState<Outcome | null>(null);
-  const [stopping, setStopping] = useState(false);
-  const stop = useRef(false);
+  const { status, lost, start, stop, dismiss } = useCalendarImport();
+  /** own is the import started here. Any other is only shown. */
+  const [own, setOwn] = useState<{ id: string; calendarName: string; events: FileEvent[]; started: boolean } | null>(null);
+  const [outcome, setOutcome] = useState<{ status: CalendarImportStatus; lost: boolean } | null>(null);
+  const [refusal, setRefusal] = useState("");
+  /** marked is how many of the own import's events the page was told of. */
+  const marked = useRef(0);
   /** The events refused so far, the latest last. They wait behind the others,
    * or three that are at fault themselves would end every attempt. */
   const refusedBefore = useRef(new Set<number>());
-  const running = useRef(false);
   const mounted = useRef(true);
-  /** The token now, not the one the import started with. */
-  const csrfRef = useRef(csrf);
-  csrfRef.current = csrf;
-  const locale = datePrefs?.date_locale?.trim() || undefined;
 
   const load = async () => {
     setProblem("");
@@ -119,77 +90,83 @@ export function CalendarImport({
     void load();
     return () => {
       mounted.current = false;
-      stop.current = true;
     };
     // Read once per file; the list does not depend on anything drawn here.
   }, []);
 
   const target = calendars?.find((item) => item.id === calendarID);
 
-  const start = async () => {
-    if (running.current || !target) return;
-    running.current = true;
-    stop.current = false;
+  const begin = async () => {
+    if (own || !target) return;
     const queue = [
       ...events.filter(({ index }) => !refusedBefore.current.has(index)),
       ...Array.from(refusedBefore.current).flatMap((index) => events.filter((item) => item.index === index))
     ];
-    const result: Outcome = { calendarName: target.name || "your calendar", added: 0, existing: 0, failures: [], gaveUp: false };
+    const id = newRequestID();
+    marked.current = 0;
     setOutcome(null);
-    setStopping(false);
-    setProgress({ done: 0, total: queue.length });
+    setRefusal("");
+    setOwn({ id, calendarName: target.name || "your calendar", events: queue, started: false });
     onRunningChange(true);
-    let refused = 0;
-    for (const [place, { index, event }] of queue.entries()) {
-      if (stop.current || refused >= giveUpAfter) break;
-      try {
-        const data = await api.createCalendarEvent(csrfRef.current, importInput(event, target.id));
-        refused = 0;
-        if (data.existing) result.existing++;
-        else result.added++;
-        onAdded(index, { calendarName: result.calendarName, start: data.event.start_at, existing: data.existing });
-      } catch (err) {
-        refused++;
-        refusedBefore.current.delete(index);
-        refusedBefore.current.add(index);
-        result.failures.push({
-          index,
-          title: event.summary || "(no title)",
-          when: eventWhen(event, locale),
-          reason: messageFromError(err)
-        });
-      }
-      if (mounted.current) setProgress({ done: place + 1, total: queue.length });
+    try {
+      await start(csrf, {
+        id,
+        calendar_id: target.id,
+        time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone || "",
+        events: queue.map(importEvent)
+      });
+      setOwn((current) => (current?.id === id ? { ...current, started: true } : current));
+    } catch (err) {
+      if (!mounted.current) return;
+      setOwn(null);
+      setRefusal(messageFromError(err));
+      onRunningChange(false);
     }
-    const left = queue.length - result.added - result.existing;
-    const untried = left - result.failures.length;
-    result.gaveUp = refused >= giveUpAfter && untried > 0;
-    running.current = false;
-    if (!mounted.current) {
-      // The page is gone and with it the place that would say where it ended.
-      addToast(`${untried > 0 ? "The import was stopped. " : ""}${outcomeText(result, left)}`, left > 0 ? "error" : "success");
-      return;
-    }
-    setProgress(null);
-    setOutcome(result);
-    onRunningChange(false);
-    if (left === 0) addToast(outcomeText(result, left), "success");
   };
 
+  const mine = own ? [status, lost].find((item) => item?.id === own.id) : undefined;
+  useEffect(() => {
+    if (!own || !mine) return;
+    for (const entry of mine.entered.slice(marked.current)) {
+      const item = own.events.find(({ index }) => index === entry.index);
+      if (item) onAdded(entry.index, { calendarName: own.calendarName, start: importEvent(item).start_at, existing: entry.existing });
+    }
+    marked.current = mine.entered.length;
+    const gone = mine === lost;
+    // Not before the start was answered: until then it may be sent again, and
+    // the server has to know the import it names.
+    if (!own.started || (mine.running && !gone)) return;
+    for (const { index } of mine.failures) {
+      refusedBefore.current.delete(index);
+      refusedBefore.current.add(index);
+    }
+    setOwn(null);
+    setOutcome({ status: mine, lost: gone });
+    onRunningChange(false);
+    if (!gone && mine.entered.length === own.events.length) addToast(outcomeText(mine, 0), "success");
+    // Told here, it need not be told again in the calendar.
+    void dismiss(csrf, mine.id).catch(() => undefined);
+  }, [mine, lost, own, csrf, addToast, dismiss, onAdded, onRunningChange]);
+
+  /** other is an import this page did not start: of another file, or of this one
+   * before the page was loaded again. */
+  const other = own || status?.id === outcome?.status.id ? null : status;
+  const busy = own !== null || Boolean(other?.running);
+  const running = mine || other;
   const repeating = events.filter(({ event }) => event.recurring).length;
   const old = events.filter(({ event }) => prefillFor(event).end.getTime() < Date.now() - mirroredFor).length;
-  const failures = (outcome?.failures || []).filter((failure) => events.some(({ index }) => index === failure.index));
+  const failures = (outcome?.status.failures || []).filter((failure) => events.some(({ index }) => index === failure.index));
 
   return (
     <div className="calendar-import">
-      {events.length > 0 || progress ? (
+      {events.length > 0 || busy ? (
         <>
           <div className="calendar-import-form">
             <label htmlFor="calendar-import-calendar">Add all to</label>
             <select
               id="calendar-import-calendar"
               value={calendarID}
-              disabled={!calendars || progress !== null}
+              disabled={!calendars || busy}
               onChange={(change) => setCalendarID(Number(change.target.value))}
             >
               {calendarID === 0 ? (
@@ -204,24 +181,23 @@ export function CalendarImport({
                 </option>
               ))}
             </select>
-            {progress ? (
+            {busy ? (
               <button
                 className="secondary"
                 type="button"
-                disabled={stopping}
+                disabled={!running || running.stopping}
                 onClick={(click) => {
                   // The second click of a double click on the button that was
                   // here a moment ago is not meant for this one.
-                  if (click.detail > 1) return;
-                  stop.current = true;
-                  setStopping(true);
+                  if (click.detail > 1 || !running) return;
+                  void stop(csrf, running.id).catch((err) => addToast(messageFromError(err), "error"));
                 }}
               >
                 <Icon name="close" />
-                {stopping ? "Stopping…" : "Stop"}
+                {running?.stopping ? "Stopping…" : "Stop"}
               </button>
             ) : (
-              <button type="button" disabled={!target} onClick={() => void start()}>
+              <button type="button" disabled={!target} onClick={() => void begin()}>
                 <Icon name="add" />
                 Add {eventCount(events.length)}
               </button>
@@ -230,12 +206,12 @@ export function CalendarImport({
           {target && !target.selected ? (
             <p className="muted">This calendar is switched off in the calendar view. Switch it on there to see the events.</p>
           ) : null}
-          {repeating > 0 && !progress ? (
+          {repeating > 0 && !busy ? (
             <p className="muted">
               {repeating === 1 ? "1 event repeats" : `${repeating} events repeat`}. Only the first date of each is added.
             </p>
           ) : null}
-          {old > 0 && !progress ? (
+          {old > 0 && !busy ? (
             <p className="muted">
               {old === 1
                 ? "1 event ended over a year ago. Adding this file again later could enter it twice."
@@ -244,13 +220,32 @@ export function CalendarImport({
           ) : null}
         </>
       ) : null}
-      {progress ? (
-        // No live region: it would be read out for every single event.
-        <div className="calendar-import-progress">
-          <progress aria-label="Adding the events" value={progress.done} max={progress.total} />
-          <span>
-            {progress.done} of {progress.total}. Keep this page open until it is done.
-          </span>
+      {own ? (
+        <ImportProgress
+          done={mine ? mine.entered.length + mine.failures.length : 0}
+          total={own.events.length}
+          hint="This goes on when you leave the app. The calendar shows how it ended."
+        />
+      ) : null}
+      {other?.running ? (
+        <ImportProgress
+          done={other.entered.length + other.failures.length}
+          total={other.total}
+          hint={`Events of a file are being added to ${other.calendar_name || "your calendar"}.`}
+        />
+      ) : null}
+      {other && !other.running ? (
+        <ImportOutcome
+          status={other}
+          left={other.total - other.entered.length}
+          again="Open that file again to go on."
+          datePrefs={datePrefs}
+          onDismiss={() => void dismiss(csrf, other.id).catch((err) => addToast(messageFromError(err), "error"))}
+        />
+      ) : null}
+      {refusal ? (
+        <div className="error" role="alert">
+          The events could not be added: {refusal}
         </div>
       ) : null}
       {problem ? (
@@ -262,21 +257,14 @@ export function CalendarImport({
         </div>
       ) : null}
       {outcome ? (
-        <div className={failures.length > 0 ? "error" : "calendar-import-outcome"} role={failures.length > 0 ? "alert" : "status"}>
-          <p>{outcomeText(outcome, events.length)}</p>
-          {outcome.gaveUp && events.length > failures.length ? (
-            <p>{giveUpAfter} events in a row were refused, so the rest was not tried. Press the button again to go on.</p>
-          ) : null}
-          {failures.length > 0 ? (
-            <ul>
-              {failures.map((failure) => (
-                <li key={failure.index}>
-                  {failure.title}, {failure.when}: {failure.reason}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </div>
+        <ImportOutcome
+          status={outcome.status}
+          lost={outcome.lost}
+          left={events.length}
+          failures={failures}
+          again="Press the button again to go on."
+          datePrefs={datePrefs}
+        />
       ) : null}
     </div>
   );

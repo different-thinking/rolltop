@@ -336,6 +336,8 @@ func (s *Server) apiCalendarPath(w http.ResponseWriter, r *http.Request, rest st
 			return
 		}
 		s.apiCalendarFile(w, r, cu.User)
+	case "import":
+		s.apiCalendarImport(w, r, cu.User.ID, tail)
 	default:
 		http.NotFound(w, r)
 	}
@@ -517,8 +519,8 @@ func (s *Server) apiCalendarByID(w http.ResponseWriter, r *http.Request, userID 
 // a longer one says so instead of letting the store cut it.
 const maxBusyLabelRunes = 60
 
-// calendarHiddenMessage refuses to draw a hidden calendar or make it the
-// second calendar.
+// calendarHiddenMessage refuses to draw a hidden calendar, make it the second
+// calendar or import into it.
 const calendarHiddenMessage = "This calendar is hidden in the calendar view. Show it there first."
 
 // writeCalendarSwitchError answers a failed visibility or second-calendar
@@ -758,11 +760,6 @@ type calendarEventInput struct {
 	// neither -- and zero takes that side away.
 	TravelBeforeMinutes *int `json:"travel_before_minutes"`
 	TravelAfterMinutes  *int `json:"travel_after_minutes"`
-	// SkipExisting asks a create to leave the calendar alone when it already
-	// holds this very event, and to answer with that one. Adding a whole
-	// calendar file asks for it, so that a file added twice, or again after an
-	// interruption, enters only what is missing.
-	SkipExisting bool `json:"skip_existing"`
 }
 
 // travelRequest reads what the submission asks of the event's travel time.
@@ -825,29 +822,10 @@ func (in calendarEventInput) toStoreEvent() (store.CalendarEvent, string) {
 	return event, ""
 }
 
-// importMirrorAge is how old the mirror of a calendar may be when a create asks
-// it for the same event. A calendar switched off in the calendar view is not
-// polled at all, and an import may still go into it.
-const importMirrorAge = time.Minute
-
-// createTimeout ends a create nobody waits for any more. The sync before it may
-// take ten minutes and each provider write half a minute by their own limits;
+// createTimeout ends a create nobody waits for any more. Each provider write may
+// take half a minute by its own limit, and the sync an import asks for first ten;
 // this lies above both, so that it never cuts between a write and the mirror.
 const createTimeout = 15 * time.Minute
-
-// heldCalendarEvent finds the event of a calendar that a create with
-// skip_existing would repeat. The mirror is brought up to date first: an old one
-// would keep an event out that the reader has since deleted at the provider, or
-// not know one that is there. A sync that fails is not fatal -- the create that
-// follows meets the same provider and says what is wrong.
-func (s *Server) heldCalendarEvent(ctx context.Context, userID int64, calendar store.Calendar, event store.CalendarEvent) (store.CalendarEvent, error) {
-	if time.Since(calendar.LastSyncAt) >= importMirrorAge {
-		if err := s.calendarRouter().SyncCalendar(ctx, userID, calendar.ID); err != nil {
-			log.Printf("calendar sync before import user_id=%d calendar_id=%d: %v", userID, calendar.ID, err)
-		}
-	}
-	return s.store.SameCalendarEvent(ctx, userID, calendar.ID, event)
-}
 
 func (s *Server) calendarEventCreate(w http.ResponseWriter, r *http.Request, userID int64) {
 	if !s.verifyCSRF(w, r) {
@@ -884,25 +862,9 @@ func (s *Server) calendarEventCreate(w http.ResponseWriter, r *http.Request, use
 		return
 	}
 	// A browser that goes away must not end the create between the provider,
-	// which then holds the event, and the mirror, which would not: the next
-	// attempt would enter it again.
+	// which then holds the event, and the mirror, which would not.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), createTimeout)
 	defer cancel()
-	if in.SkipExisting && calendar.ID > 0 {
-		held, err := s.heldCalendarEvent(ctx, userID, calendar, event)
-		if err == nil {
-			writeJSON(w, map[string]any{
-				"event":    s.presentCalendarEvent(r.Context(), userID, held),
-				"existing": true,
-				"warnings": []string{},
-			})
-			return
-		}
-		if !store.IsNotFound(err) {
-			s.serverError(w, r, err)
-			return
-		}
-	}
 	travel, problem := in.travelRequest()
 	if problem != "" {
 		writeAPIError(w, http.StatusBadRequest, problem)
@@ -1346,6 +1308,20 @@ func (s *Server) googleCalendarSyncNow(w http.ResponseWriter, r *http.Request, u
 // message the user can act on. Upstream error text is never forwarded: on a
 // write it echoes the event's own title, notes and guest list back.
 func (s *Server) writeCalendarError(w http.ResponseWriter, r *http.Request, err error) {
+	status, message := calendarErrorAnswer(err)
+	switch {
+	case message != "":
+		writeAPIError(w, status, message)
+	case errors.Is(err, calendarlink.ErrNotFound), store.IsNotFound(err):
+		http.NotFound(w, r)
+	default:
+		s.serverError(w, r, err)
+	}
+}
+
+// calendarErrorAnswer words a calendar failure for the reader. The message is
+// empty when there is nothing to say beyond "not found" or "our own fault".
+func calendarErrorAnswer(err error) (status int, message string) {
 	provider := calendarProviderName(err)
 	microsoft := provider == "Microsoft 365"
 	switch {
@@ -1353,49 +1329,42 @@ func (s *Server) writeCalendarError(w http.ResponseWriter, r *http.Request, err 
 	// holder can grant their way out of, so it must not be answered with the
 	// reconnect instruction they have probably just followed.
 	case errors.Is(err, googlecalendar.ErrServiceDisabled):
-		writeAPIError(w, http.StatusConflict,
-			"The Google Calendar API is switched off for the Google Cloud project this connection's OAuth client belongs to. Enable it there; reconnecting does not help.")
+		return http.StatusConflict, "The Google Calendar API is switched off for the Google Cloud project this connection's OAuth client belongs to. Enable it there; reconnecting does not help."
 	case errors.Is(err, calendarlink.ErrProviderUnavailable):
-		writeAPIError(w, http.StatusServiceUnavailable,
-			"This calendar's provider is not configured on this server, so it cannot be changed here.")
+		return http.StatusServiceUnavailable, "This calendar's provider is not configured on this server, so it cannot be changed here."
 	case errors.Is(err, calendarlink.ErrNoOnlineMeeting):
-		writeAPIError(w, http.StatusBadRequest, "This calendar cannot hold Teams meetings.")
+		return http.StatusBadRequest, "This calendar cannot hold Teams meetings."
 	case microsoft && errors.Is(err, calendarlink.ErrScopeMissing):
-		writeAPIError(w, http.StatusConflict,
-			"This Microsoft account has not granted access to calendars. Sign in again in Microsoft 365 settings.")
+		return http.StatusConflict, "This Microsoft account has not granted access to calendars. Sign in again in Microsoft 365 settings."
 	case microsoft && errors.Is(err, calendarlink.ErrForbidden):
-		writeAPIError(w, http.StatusConflict,
-			"Microsoft 365 refused the request. Your organisation may not allow Rolltop to change this calendar.")
+		return http.StatusConflict, "Microsoft 365 refused the request. Your organisation may not allow Rolltop to change this calendar."
 	case errors.Is(err, calendarlink.ErrScopeMissing), errors.Is(err, calendarlink.ErrForbidden):
-		writeAPIError(w, http.StatusConflict,
-			"This Google account has not granted access to calendars. Reconnect it in Google settings.")
+		return http.StatusConflict, "This Google account has not granted access to calendars. Reconnect it in Google settings."
 	case errors.Is(err, calendarlink.ErrReadOnlyCalendar):
-		writeAPIError(w, http.StatusForbidden, "This calendar is shared read-only.")
+		return http.StatusForbidden, "This calendar is shared read-only."
 	case errors.Is(err, calendarlink.ErrNotAnInvitation):
-		writeAPIError(w, http.StatusBadRequest, "There is no invitation to answer on this event.")
+		return http.StatusBadRequest, "There is no invitation to answer on this event."
 	case errors.Is(err, calendarlink.ErrRemoteDeleted):
-		writeAPIError(w, http.StatusConflict,
-			"This event was deleted in "+provider+" while you were editing it, so the change was not saved.")
+		return http.StatusConflict, "This event was deleted in " + provider + " while you were editing it, so the change was not saved."
 	case errors.Is(err, calendarlink.ErrRemoteChanged):
-		writeAPIError(w, http.StatusConflict, "This event was changed in "+provider+" while you were editing it.")
+		return http.StatusConflict, "This event was changed in " + provider + " while you were editing it."
 	// A bare conflict is a write refused on a stale version that no caller
 	// resolved into one of the two above -- a delete is the case that reaches
 	// here. Without this it would fall through to the server-error branch and
 	// be logged as an internal fault, which it is not: the event simply moved
 	// on since the last poll.
 	case errors.Is(err, calendarlink.ErrConflict):
-		writeAPIError(w, http.StatusConflict,
-			"This event was changed in "+provider+" since it was last synced. Reload the week and try again.")
+		return http.StatusConflict, "This event was changed in " + provider + " since it was last synced. Reload the week and try again."
 	case errors.Is(err, calendarlink.ErrUnauthorized):
-		writeAPIError(w, http.StatusConflict, "This "+provider+" account needs to be authorized again.")
+		return http.StatusConflict, "This " + provider + " account needs to be authorized again."
 	case errors.Is(err, calendarlink.ErrNotFound), store.IsNotFound(err):
-		http.NotFound(w, r)
+		return http.StatusNotFound, ""
 	case errors.Is(err, calendarlink.ErrUpstream), errors.Is(err, googlecalendar.ErrSyncTokenExpired):
-		writeAPIError(w, http.StatusBadGateway, provider+" could not be reached.")
+		return http.StatusBadGateway, provider + " could not be reached."
 	case errors.Is(err, context.DeadlineExceeded):
-		writeAPIError(w, http.StatusGatewayTimeout, "The "+provider+" request took too long.")
+		return http.StatusGatewayTimeout, "The " + provider + " request took too long."
 	default:
-		s.serverError(w, r, err)
+		return http.StatusInternalServerError, ""
 	}
 }
 
