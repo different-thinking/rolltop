@@ -819,3 +819,47 @@ func TestFinishSyncRunStoresAnyErrorText(t *testing.T) {
 		}
 	}
 }
+
+// A second import of a calendar file finds what the first one entered, in the
+// reader's own calendar and nowhere else.
+func TestSameCalendarEventMatchesOneCalendarOfOneUser(t *testing.T) {
+	db, ctx := openCalendarStore(t)
+	user := mustUser(t, db, ctx, "same@example.test")
+	other := mustUser(t, db, ctx, "same-other@example.test")
+	mine := mustCalendar(t, db, ctx, user, 1, "primary")
+	second := mustCalendar(t, db, ctx, user, 1, "second")
+	theirs := mustCalendar(t, db, ctx, other, 1, "primary")
+	start := time.Date(2027, 1, 14, 0, 0, 0, 0, time.UTC)
+	event := CalendarEvent{
+		CalendarID: mine.ID, ExternalID: "e1", Summary: "Restabfall", Location: "Hof",
+		StartAt: start, EndAt: start.AddDate(0, 0, 1), AllDay: true,
+	}
+	stored := mustEvent(t, db, ctx, user, event)
+
+	if found, err := db.SameCalendarEvent(ctx, user, mine.ID, event); err != nil || found.ID != stored.ID {
+		t.Fatalf("found = %d, err = %v, want %d", found.ID, err, stored.ID)
+	}
+	for name, ask := range map[string]struct{ userID, calendarID int64 }{
+		"another calendar":        {user, second.ID},
+		"another user":            {other, mine.ID},
+		"another user's calendar": {user, theirs.ID},
+		"another user's own":      {other, theirs.ID},
+	} {
+		if _, err := db.SameCalendarEvent(ctx, ask.userID, ask.calendarID, event); !IsNotFound(err) {
+			t.Errorf("%s: err = %v, want not found", name, err)
+		}
+	}
+
+	// A cancelled event is not in the calendar any more, and a placeholder
+	// stands for an event in another one.
+	cancelled := event
+	cancelled.CalendarID, cancelled.ExternalID, cancelled.Status = second.ID, "e2", CalendarEventStatusCancelled
+	mustEvent(t, db, ctx, user, cancelled)
+	placeholder := event
+	placeholder.CalendarID, placeholder.ExternalID = second.ID, "e3"
+	placeholder.LinkKey, placeholder.LinkMasked = "key", true
+	mustEvent(t, db, ctx, user, placeholder)
+	if found, err := db.SameCalendarEvent(ctx, user, second.ID, event); !IsNotFound(err) {
+		t.Fatalf("found = %+v, err = %v, want not found", found, err)
+	}
+}

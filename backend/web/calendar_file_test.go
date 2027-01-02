@@ -129,16 +129,37 @@ func TestCalendarFileReadsLatin1AndSaysWhenItHoldsMore(t *testing.T) {
 	env := newGoogleTestEnv(t)
 	var file strings.Builder
 	file.WriteString("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n")
-	for i := 0; i < 26; i++ {
+	for i := 0; i < 501; i++ {
 		file.WriteString("BEGIN:VEVENT\r\nSUMMARY:Fr\xfchst\xfcck\r\nDTSTART:20261124T080000Z\r\nEND:VEVENT\r\n")
 	}
 	file.WriteString("END:VCALENDAR\r\n")
 	payload := openCalendarFile(t, env, env.owner, file.String())
-	if len(payload.Events) != 25 || !payload.More {
+	if len(payload.Events) != 500 || !payload.More {
 		t.Fatalf("events = %d, more = %v", len(payload.Events), payload.More)
 	}
 	if payload.Events[0].Summary != "Frühstück" {
 		t.Fatalf("summary = %q", payload.Events[0].Summary)
+	}
+}
+
+// A year of bin collections is more than a mail's card would read, and all of it
+// is what the reader opened the file for.
+func TestCalendarFileReadsAYearOfEvents(t *testing.T) {
+	env := newGoogleTestEnv(t)
+	var file strings.Builder
+	file.WriteString("BEGIN:VCALENDAR\r\nMETHOD:PUBLISH\r\n")
+	day := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 134; i++ {
+		fmt.Fprintf(&file, "BEGIN:VEVENT\r\nUID:%d\r\nSUMMARY:Leerung\r\nDTSTART;VALUE=DATE:%s\r\nDTEND;VALUE=DATE:%s\r\nEND:VEVENT\r\n",
+			i, day.AddDate(0, 0, i).Format("20060102"), day.AddDate(0, 0, i+1).Format("20060102"))
+	}
+	file.WriteString("END:VCALENDAR\r\n")
+	payload := openCalendarFile(t, env, env.owner, file.String())
+	if len(payload.Events) != 134 || payload.More {
+		t.Fatalf("events = %d, more = %v", len(payload.Events), payload.More)
+	}
+	if last := payload.Events[133]; !last.AllDay || last.StartAt != "2027-05-03T00:00:00Z" {
+		t.Fatalf("last event = %+v", last)
 	}
 }
 

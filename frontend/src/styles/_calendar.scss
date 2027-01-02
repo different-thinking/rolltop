@@ -1517,6 +1517,60 @@ $calendar-day-columns: var(--calendar-day-columns, repeat(7, minmax(0, 1fr)));
   gap: 8px;
 }
 
+// All events of the file into one calendar (`CalendarImport.tsx`).
+.calendar-import {
+  display: grid;
+  gap: 8px;
+
+  &:empty {
+    display: none;
+  }
+
+  ul {
+    margin: 6px 0 0;
+    padding-left: 18px;
+  }
+}
+
+.calendar-import-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+
+  label {
+    margin: 0;
+  }
+
+  // A calendar's name with its account is long; it gives way, not the button.
+  select {
+    flex: 1 1 220px;
+    min-width: 0;
+    max-width: 420px;
+  }
+
+  button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+}
+
+.calendar-import-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  color: var(--text-soft);
+  font-size: 13px;
+
+  progress {
+    flex: 1 1 200px;
+    max-width: 420px;
+    accent-color: var(--accent);
+  }
+}
+
 // The calendar on a phone (`mobileModel.ts`, `MobileCalendarViews.tsx`). Seven
 // columns do not fit its width, so it draws a day, three days, an agenda or
 // the week as a list; the day and three-day views reuse the grid above with a

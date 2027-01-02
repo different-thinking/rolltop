@@ -1113,9 +1113,10 @@ export const api = {
   // server-side, so the client never has to keep a second copy of that choice.
   calendarEvents: loadCalendarEvents,
   // warnings name the copies in other calendars a write could not bring
-  // along; the event itself was saved.
+  // along; the event itself was saved. existing says nothing was created, because
+  // skip_existing was asked and the calendar holds this very event.
   createCalendarEvent: (csrf: string, input: CalendarEventInput) =>
-    postJSON<{ event: CalendarEvent; warnings?: string[] }>("/api/calendar/events", csrf, input),
+    postJSON<{ event: CalendarEvent; warnings?: string[]; existing?: boolean }>("/api/calendar/events", csrf, input),
   updateCalendarEvent: (csrf: string, id: number, input: CalendarEventInput) =>
     putJSON<{ event: CalendarEvent; warnings?: string[] }>(`/api/calendar/events/${id}`, csrf, input),
   deleteCalendarEvent: (csrf: string, id: number) =>

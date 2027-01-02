@@ -758,6 +758,11 @@ type calendarEventInput struct {
 	// neither -- and zero takes that side away.
 	TravelBeforeMinutes *int `json:"travel_before_minutes"`
 	TravelAfterMinutes  *int `json:"travel_after_minutes"`
+	// SkipExisting asks a create to leave the calendar alone when it already
+	// holds this very event, and to answer with that one. Adding a whole
+	// calendar file asks for it, so that a file added twice, or again after an
+	// interruption, enters only what is missing.
+	SkipExisting bool `json:"skip_existing"`
 }
 
 // travelRequest reads what the submission asks of the event's travel time.
@@ -852,6 +857,21 @@ func (s *Server) calendarEventCreate(w http.ResponseWriter, r *http.Request, use
 	} else if err != nil && !store.IsNotFound(err) {
 		s.serverError(w, r, err)
 		return
+	}
+	if in.SkipExisting {
+		held, err := s.store.SameCalendarEvent(r.Context(), userID, in.CalendarID, event)
+		if err == nil {
+			writeJSON(w, map[string]any{
+				"event":    s.presentCalendarEvent(r.Context(), userID, held),
+				"existing": true,
+				"warnings": []string{},
+			})
+			return
+		}
+		if !store.IsNotFound(err) {
+			s.serverError(w, r, err)
+			return
+		}
 	}
 	travel, problem := in.travelRequest()
 	if problem != "" {

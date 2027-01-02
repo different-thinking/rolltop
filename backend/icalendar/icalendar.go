@@ -19,9 +19,12 @@ import (
 
 // Limits on what one object may make the reader carry. An invitation holds one
 // event; a published calendar (a school's holidays) holds a few dozen, and
-// nothing a mail view shows needs more than the first of them.
+// nothing a mail view shows needs more than the first of them. A file the reader
+// opened themselves is there to be entered in a calendar, all of it: a year of
+// bin collections holds well over a hundred (ParseOpenedFile).
 const (
 	maxEvents     = 25
+	maxFileEvents = 500
 	maxAttendees  = 200
 	maxTextBytes  = 16 * 1024
 	maxShortBytes = 1024
@@ -87,7 +90,8 @@ type Calendar struct {
 	// cancellation, PUBLISH for a plain shared event -- upper case, or empty.
 	Method string
 	Events []Event
-	// More says there are events beyond the ones read (maxEvents).
+	// More says there are events beyond the ones read (maxEvents, or
+	// maxFileEvents for an opened file).
 	More bool
 }
 
@@ -141,6 +145,16 @@ func Parse(data []byte) (Calendar, error) {
 // objects share one limit on the events read. The method is the one all of
 // them name, and none when they differ; each event keeps its own.
 func ParseFile(data []byte) (Calendar, error) {
+	return parseFile(data, maxEvents)
+}
+
+// ParseOpenedFile is ParseFile for a file the reader opened in order to enter
+// its events, which reads far more of them than a mail view would show.
+func ParseOpenedFile(data []byte) (Calendar, error) {
+	return parseFile(data, maxFileEvents)
+}
+
+func parseFile(data []byte, limit int) (Calendar, error) {
 	out := Calendar{}
 	objects, methods := 0, 0
 	for _, child := range parseComponents(data).children {
@@ -151,7 +165,7 @@ func ParseFile(data []byte) (Calendar, error) {
 		if out.More {
 			break
 		}
-		cal := readCalendar(child, maxEvents-len(out.Events))
+		cal := readCalendar(child, limit-len(out.Events))
 		out.More = out.More || cal.More
 		if len(cal.Events) == 0 {
 			continue

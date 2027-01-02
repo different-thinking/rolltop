@@ -452,6 +452,25 @@ func (s *Store) CalendarEventByExternalID(ctx context.Context, userID, calendarI
 		userID, calendarID, externalID))
 }
 
+// SameCalendarEvent finds the event of one calendar with the title, the place
+// and the time of the given one. An event entered from a calendar file carries
+// the provider's own UID and not the file's, so this is the only thing that
+// tells a second import of the file from the first. Travel blocks and busy
+// placeholders are Rolltop's own rows beside an event, never the event itself.
+func (s *Store) SameCalendarEvent(ctx context.Context, userID, calendarID int64, event CalendarEvent) (CalendarEvent, error) {
+	if userID <= 0 || calendarID <= 0 {
+		return CalendarEvent{}, ErrNotFound
+	}
+	return scanCalendarEvent(s.mustDataDB(ctx, userID).QueryRowContext(ctx, `SELECT `+calendarEventSelectColumns+`
+		FROM calendar_events
+		WHERE user_id = ? AND calendar_id = ? AND start_at = ? AND end_at = ? AND all_day = ?
+			AND summary = ? AND location = ? AND status <> ? AND link_travel = '' AND link_masked = 0
+		ORDER BY id ASC LIMIT 1`,
+		userID, calendarID, timeUnix(event.StartAt), timeUnix(event.EndAt), boolInt(event.AllDay),
+		trimLimit(event.Summary, maxEventTitleBytes), trimLimit(event.Location, maxEventTitleBytes),
+		CalendarEventStatusCancelled))
+}
+
 // DeleteCalendarEvent removes one mirrored event by its local id.
 func (s *Store) DeleteCalendarEvent(ctx context.Context, userID, eventID int64) error {
 	if userID <= 0 || eventID <= 0 {

@@ -1440,6 +1440,9 @@ export type CalendarEventInput = {
    * takes that side away. */
   travel_before_minutes?: number;
   travel_after_minutes?: number;
+  /** skip_existing asks a create to enter nothing when the calendar already
+   * holds an event with this title, place and time. */
+  skip_existing?: boolean;
 };
 
 /** DuplicateAccountSummary is one account's share of the hidden duplicate copies. */
