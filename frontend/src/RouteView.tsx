@@ -138,6 +138,7 @@ export function RouteView({
           notificationScope={notificationScope}
           setNotificationTopic={setNotificationTopic}
           addToast={addToast}
+          datePrefs={user}
         />
       );
     }

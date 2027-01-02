@@ -188,6 +188,7 @@ type Server struct {
 	tripPushScheduleMu        sync.Mutex
 	tripPushRunning           map[int64]bool
 	tripPushDirty             map[int64]bool
+	calendarImports           calendarImports
 	calendarReminderWake      chan struct{}
 	// calendarReminderDirty names the users whose calendars changed since the
 	// reminder loop last looked, so a wake re-reads them alone rather than

@@ -1,12 +1,16 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CalendarEventInput, MessageCalendar } from "../../types";
+import type { CalendarEventInput, CalendarImportEvent, CalendarImportInput, CalendarImportStatus, MessageCalendar } from "../../types";
 
 const mocks = vi.hoisted(() => ({
   readCalendarFile: vi.fn(),
   calendars: vi.fn(),
   createCalendarEvent: vi.fn(),
+  calendarImport: vi.fn(),
+  startCalendarImport: vi.fn(),
+  stopCalendarImport: vi.fn(),
+  dismissCalendarImport: vi.fn(),
   loadAndroidSharedFiles: vi.fn()
 }));
 
@@ -15,7 +19,11 @@ vi.mock("../../api", async (original) => ({
   api: {
     readCalendarFile: mocks.readCalendarFile,
     calendars: mocks.calendars,
-    createCalendarEvent: mocks.createCalendarEvent
+    createCalendarEvent: mocks.createCalendarEvent,
+    calendarImport: mocks.calendarImport,
+    startCalendarImport: mocks.startCalendarImport,
+    stopCalendarImport: mocks.stopCalendarImport,
+    dismissCalendarImport: mocks.dismissCalendarImport
   }
 }));
 vi.mock("../../lib/androidNative", async (original) => ({
@@ -61,6 +69,50 @@ const collections: MessageCalendar = {
   }))
 };
 
+/** server is the import as the server holds it. What it does with an event is
+ * up to the test; unless one holds it back, it is through at once. */
+const server = {
+  job: null as CalendarImportStatus | null,
+  queue: [] as CalendarImportEvent[],
+  tried: [] as string[],
+  held: false,
+  enter: (_event: CalendarImportEvent): "added" | "existing" | Error => "added",
+  /** work tries the next events, as calendar_import.go does. */
+  work(count = Infinity) {
+    for (let refused = 0; server.job?.running && count > 0; count--) {
+      const event = server.queue.shift()!;
+      server.tried.push(event.summary);
+      const result = server.enter(event);
+      refused = result instanceof Error ? refused + 1 : 0;
+      const job: CalendarImportStatus = { ...server.job, entered: [...server.job.entered], failures: [...server.job.failures] };
+      if (result instanceof Error) job.failures.push({ ...event, reason: result.message });
+      else job.entered.push({ index: event.index, existing: result === "existing" });
+      job.gave_up = refused >= 3 && server.queue.length > 0;
+      job.running = !job.gave_up && !job.stopping && server.queue.length > 0;
+      job.stopping = job.stopping && job.running;
+      server.job = job;
+    }
+  }
+};
+
+const running: CalendarImportStatus = {
+  id: "earlier",
+  calendar_id: 2,
+  calendar_name: "Home",
+  running: true,
+  stopping: false,
+  gave_up: false,
+  dismissed: false,
+  total: 134,
+  entered: [{ index: 0, existing: false }],
+  failures: []
+};
+
+/** comeBack is the reader returning to the app, which asks at once. */
+async function comeBack() {
+  await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+}
+
 let host: HTMLDivElement;
 let root: Root;
 const addToast = vi.fn(() => 0);
@@ -100,6 +152,24 @@ beforeEach(() => {
   mocks.loadAndroidSharedFiles.mockReset();
   mocks.calendars.mockReset().mockResolvedValue({ calendars: [work, home] });
   mocks.createCalendarEvent.mockReset().mockImplementation(async (_csrf: string, input: CalendarEventInput) => created(input));
+  Object.assign(server, { job: null, queue: [], tried: [], held: false, enter: () => "added" });
+  mocks.calendarImport.mockReset().mockImplementation(async () => ({ import: server.job }));
+  mocks.startCalendarImport.mockReset().mockImplementation(async (_csrf: string, input: CalendarImportInput) => {
+    server.queue = [...input.events];
+    const name = [work, home].find((item) => item.id === input.calendar_id)!.name;
+    const total = input.events.length;
+    server.job = { ...running, id: input.id, calendar_id: input.calendar_id, calendar_name: name, total, entered: [] };
+    if (!server.held) server.work();
+    return { import: server.job };
+  });
+  mocks.stopCalendarImport.mockReset().mockImplementation(async () => {
+    server.job = { ...server.job!, stopping: true };
+    return { import: server.job };
+  });
+  mocks.dismissCalendarImport.mockReset().mockImplementation(async () => {
+    server.job = { ...server.job!, dismissed: true };
+    return { import: server.job };
+  });
   addToast.mockClear();
   host = document.createElement("div");
   document.body.append(host);
@@ -210,17 +280,18 @@ describe("adding a whole calendar file", () => {
     await choose(2);
     await press("Add 134 events");
 
-    expect(mocks.createCalendarEvent).toHaveBeenCalledTimes(134);
-    const inputs = mocks.createCalendarEvent.mock.calls.map((call) => call[1] as CalendarEventInput);
-    expect(new Set(inputs.map((input) => input.calendar_id))).toEqual(new Set([2]));
-    expect(inputs[0]).toMatchObject({
+    expect(mocks.startCalendarImport).toHaveBeenCalledTimes(1);
+    const input = mocks.startCalendarImport.mock.calls[0][1] as CalendarImportInput;
+    expect(input.calendar_id).toBe(2);
+    expect(input.events).toHaveLength(134);
+    expect(input.events[0]).toEqual({
+      index: 0,
       summary: "Collection 0",
+      description: "",
       location: "Hof 5",
       start_at: "2026-12-21T00:00:00.000Z",
       end_at: "2026-12-22T00:00:00.000Z",
-      all_day: true,
-      attendees: [],
-      skip_existing: true
+      all_day: true
     });
     expect(host.textContent).toContain("134 events added to Home.");
     expect(host.textContent).toContain("Added to Home");
@@ -242,10 +313,7 @@ describe("adding a whole calendar file", () => {
   });
 
   it("says what the calendar held already", async () => {
-    mocks.createCalendarEvent.mockImplementation(async (_csrf: string, input: CalendarEventInput) => ({
-      ...created(input),
-      existing: input.summary !== "Collection 7"
-    }));
+    server.enter = (event) => (event.summary === "Collection 7" ? "added" : "existing");
     await openFile(collections);
     await choose(1);
     await press("Add 134 events");
@@ -254,31 +322,25 @@ describe("adding a whole calendar file", () => {
   });
 
   it("goes past a refused event and offers it again", async () => {
-    mocks.createCalendarEvent.mockImplementation(async (_csrf: string, input: CalendarEventInput) => {
-      if (input.summary === "Collection 3") throw new Error("Google refused it");
-      return created(input);
-    });
+    server.enter = (event) => (event.summary === "Collection 3" ? new Error("Google refused it") : "added");
     await openFile(collections);
     await choose(1);
     await press("Add 134 events");
-    expect(mocks.createCalendarEvent).toHaveBeenCalledTimes(134);
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain("133 events added to Work. 1 event not added yet.");
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Collection 3");
+    expect(server.tried).toHaveLength(134);
+    const alert = host.querySelector('[role="alert"]')?.textContent;
+    expect(alert).toContain("133 events added to Work. 1 event not added yet.");
+    expect(alert).toMatch(/Collection 3, .*2026.* \(all day\): Google refused it/);
 
-    mocks.createCalendarEvent.mockClear();
+    server.tried = [];
     await press("Add 1 event");
-    expect(mocks.createCalendarEvent).toHaveBeenCalledTimes(1);
+    expect(server.tried).toEqual(["Collection 3"]);
   });
 
-  it("gives up when nothing gets through, and goes on from there", async () => {
-    mocks.createCalendarEvent.mockImplementation(async (_csrf: string, input: CalendarEventInput) => {
-      if (mocks.createCalendarEvent.mock.calls.length > 40) throw new Error("no connection");
-      return created(input);
-    });
+  it("offers what is left after the import gave up", async () => {
+    server.enter = () => (server.tried.length > 40 ? new Error("no connection") : "added");
     await openFile(collections);
     await choose(1);
     await press("Add 134 events");
-    expect(mocks.createCalendarEvent).toHaveBeenCalledTimes(43);
     expect(host.textContent).toContain("40 events added to Work. 94 events not added yet.");
     expect(host.textContent).toContain("3 events in a row were refused, so the rest was not tried.");
     expect(button("Add 94 events")?.disabled).toBe(false);
@@ -286,33 +348,26 @@ describe("adding a whole calendar file", () => {
 
   it("gets past events that are refused every time", async () => {
     const faulty = ["Collection 0", "Collection 1", "Collection 2", "Collection 3"];
-    const asked = () => mocks.createCalendarEvent.mock.calls.map((call) => (call[1] as CalendarEventInput).summary);
-    mocks.createCalendarEvent.mockImplementation(async (_csrf: string, input: CalendarEventInput) => {
-      if (faulty.includes(input.summary)) throw new Error("refused");
-      return created(input);
-    });
+    server.enter = (event) => (faulty.includes(event.summary) ? new Error("refused") : "added");
     await openFile(collections);
     await choose(1);
     await press("Add 134 events");
-    expect(mocks.createCalendarEvent).toHaveBeenCalledTimes(3);
+    expect(server.tried).toHaveLength(3);
 
     await press("Add 134 events");
     expect(host.textContent).toContain("130 events added to Work. 4 events not added yet.");
 
     // The one that waited longest comes first, so none is left untried.
-    mocks.createCalendarEvent.mockClear();
+    server.tried = [];
     await press("Add 4 events");
-    expect(asked()).toEqual(["Collection 3", "Collection 0", "Collection 1"]);
-    mocks.createCalendarEvent.mockClear();
+    expect(server.tried).toEqual(["Collection 3", "Collection 0", "Collection 1"]);
+    server.tried = [];
     await press("Add 4 events");
-    expect(asked()[0]).toBe("Collection 2");
+    expect(server.tried[0]).toBe("Collection 2");
   });
 
   it("counts an event the reader added from its card afterwards", async () => {
-    mocks.createCalendarEvent.mockImplementation(async (_csrf: string, input: CalendarEventInput) => {
-      if (input.summary === "Collection 3" && input.skip_existing) throw new Error("Google refused it");
-      return created(input);
-    });
+    server.enter = (event) => (event.summary === "Collection 3" ? new Error("Google refused it") : "added");
     await openFile(collections);
     await choose(1);
     await press("Add 134 events");
@@ -329,7 +384,7 @@ describe("adding a whole calendar file", () => {
     await choose(1);
     const lists: (() => void)[] = [];
     mocks.calendars.mockImplementation(() => new Promise((resolve) => lists.push(() => resolve({ calendars: [work, home] }))));
-    mocks.createCalendarEvent.mockImplementation(() => new Promise(() => undefined));
+    server.held = true;
     await press("Add to calendar");
     await press("Add 134 events");
     await act(async () => lists[0]());
@@ -356,11 +411,7 @@ describe("adding a whole calendar file", () => {
     expect(host.textContent).toContain("its first date was moved or cancelled. Adding it enters one date only");
     await choose(1);
     await press("Add 3 events");
-    expect(mocks.createCalendarEvent.mock.calls.map((call) => (call[1] as CalendarEventInput).summary)).toEqual([
-      "Collection 0",
-      "Collection 2",
-      "Collection 3"
-    ]);
+    expect(server.tried).toEqual(["Collection 0", "Collection 2", "Collection 3"]);
   });
 
   it("warns of events too old to be found again", async () => {
@@ -369,45 +420,154 @@ describe("adding a whole calendar file", () => {
     expect(host.textContent).toContain("2 events ended over a year ago. Adding this file again later could enter them twice.");
   });
 
-  it("stops when the reader says so or leaves the page", async () => {
-    const waiting: (() => void)[] = [];
-    mocks.createCalendarEvent.mockImplementation(
-      (_csrf: string, input: CalendarEventInput) => new Promise((resolve) => waiting.push(() => resolve(created(input))))
-    );
+  it("shows how far the server is, and stops it when the reader says so", async () => {
+    server.held = true;
     await openFile(collections);
     await choose(1);
     await press("Add 134 events");
     expect(host.textContent).toContain("0 of 134");
     expect(button("Choose another file")).toBeUndefined();
     expect(button("Add to calendar")?.disabled).toBe(true);
+    server.work(5);
+    await comeBack();
+    expect(host.textContent).toContain("5 of 134");
+    expect(host.textContent).toContain("Added to Work");
+
     // The second click of a double click on Add lands on Stop.
     await act(async () => button("Stop")!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 })));
-    expect(button("Stop")?.disabled).toBe(false);
+    expect(mocks.stopCalendarImport).not.toHaveBeenCalled();
     await press("Stop");
     expect(button("Stopping…")?.disabled).toBe(true);
-    await act(async () => waiting[0]());
-    expect(mocks.createCalendarEvent).toHaveBeenCalledTimes(1);
-    expect(host.textContent).toContain("1 event added to Work. 133 events not added yet.");
-
-    await press("Add 133 events");
-    await act(async () => root.render(null));
-    await act(async () => waiting[1]());
-    expect(mocks.createCalendarEvent).toHaveBeenCalledTimes(2);
-    expect(addToast).toHaveBeenCalledWith(expect.stringContaining("The import was stopped. 1 event added to Work."), "error");
+    server.work();
+    await comeBack();
+    expect(host.textContent).toContain("6 events added to Work. 128 events not added yet.");
+    expect(button("Add 128 events")?.disabled).toBe(false);
   });
 
-  it("does not call an import stopped that got to its end", async () => {
-    const waiting: (() => void)[] = [];
-    mocks.createCalendarEvent.mockImplementation(
-      (_csrf: string, input: CalendarEventInput) => new Promise((resolve) => waiting.push(() => resolve(created(input))))
-    );
-    await openFile({ ...collections, events: collections.events.slice(0, 2) });
-    await choose(2);
-    await press("Add 2 events");
-    await act(async () => waiting[0]());
-    await act(async () => root.render(null));
-    await act(async () => waiting[1]());
-    expect(addToast).toHaveBeenCalledWith("2 events added to Home.", "success");
+  it("asks again by itself while the import runs", async () => {
+    vi.useFakeTimers();
+    try {
+      server.held = true;
+      await openFile(collections);
+      await choose(1);
+      await press("Add 134 events");
+      // A question that is not answered is not the end of it.
+      mocks.calendarImport.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(host.textContent).toContain("0 of 134");
+      server.work();
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(host.textContent).toContain("134 events added to Work.");
+      expect(addToast).toHaveBeenCalledWith("134 events added to Work.", "success");
+      // Told here, it is not told again in the calendar.
+      expect(server.job?.dismissed).toBe(true);
+      const asked = mocks.calendarImport.mock.calls.length;
+      await act(async () => vi.advanceTimersByTimeAsync(5000));
+      expect(mocks.calendarImport).toHaveBeenCalledTimes(asked);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("goes on with the rest when the server was restarted meanwhile", async () => {
+    server.held = true;
+    await openFile(collections);
+    await choose(1);
+    await press("Add 134 events");
+    server.work(5);
+    await comeBack();
+    server.job = null;
+    await comeBack();
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("The server was restarted");
+    expect(button("Add 129 events")?.disabled).toBe(false);
+  });
+
+  it("says why an import could not be started", async () => {
+    mocks.startCalendarImport.mockRejectedValue(new Error("This calendar is no longer there."));
+    await openFile(collections);
+    await choose(1);
+    await press("Add 134 events");
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("This calendar is no longer there.");
+    expect(button("Add 134 events")?.disabled).toBe(false);
+  });
+
+  it("takes over an import whose start was not answered", async () => {
+    server.held = true;
+    const start = mocks.startCalendarImport.getMockImplementation()!;
+    mocks.startCalendarImport.mockImplementation(async (...args) => {
+      await start(...args);
+      throw new Error("502");
+    });
+    await openFile(collections);
+    await choose(1);
+    await press("Add 134 events");
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.textContent).toContain("0 of 134");
+    server.work();
+    await comeBack();
+    expect(host.textContent).toContain("134 events added to Work.");
+    expect(host.textContent).toContain("Added to Work");
+  });
+
+  it("shows the import that is in the way, and forgets the refusal once it is over", async () => {
+    mocks.startCalendarImport.mockImplementation(async () => {
+      server.job = running;
+      throw new Error("Another file is still being added.");
+    });
+    await openFile(collections);
+    await choose(1);
+    await press("Add 134 events");
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Another file is still being added.");
+    expect(host.textContent).toContain("1 of 134. Events of a file are being added to Home.");
+    await press("Stop");
+    expect(mocks.stopCalendarImport).toHaveBeenCalledWith("token", "earlier");
+    server.job = { ...running, running: false };
+    await comeBack();
+    expect(host.textContent).not.toContain("Another file is still being added.");
+    expect(button("Add 134 events")?.disabled).toBe(false);
+  });
+
+  it("goes on after another import took the place of its own", async () => {
+    server.held = true;
+    await openFile(collections);
+    await choose(1);
+    await press("Add 134 events");
+    // Entered and read in another window while this one was in the background.
+    server.job = { ...running, running: false, dismissed: true };
+    await comeBack();
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("or began another import");
+    expect(button("Add 134 events")?.disabled).toBe(false);
+    expect(button("Choose another file")).toBeDefined();
+  });
+
+  it("finds an import again after the app was closed", async () => {
+    server.job = running;
+    await open("");
+    expect(host.textContent).toContain("Adding 134 events to Home");
+    expect(host.textContent).toContain("1 of 134");
+    server.job = { ...running, running: false, entered: collections.events.map((_, index) => ({ index, existing: false })) };
+    await comeBack();
+    expect(host.textContent).toContain("134 events added to Home.");
+    await press("Dismiss");
+    expect(host.querySelector(".calendar-import")).toBeNull();
+    await comeBack();
+    expect(host.querySelector(".calendar-import")).toBeNull();
+  });
+
+  it("does not start a second import beside one that runs", async () => {
+    server.job = running;
+    await openFile(collections);
+    expect(button("Add 134 events")).toBeUndefined();
+    expect(host.textContent).toContain("Events of a file are being added to Home.");
+    // It may be this very file, so no event is added beside it either.
+    expect(button("Add to calendar")?.disabled).toBe(true);
+    server.job = { ...running, running: false, gave_up: true };
+    await comeBack();
+    expect(host.textContent).toContain("1 event added to Home. 133 events not added yet.");
+    expect(host.textContent).toContain("Add that file again to go on.");
+    expect(button("Add to calendar")?.disabled).toBe(false);
+    await choose(1);
+    expect(button("Add 134 events")?.disabled).toBe(false);
   });
 
   it("says that a repeating event is added once", async () => {

@@ -8,7 +8,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { ApiError, api } from "../../api";
 import type { CalendarEvent, CalendarEventInput, CalendarSummary } from "../../types";
-import type { AddToast, LocationState } from "../../appTypes";
+import type { AddToast, DatePrefs, LocationState } from "../../appTypes";
 import type { NotificationScope, NotificationTopic, NotificationTopics } from "../../lib/notificationTopics";
 import { Icon } from "../../components/Icon";
 import { messageFromError } from "../../lib/errors";
@@ -23,6 +23,7 @@ import {
   replaceQueuedCalendarEvent,
   useCalendarOutbox
 } from "../../lib/calendarOutbox";
+import { CalendarImportNotice } from "./CalendarImportReport";
 import { CalendarRoleChoices, writeBusyLabel, writeBusyTarget, writeCopyTarget } from "./CalendarRoles";
 import { EventContextMenu } from "./EventContextMenu";
 import { copyPrefill, EventDialog } from "./EventDialog";
@@ -173,7 +174,8 @@ export function CalendarView({
   notificationTopics,
   notificationScope,
   setNotificationTopic,
-  addToast
+  addToast,
+  datePrefs
 }: {
   csrf: string;
   userID: number;
@@ -191,6 +193,7 @@ export function CalendarView({
   notificationScope: NotificationScope;
   setNotificationTopic: (topic: NotificationTopic, on: boolean) => Promise<void>;
   addToast: AddToast;
+  datePrefs?: DatePrefs;
 }) {
   // The routed day. The desktop draws the week it falls in; a phone starts its
   // views at the day itself.
@@ -1226,6 +1229,14 @@ export function CalendarView({
             </span>
           </div>
         ) : null}
+        <CalendarImportNotice
+          csrf={csrf}
+          datePrefs={datePrefs}
+          addToast={addToast}
+          // All of it: the calendars may still be loading, and this load replaces
+          // that one.
+          onEnded={() => void reload("all").catch((err) => addToast(messageFromError(err), "error"))}
+        />
         {savedCopyAt > 0 && !loading ? (
           <p className="calendar-offline-notice" role="status">
             You are offline. Showing the calendar as it was saved on {displayDateTime(new Date(savedCopyAt).toISOString())}; changes need a connection.

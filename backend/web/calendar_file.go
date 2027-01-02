@@ -5,7 +5,7 @@
 // The file is read and forgotten: nothing of it is stored, and nothing is
 // written to a calendar. Adding goes through the ordinary create route, from the
 // event dialog exactly as for a message's calendar (message_calendar.go), or
-// one event after the other when the reader adds all of them (CalendarImport).
+// through an import when the reader adds all of them (calendar_import.go).
 
 package web
 

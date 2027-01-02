@@ -1439,28 +1439,38 @@ site and in review.
   which is what the ticket reader's rules were written for. An opened file is
   read much further than a mail's (`ParseOpenedFile`, 500 events to 25), because
   a year of bin collections is there to be entered and not to be looked at.
-- **A file of several events is added as a whole, one ordinary create at a
-  time** (`CalendarImport`). The browser walks the list, so it can be watched and
-  stopped and no request lasts for minutes; it ends when the page is left, and
-  after three refusals in a row. What was refused waits behind the rest on the
-  next attempt, or three faulty events would end every one. A series whose first
-  date was moved, cancelled or excluded (`FirstGone`) is left to the dialog,
-  because that date is all an import could enter. With more than one calendar to
-  write to, none is preselected: a hundred events in the wrong one come out one
-  by one. Guests are
-  left out as they are in the dialog, and so are the file's own reminders, since
-  Rolltop writes none. Every create asks for `skip_existing`, and the server then
-  enters nothing when that calendar already holds an event with the same title,
-  place and time (`Store.SameCalendarEvent`). This is the one comparison by title
-  and time there is, and it is no "already in your calendar": an entered event
-  carries the provider's UID and not the file's, so nothing else tells a second
-  import, or one resumed after an interruption, from the first. The card goes on
-  asking the UID alone. The comparison is only as good as the mirror, so three
-  things keep it true: a calendar not synced within the last minute is synced
-  before it is asked (`heldCalendarEvent`; one switched off in the calendar view
-  is never polled), the create runs on when the browser goes away, or the
-  provider would hold an event the mirror does not know, and the page warns of
-  events that ended over a year ago, which the mirror drops.
+- **A file of several events is added as a whole, and the server walks the
+  list** (`calendar_import.go`, `CalendarImport`). A phone suspends the page the
+  moment the reader leaves the app, so a list walked in the browser stood still
+  there, or was lost when Android ended the app. The browser sends the list once,
+  named by an id so that a start sent again finds the import it began
+  (`deliverRequest`), and from then on only watches (`useCalendarImport`): a page
+  may be left or reloaded at any time. Each reader has one import at a time. It
+  ends when it is through, when the reader stops it, and after three refusals in
+  a row; its outcome is kept until read, and shown in the calendar and on the
+  file page once the file itself is gone (`CalendarImportNotice`). It lives in
+  memory: one a restart ends is not taken up again, a page that watched it says
+  so, and adding the file once more enters only what is missing. What was refused
+  waits behind the rest on the next attempt, or three faulty events would end
+  every one. A series whose first date was moved, cancelled or excluded
+  (`FirstGone`) is left to the dialog, because that date is all an import could
+  enter. With more than one calendar to write to, none is preselected: a hundred
+  events in the wrong one come out one by one. Guests are left out as they are in
+  the dialog, and so are the file's own reminders, since Rolltop writes none.
+  An import enters nothing where that calendar already holds an event with the
+  same title, place and time (`Store.SameCalendarEvent`). This is the one
+  comparison by title and time there is, and it is no "already in your calendar":
+  an entered event carries the provider's UID and not the file's, so nothing else
+  tells a second import, or one resumed after an interruption, from the first.
+  The card goes on asking the UID alone. The comparison is only as good as the
+  mirror, so three things keep it true. Each import reads the calendar itself
+  before its first event and then every minute (`readImportMirror`), whatever the
+  last poll did: one switched off in the calendar view is never polled, and a
+  Microsoft one is polled four months ahead only. While it cannot be read, its
+  events are refused and not entered. No create is cut off between the provider
+  and the mirror by a browser that leaves; a restart can do that, since nothing
+  waits for the import, and that first read makes up for it. And the page warns
+  of events that ended over a year ago, which the mirror drops.
 - **An invitation is answered where the event lives.** When a connected
   calendar holds the event with the reader as a guest (`my_response` on the
   match), the card answers through `/api/calendar/events/:id/respond`, so the

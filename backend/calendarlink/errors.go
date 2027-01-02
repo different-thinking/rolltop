@@ -36,6 +36,9 @@ var (
 	// ErrUpstream marks a failure of the call itself, as opposed to a local
 	// one.
 	ErrUpstream = errors.New("the calendar provider request failed")
+	// ErrRejected marks the ErrUpstream that an answer came for: the provider
+	// does not accept what it was sent, and sending it again changes nothing.
+	ErrRejected = errors.New("the calendar provider did not accept the request")
 	// ErrNoOnlineMeeting reports a request for an online meeting in a calendar
 	// whose provider offers none there.
 	ErrNoOnlineMeeting = errors.New("this calendar cannot hold online meetings")

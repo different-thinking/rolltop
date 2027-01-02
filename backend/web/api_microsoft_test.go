@@ -26,6 +26,9 @@ type fakeGraphAPI struct {
 	created []map[string]any
 	deleted []string
 	events  map[string]map[string]any
+	// serveView answers reads of a calendar with the events in the window asked
+	// for. Without it they are refused.
+	serveView bool
 }
 
 func (f *fakeGraphAPI) handler() http.Handler {
@@ -52,6 +55,17 @@ func (f *fakeGraphAPI) handler() http.Handler {
 			}
 			f.events[id] = answer
 			_ = json.NewEncoder(w).Encode(answer)
+		case strings.HasSuffix(path, "/calendarView") && f.serveView:
+			from, _ := time.Parse(time.RFC3339, r.URL.Query().Get("startDateTime"))
+			to, _ := time.Parse(time.RFC3339, r.URL.Query().Get("endDateTime"))
+			found := []map[string]any{}
+			for _, event := range f.events {
+				start, _ := time.Parse("2006-01-02T15:04:05", event["start"].(map[string]any)["dateTime"].(string)[:19])
+				if start.After(from) && start.Before(to) {
+					found = append(found, event)
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"value": found})
 		case strings.HasPrefix(path, "/me/events/") && r.Method == http.MethodDelete:
 			f.deleted = append(f.deleted, strings.TrimPrefix(path, "/me/events/"))
 			w.WriteHeader(http.StatusNoContent)

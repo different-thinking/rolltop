@@ -30,7 +30,7 @@ The ordinary compose attachment and inline-photo buttons use Android's system fi
 
 ## Calendar Files
 
-The app offers itself for `.ics` files (`ACTION_VIEW` on a content URI, by calendar media type or, where the sending app names none, by file name). The file travels over the same stream bridge as a shared attachment and opens Rolltop's `/calendar/file` page, which shows the events. One is added through the ordinary event dialog, a file of several also as a whole, into the calendar the reader chooses; nothing is entered until the reader saves there or presses that button. The server reads the file and does not keep it. *Sharing* an `.ics` to Rolltop still attaches it to a new message. The installed web app (PWA) does not offer itself for these files, so opening them needs this app even beside one.
+The app offers itself for `.ics` files (`ACTION_VIEW` on a content URI, by calendar media type or, where the sending app names none, by file name). The file travels over the same stream bridge as a shared attachment and opens Rolltop's `/calendar/file` page, which shows the events. One is added through the ordinary event dialog, a file of several also as a whole, into the calendar the reader chooses; nothing is entered until the reader saves there or presses that button. Adding a whole file goes on when the app is left or closed; the calendar then shows how it ended. The server reads the file and does not keep it. *Sharing* an `.ics` to Rolltop still attaches it to a new message. The installed web app (PWA) does not offer itself for these files, so opening them needs this app even beside one.
 
 ## Android Contacts
 

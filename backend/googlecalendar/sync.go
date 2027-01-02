@@ -176,7 +176,7 @@ func (s *Syncer) SyncConnection(ctx context.Context, userID, connectionID int64)
 		return Result{}, ErrScopeMissing
 	}
 	if connection.NeedsReauth() {
-		return Result{}, fmt.Errorf("google connection %d needs re-authorization", connectionID)
+		return Result{}, fmt.Errorf("%w: google connection %d needs re-authorization", ErrUnauthorized, connectionID)
 	}
 	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
 	defer cancel()
@@ -209,7 +209,7 @@ func (s *Syncer) SyncCalendar(ctx context.Context, userID, calendarID int64) err
 		return ErrScopeMissing
 	}
 	if connection.NeedsReauth() {
-		return fmt.Errorf("google connection %d needs re-authorization", calendar.GoogleConnectionID)
+		return fmt.Errorf("%w: google connection %d needs re-authorization", ErrUnauthorized, calendar.GoogleConnectionID)
 	}
 	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
 	defer cancel()
